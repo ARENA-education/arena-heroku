@@ -16,6 +16,11 @@
         return path.split('/').filter(p => p);
     }
 
+    // Bare section URLs and unknown subsection IDs show the first subsection.
+    function resolveSubsection(subsections, subsectionId) {
+        return subsections.find(s => s.id === subsectionId) || subsections[0];
+    }
+
     // Cache for loaded sections
     const sectionCache = new Map();
 
@@ -92,12 +97,7 @@
                     section: getCurrentSectionMeta(),
                     subsections: subsections,
                 });
-                // A section URL without a subsection (or with an unknown one)
-                // shows the first subsection, as the server does; track it so
-                // the pager and the active subsection link match the content.
-                if (subsections.length && !subsections.some(s => s.id === currentSubsectionId)) {
-                    currentSubsectionId = subsections[0].id;
-                }
+                currentSubsectionId = resolveSubsection(subsections, currentSubsectionId)?.id ?? null;
             } catch (e) {
                 console.error('Failed to parse subsections data:', e);
             }
@@ -380,17 +380,18 @@
         try {
             // Get section data (from cache or fetch)
             const data = await getSectionData(sectionId);
+            const subsection = data.subsections[0];
 
             // Update current state
             currentSectionId = sectionId;
-            currentSubsectionId = data.subsections[0]?.id || null;
+            currentSubsectionId = subsection?.id ?? null;
 
             // Update URL
             const newUrl = `${BASE_PATH}/${currentChapterId}/${currentSectionId}/${currentSubsectionId ? currentSubsectionId + '/' : ''}`;
-            history.pushState({ chapterId: currentChapterId, sectionId, subsectionId: currentSubsectionId }, '', newUrl);
+            history.pushState(null, '', newUrl);
 
             // Render content
-            renderSection(data);
+            renderSection(data, subsection);
             updateActiveStates();
 
             // Update right sidebar context selection
@@ -421,7 +422,7 @@
         // Update URL
         const newUrl = `${BASE_PATH}/${currentChapterId}/${currentSectionId}/${subsectionId}/` +
             (anchorId ? `#${encodeURIComponent(anchorId)}` : '');
-        history.pushState({ chapterId: currentChapterId, sectionId: currentSectionId, subsectionId }, '', newUrl);
+        history.pushState(null, '', newUrl);
 
         // Render subsection content
         renderSubsection(subsection);
@@ -497,17 +498,14 @@
     /**
      * Render a section
      */
-    function renderSection(data) {
+    function renderSection(data, subsection) {
         // Update status banner
         updateStatusBanner(data.section);
 
         // Update subsection list
         renderSubsectionList(data.subsections);
 
-        // Show first subsection content
-        if (data.subsections.length > 0) {
-            const subsection = data.subsections.find(s => s.id === currentSubsectionId) || data.subsections[0];
-            currentSubsectionId = subsection.id;
+        if (subsection) {
             renderSubsection(subsection);
         } else {
             contentArea.innerHTML = '<p>No content available.</p>';
@@ -776,61 +774,32 @@
     /**
      * Handle browser back/forward navigation
      */
-    async function handlePopState(e) {
-        const state = e.state;
-        if (!state) {
-            // No state, parse from URL
-            const parts = pathParts();
-            // Back to the chapter overview (server-rendered, no section): the
-            // section content now in the page can't be swapped back without it.
-            if (parts.length === 1 && parts[0] === currentChapterId && currentSectionId) {
-                window.location.reload();
-                return;
-            }
-            if (parts.length >= 2 && parts[0] === currentChapterId) {
-                const sectionId = parts[1];
-                const subsectionId = parts[2] || null;
-
-                if (sectionId !== currentSectionId) {
-                    currentSectionId = sectionId;
-                    currentSubsectionId = subsectionId;
-                    const data = await getSectionData(sectionId);
-                    renderSection(data);
-                } else if (subsectionId !== currentSubsectionId) {
-                    currentSubsectionId = subsectionId;
-                    const data = sectionCache.get(currentSectionId);
-                    if (data) {
-                        const subsection = data.subsections.find(s => s.id === subsectionId);
-                        if (subsection) {
-                            renderSubsection(subsection);
-                        }
-                    }
-                }
-                updateActiveStates();
-            }
+    function handlePopState() {
+        const [chapterId, sectionId, subsectionId] = pathParts();
+        // The chapter overview is server-rendered and has no cached section.
+        if (chapterId !== currentChapterId || (!sectionId && currentSectionId)) {
+            window.location.reload();
             return;
         }
+        if (!sectionId) return;
 
-        // Use state from history
-        if (state.chapterId !== currentChapterId) {
+        const data = sectionCache.get(sectionId);
+        if (!data) {
             window.location.reload();
             return;
         }
 
-        if (state.sectionId !== currentSectionId) {
-            currentSectionId = state.sectionId;
-            currentSubsectionId = state.subsectionId;
-            const data = await getSectionData(state.sectionId);
-            renderSection(data);
-        } else if (state.subsectionId !== currentSubsectionId) {
-            currentSubsectionId = state.subsectionId;
-            const data = sectionCache.get(currentSectionId);
-            if (data) {
-                const subsection = data.subsections.find(s => s.id === state.subsectionId);
-                if (subsection) {
-                    renderSubsection(subsection);
-                }
-            }
+        const subsection = resolveSubsection(data.subsections, subsectionId);
+        const resolvedId = subsection?.id ?? null;
+        const sectionChanged = sectionId !== currentSectionId;
+        if (!sectionChanged && resolvedId === currentSubsectionId) return;
+
+        currentSectionId = sectionId;
+        currentSubsectionId = resolvedId;
+        if (sectionChanged) {
+            renderSection(data, subsection);
+        } else if (subsection) {
+            renderSubsection(subsection);
         }
         updateActiveStates();
     }
