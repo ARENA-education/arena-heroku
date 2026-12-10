@@ -6,6 +6,10 @@ What each day needs: GPU, runtime, which Colab runtime it needs, downloads, RAM,
 Any modern-ish gaming GPU you have locally (3000/4000/5000 series) will probably also suffice, but you might find it tight on memory constrained days.
 See [here](https://slop.sus.cat/infrastructure/gpu-availability/#) to get a glance at GPU rental availability (which has been getting tight as of Q4 2026).
 
+**Colab Free (T4):** a T4 GPU with 15 GB of GPU memory (about 14.6 GiB usable from PyTorch), 12.7 GB of RAM and about 112 GB of disk. FP32 8.1 TFLOPs, FP16 65 TFLOPs (no hardware BF16).
+
+**Colab Pro (L4):** an L4 GPU with 24 GB of GPU memory (22.5 GiB as Colab reports it), about 53 GB of RAM and about 235 GB of disk. FP32 30.3 TFLOPs, BF16 121 TFLOPs.
+
 - **GPU:**
     - ⬜ not needed : The material doesn't use a GPU (e.g. an API heavy day), or the model is small enough that training it on CPU suffices.
     - 🟩 optional : The day runs faster on a GPU, but if you don't mind things running a bit slower or feedback loops being more sluggish, you can make do with CPU.
