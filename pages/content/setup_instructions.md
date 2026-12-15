@@ -110,7 +110,7 @@ pip install -e .
 
 If a notebook stops with *"its Python environment isn't set up"*, it's running in an environment without `arena_lib` installed: run one of the above, then restart the kernel.
 
-**API keys**: put them in a `.env` file in the chapter's `exercises` folder (e.g. `chapter3_llm_evals/exercises/.env`), one per line, e.g. `OPENROUTER_API_KEY=...`. The [system requirements](/system-requirements/) page lists which keys each day needs.
+**API keys**: put them in a `.env` file at the top of the repo (`ARENA_materials/.env`), one per line, e.g. `OPENROUTER_API_KEY=...`. The first notebook that needs a key creates this file from `.env.example` with every key commented out: uncomment the ones you need. The [system requirements](/system-requirements/) page lists which keys each day needs.
 
 <details>
 <summary>Tips for MacOS</summary>
