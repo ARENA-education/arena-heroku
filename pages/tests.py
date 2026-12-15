@@ -91,6 +91,55 @@ class RawContentApiTests(SimpleTestCase):
                 self.assertEqual(resp.content, b"Not found")
 
 
+class LocalContentTests(SimpleTestCase):
+    """`local_path` comes from ARENA_materials' config.yaml: it may only name a file in pages/content/."""
+
+    def test_content_file_is_read(self):
+        self.assertIn("#", views._read_local_content("faq.md"))
+
+    def test_paths_outside_the_content_directory_are_refused(self):
+        for name in ("/etc/hostname", "/proc/self/environ", "../views.py", "../../config/settings.py", "sub/../../views.py", "", "."):
+            with self.subTest(name=name), self.assertRaises(views.Http404):
+                views._read_local_content(name)
+
+    def test_missing_file_is_a_404(self):
+        with self.assertRaises(views.Http404):
+            views._read_local_content("no_such_page.md")
+
+
+class DebugDefaultTests(SimpleTestCase):
+    """DEBUG must be off on Heroku unless asked for, and on locally unless turned off."""
+
+    def debug(self, **env):
+        import importlib
+        import os
+
+        from config import settings as module
+
+        keep = {k: os.environ.get(k) for k in ("DYNO", "DEBUG", "SECRET_KEY")}
+        try:
+            for k in keep:
+                os.environ.pop(k, None)
+            os.environ.update(env)
+            import warnings
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return importlib.reload(module).DEBUG
+        finally:
+            for k, v in keep.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+            importlib.reload(module)
+
+    def test_defaults(self):
+        self.assertTrue(self.debug())
+        self.assertFalse(self.debug(DYNO="web.1"))
+        self.assertTrue(self.debug(DYNO="web.1", DEBUG="1"))
+        self.assertFalse(self.debug(DEBUG="0"))
+
+
 @override_settings(STORAGES=PLAIN_STATIC)
 @mock.patch.object(views, "get_section", side_effect=lambda c, s: next((x for x in CHAPTER["sections"] if x["id"] == s), None))
 @mock.patch.object(views, "get_chapter", side_effect=lambda c: CHAPTER if c == "ch0" else None)

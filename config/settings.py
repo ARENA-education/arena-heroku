@@ -24,7 +24,15 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = os.environ.get("SECRET_KEY", "dev-only")
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get("DEBUG", "1") == "1"
+# On by default on your own machine, off by default on Heroku (every dyno has DYNO set): with DEBUG on, a 404 lists
+# the URL patterns and a server error shows a traceback with local variables and settings to anyone. Set DEBUG=1 /
+# DEBUG=0 to choose explicitly.
+ON_HEROKU = "DYNO" in os.environ
+DEBUG = os.environ.get("DEBUG", "0" if ON_HEROKU else "1") == "1"
+if ON_HEROKU and SECRET_KEY == "dev-only":
+    import warnings
+
+    warnings.warn("SECRET_KEY is not set: set it as a config var (heroku config:set SECRET_KEY=...).", stacklevel=1)
 
 ALLOWED_HOSTS = ["*"]  # TODO - tighten later
 
