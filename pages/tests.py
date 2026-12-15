@@ -7,6 +7,7 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
+import markdown as md
 from django.http import Http404
 from django.test import SimpleTestCase, override_settings
 
@@ -225,6 +226,87 @@ class ListAfterParagraphTests(SimpleTestCase):
     def test_list_after_paragraph_inside_dropdown(self):
         out = self.render("<details>\n<summary>Hint</summary>\n\nSome notes:\n* first\n* second\n</details>\n")
         self.assertIn("<li>first</li>", out)
+
+
+class NestedListIndentTests(SimpleTestCase):
+    """Lists nested CommonMark-style, indented to the parent item's text, still nest."""
+
+    NESTED = re.compile(r"<li>[^<]*<(?:ul|ol)>")
+
+    def render(self, text):
+        return views._render_markdown(text)
+
+    def test_two_space_nesting_under_bullet(self):
+        out = self.render("- a\n  - b\n  - c\n- d\n")
+        self.assertRegex(out, r"<li>a<ul>\s*<li>b</li>\s*<li>c</li>\s*</ul>\s*</li>\s*<li>d</li>")
+
+    def test_three_space_nesting_under_number(self):
+        out = self.render("1. one\n   - sub\n2. two\n")
+        self.assertRegex(out, r"<li>one<ul>\s*<li>sub</li>")
+        self.assertEqual(out.count("<ol>"), 1)
+
+    def test_indented_paragraph_and_list_stay_in_item(self):
+        out = self.render("1. one\n\n   more about one\n\n   - sub\n\n2. two\n")
+        self.assertRegex(out, r"<p>more about one</p>\s*<ul>\s*<li>sub</li>\s*</ul>\s*</li>\s*<li>\s*<p>two")
+        self.assertNotIn("<pre>", out)
+
+    def test_item_after_indented_block_is_a_sibling(self):
+        for text in [
+            "- a\n\n  para\n- b\n",
+            "1. Step one\n\n   Details here.\n2. Step two\n",
+            "- a\n\n  $$\n  x^2\n  $$\n\n  after\n- b\n",
+            "- a\n\n      code\n- b\n",
+        ]:
+            with self.subTest(text=text):
+                out = self.render(text)
+                self.assertEqual(out.count("<li>"), 2)
+                self.assertEqual(out.count("<ul>") + out.count("<ol>"), 1)
+
+    def test_nested_item_after_indented_block_is_a_sibling(self):
+        out = self.render("- a\n  - b\n\n    para of b\n  - c\n- d\n")
+        self.assertRegex(out, r"<p>para of b</p>\s*</li>\s*<li>\s*<p>c</p>\s*</li>\s*</ul>\s*</li>\s*<li>\s*<p>d</p>")
+
+    def test_item_after_nested_list_in_a_block_is_a_sibling(self):
+        for text, outer in [
+            ("1. one\n\n   para\n\n   - sub\n2. two\n", "two"),
+            ("- a\n\n  para\n  - sub\n- b\n", "b"),
+        ]:
+            with self.subTest(text=text):
+                self.assertRegex(self.render(text), rf"<li>sub</li>\s*</ul>\s*</li>\s*<li>\s*<p>{outer}</p>")
+
+    def test_three_levels(self):
+        out = self.render("- a\n  - b\n    - c\n")
+        self.assertEqual(len(self.NESTED.findall(out)), 2)
+
+    def test_four_space_nesting_is_unchanged(self):
+        text = "- a\n    - b\n        - c\n- d\n"
+        self.assertEqual(self.render(text), md.markdown(text))
+
+    def test_code_block_in_item_keeps_its_lines(self):
+        out = self.render("- a\n\n      code1\n      code2\n")
+        self.assertIn("<code>code1\ncode2\n</code>", out)
+
+    def test_code_is_left_alone(self):
+        for text, literal in [
+            ("- a\n\n```\n  - not nested\n```\n", "  - not nested"),  # fenced code after a list
+            ("Text\n\n    - code\n      - more\n", "  - more"),  # an indented code block
+        ]:
+            out = self.render(text)
+            self.assertIn(literal, out)
+            self.assertIsNone(self.NESTED.search(out))
+
+    def test_text_after_list_end_is_not_code(self):
+        for text in [
+            "- Install:\n\n  ```bash\n  pip install x\n  ```\n\n  Then run it.\n",  # after an indented fence
+            "* * *\n\n  Then run it.\n",  # after a thematic break
+        ]:
+            out = self.render(text)
+            self.assertIn("<p>Then run it.</p>", out)
+            self.assertNotIn("<pre>", out)
+
+    def test_nested_list_inside_dropdown(self):
+        out = self.render("<details>\n<summary>Hint</summary>\n\n- a\n  - b\n</details>\n")
+        self.assertRegex(out, r"<li>a<ul>\s*<li>b</li>")
 
 
 @override_settings(STORAGES=PLAIN_STATIC)
