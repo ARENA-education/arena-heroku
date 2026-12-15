@@ -10,7 +10,7 @@
     /* Typography */
     --font-heading: 'Montserrat', sans-serif;
     --font-body: 'Inter', sans-serif;
-    --font-mono: 'Fira Code', 'Consolas', monospace;
+    --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 
     /* Spacing */
     --spacing-xs: 0.25rem;
@@ -1817,7 +1817,9 @@ body:has(.right-sidebar:not(.collapsed)) .main-content:not(:has(.chapter-layout)
     padding: 0.2em 0.4em;
     background: var(--color-bg-tertiary);
     border-radius: var(--radius-sm);
-    word-break: break-all;
+    /* Break a token only when it is wider than the line by itself */
+    word-break: normal;
+    overflow-wrap: anywhere;
 }
 
 .markdown-content pre {
@@ -1826,9 +1828,10 @@ body:has(.right-sidebar:not(.collapsed)) .main-content:not(:has(.chapter-layout)
     background: var(--color-bg-secondary);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-md);
-    white-space: pre-wrap;
-    word-wrap: break-word;
-    overflow-wrap: break-word;
+    /* Long lines scroll: wrapped code hides indentation and splits names */
+    white-space: pre;
+    overflow-x: auto;
+    tab-size: 4;
 }
 
 .markdown-content pre code {
@@ -1836,12 +1839,12 @@ body:has(.right-sidebar:not(.collapsed)) .main-content:not(:has(.chapter-layout)
     background: transparent;
     font-size: 0.875rem;
     line-height: 1.6;
-    white-space: pre-wrap;
-    word-wrap: break-word;
-    overflow-wrap: break-word;
+    white-space: pre;
+    word-break: normal;
+    overflow-wrap: normal;
 }
 
-/* Pygments syntax highlighting - Light theme (SAS-inspired) */
+/* Pygments code blocks (token colours are in pygments.css) */
 .codehilite {
     position: relative;
     background: var(--color-bg-secondary);
@@ -1962,9 +1965,6 @@ body:has(.right-sidebar:not(.collapsed)) .main-content:not(:has(.chapter-layout)
     padding: 0;
     background: transparent;
     border: none;
-    white-space: pre-wrap;
-    word-wrap: break-word;
-    overflow-wrap: break-word;
 }
 
 /* Pygments syntax highlighting token colors are in pygments.css */
