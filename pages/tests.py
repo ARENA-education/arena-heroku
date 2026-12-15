@@ -548,6 +548,27 @@ class LatexEscapingTests(SimpleTestCase):
         self.assertIn("a &amp;= b", html)
 
 
+class ExerciseRatingTests(SimpleTestCase):
+    """The difficulty and importance circles have a text equivalent for screen readers."""
+
+    def block(self, difficulty, importance):
+        return views._render_markdown(
+            f"> ```yaml\n> Difficulty: {difficulty}\n> Importance: {importance}\n>\n"
+            "> You should spend up to 10-15 minutes on this exercise.\n> ```\n"
+        )
+
+    def test_ratings_are_labelled_with_their_score(self):
+        html = self.block("🔴🔴⚪⚪⚪", "🔵🔵🔵🔵🔵")
+        self.assertIn('<span class="exercise-info-value" role="img" aria-label="2 of 5">🔴🔴⚪⚪⚪</span>', html)
+        self.assertIn('role="img" aria-label="5 of 5">🔵🔵🔵🔵🔵</span>', html)
+        self.assertIn("You should spend up to 10-15 minutes on this exercise.", html)
+
+    def test_other_values_are_left_as_text(self):
+        html = self.block("hard", "")
+        self.assertIn('<span class="exercise-info-value">hard</span>', html)
+        self.assertNotIn("aria-label", html)
+
+
 class SplitSectionRedirectTests(SimpleTestCase):
     def test_old_subsection_urls_go_to_the_child_section(self):
         response = self.client.get("/chapter0_fundamentals/05_vaes_gans/2-gans/")
