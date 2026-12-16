@@ -1,0 +1,40 @@
+name: Tests
+
+# Runs the site's tests on every pull request and on every push to main.
+#
+# Heroku deploys main automatically. The gate on that deploy is the `release:` line in the Procfile, which runs
+# these same tests on Heroku and aborts the deploy if one fails. This workflow is the early warning: it shows the
+# failure on the pull request, before anything is merged.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'   # the version in runtime.txt
+          cache: pip
+
+      - name: Install requirements
+        run: pip install -r requirements.txt
+
+      - name: Run the tests
+        run: python manage.py test pages
