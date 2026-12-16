@@ -35,6 +35,15 @@
  * Solutions (<details>) that contain a change are opened so the change shows.
  * Turning the view off re-renders the article from the preview's HTML.
  *
+ * The two checkboxes are independent; the view is on when either is ticked.
+ *   diff vs main on                    two columns, as above
+ *   diff vs main off, hide unchanged on   PR-ONLY: just this PR's column, at
+ *       the usual width, its changes still tinted and the unchanged runs
+ *       folded. Main is still fetched and diffed (that is how "unchanged" is
+ *       known); its column is built but hidden (html.diff-pr-only), and
+ *       nothing is aligned, since there is nothing beside it to line up with.
+ *   both off                           the plain page.
+ *
  * "hide unchanged" (on): the article's top-level blocks — paragraphs,
  * headings, whole exercise boxes, lists — that match on both sides fold away,
  * one block of context kept beside each change, one strip per run of blocks
@@ -65,6 +74,7 @@
   var basePath = window.ARENA_BASE_PATH || "";
 
   var view = null;      // the two-column element, while the diff is showing
+  var gen = 0;          // bumped by every enable/teardown; stale fetches check it
   var article = null;   // the live <article>, moved into the right column
   var prHtml = null;    // what to put back into it on teardown
   var fetches = {};     // api url -> promise of its JSON
@@ -459,12 +469,14 @@
     // Start the PR side from the same clean render as the base side.
     fill(article, prHtml);
 
+    var prOnly = !toggle.checked;
     view = document.createElement("div");
     view.className = "diff-view";
     article.parentNode.insertBefore(view, article);
     view.appendChild(column("main (live site)", "diff-col-base", base));
     view.appendChild(column("this pull request", "diff-col-pr", article));
     root.classList.add("diff-open");
+    root.classList.toggle("diff-pr-only", prOnly);
 
     var A = leaves(base, []), B = leaves(article, []);
     var ops = pairEdits(diffSeq(A.map(blockKey), B.map(blockKey)), A, B);
@@ -482,7 +494,7 @@
     });
     var built = view;
     var align = function (reset) {
-      if (view !== built) return;
+      if (view !== built || prOnly) return;
       // Spacers only ever grow, so after a fold is toggled they are re-derived
       // from a clean slate rather than left over-padded around it.
       if (reset) Array.prototype.forEach.call(view.querySelectorAll(".diff-spacer"), function (s) { s.remove(); });
@@ -514,21 +526,23 @@
       view.parentNode.replaceChild(article, view);
     }
     view = null;
-    root.classList.remove("diff-open");
+    gen++;
+    root.classList.remove("diff-open", "diff-pr-only");
     say("");
   }
 
   // ------------------------------------------------------------ controls
+  function active() { return toggle.checked || !!(hideBox && hideBox.checked); }
+
   function enable() {
     var parts = where();
     article = contentArea.querySelector("article.markdown-content");
     if (parts.length < 2 || !article) { say(""); return; }
     say("loading main…");
-    toggle.disabled = true;
+    var mineGen = ++gen;
     Promise.all([fetchSection(basePath, parts), fetchSection("", parts)]).then(function (both) {
-      toggle.disabled = false;
-      // Navigated away, or switched off, while loading.
-      if (!toggle.checked || where().join("/") !== parts.join("/")) return;
+      // Navigated away, or the boxes changed (which rebuilds), while loading.
+      if (mineGen !== gen || !active() || where().join("/") !== parts.join("/")) return;
       if (!article.isConnected) return;
       var mine = pick(both[0], parts[2]), theirs = pick(both[1], parts[2]);
       if (!mine) { say("no diff: subsection not found"); return; }
@@ -536,22 +550,24 @@
       prHtml = mine.html;
       build(theirs.html);
     }).catch(function (err) {
-      toggle.checked = false;
-      toggle.disabled = false;
-      say("no diff: " + err.message);
+      if (mineGen === gen) say("no diff: " + err.message);
     });
+  }
+
+  // Which columns show and what folds are decided while the view is built,
+  // so any change rebuilds it (both sections are already fetched).
+  function refresh() {
+    teardown();
+    if (active()) enable();
   }
 
   toggle.addEventListener("change", function () {
     store(KEY, toggle.checked ? "1" : "0");
-    if (toggle.checked) enable(); else teardown();
+    refresh();
   });
 
   // Client-side navigation rendered a new subsection.
-  document.addEventListener("arena:content-rendered", function () {
-    teardown();
-    if (toggle.checked) enable();
-  });
+  document.addEventListener("arena:content-rendered", refresh);
 
   if (syncBox) {
     var applySync = function () {
@@ -565,13 +581,12 @@
 
   if (hideBox) {
     if (load(HIDE_KEY) === "0") hideBox.checked = false;
-    // Folding is decided while the view is built, so a change rebuilds it
-    // (both sections are already fetched).
     hideBox.addEventListener("change", function () {
       store(HIDE_KEY, hideBox.checked ? "1" : "0");
-      if (view) { teardown(); enable(); }
+      refresh();
     });
   }
 
-  if (load(KEY) === "1") { toggle.checked = true; enable(); }
+  if (load(KEY) === "1") toggle.checked = true;
+  if (active()) enable();
 })();

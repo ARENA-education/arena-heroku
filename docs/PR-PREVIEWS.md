@@ -72,6 +72,19 @@ blocks into shared rows so the two columns scroll together. Solutions
 (`<details>`) that contain a change are opened. **sync scroll** off gives each
 column its own scrollbar.
 
+The banner is pinned to the top of the window (sticky, above the sticky nav),
+so the controls stay in reach while scrolling. Its height varies with
+wrapping, so a script in `base.html` measures it into `--banner-height`, and
+the nav, sidebars, the diff view's column headers and anchor jumps offset by
+`--header-height` (nav + banner; just the nav on the live site).
+
+The two checkboxes are independent, and the view is on when either is ticked.
+With **diff vs main** off and **hide unchanged** on, only this PR's version
+shows, at the usual width: its changes stay tinted and the unchanged runs
+fold as below. Main is still fetched and diffed — that is how "unchanged" is
+known — but its column is hidden and nothing is aligned. Untick both for the
+plain page.
+
 **hide unchanged** (on by default, remembered per browser) folds the
 article's top-level blocks that match on both sides — paragraphs, headings,
 whole exercise boxes, lists — keeping one block of context beside each
