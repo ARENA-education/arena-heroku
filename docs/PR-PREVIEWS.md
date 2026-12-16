@@ -85,7 +85,7 @@ fold as below. Main is still fetched and diffed — that is how "unchanged" is
 known — but its column is hidden and nothing is aligned. Untick both for the
 plain page.
 
-**hide unchanged** (on by default, remembered per browser) folds the
+**hide unchanged** (off by default, so a preview opens as the plain page; remembered per browser) folds the
 article's top-level blocks that match on both sides — paragraphs, headings,
 whole exercise boxes, lists — keeping one block of context beside each
 change. Each run collapses to a strip, one per heading, that names it and

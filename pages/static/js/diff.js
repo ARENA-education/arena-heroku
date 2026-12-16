@@ -44,7 +44,7 @@
  *       nothing is aligned, since there is nothing beside it to line up with.
  *   both off                           the plain page.
  *
- * "hide unchanged" (on): the article's top-level blocks — paragraphs,
+ * "hide unchanged" (off by default): the article's top-level blocks — paragraphs,
  * headings, whole exercise boxes, lists — that match on both sides fold away,
  * one block of context kept beside each change, one strip per run of blocks
  * under a heading, naming it and saying how many blocks it holds. Clicking a
@@ -580,7 +580,7 @@
   }
 
   if (hideBox) {
-    if (load(HIDE_KEY) === "0") hideBox.checked = false;
+    if (load(HIDE_KEY) === "1") hideBox.checked = true;
     hideBox.addEventListener("change", function () {
       store(HIDE_KEY, hideBox.checked ? "1" : "0");
       refresh();
