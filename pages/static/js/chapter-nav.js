@@ -509,6 +509,7 @@
             renderSubsection(subsection);
         } else {
             contentArea.innerHTML = '<p>No content available.</p>';
+            updateTitle(null);
         }
     }
 
@@ -628,6 +629,19 @@
 
         // Update breadcrumb
         updateBreadcrumb(subsection);
+        updateTitle(subsection);
+    }
+
+    /**
+     * Update the tab title (mirrors the title block in chapter.html)
+     */
+    function updateTitle(subsection) {
+        const section = getCurrentSectionMeta();
+        if (!section) return;
+        const lesson = `${section.number} ${section.title}`;
+        document.title = subsection && subsection.id !== 'intro'
+            ? `${subsection.title} - ${lesson} - ARENA`
+            : `${lesson} - ARENA`;
     }
 
     /**
