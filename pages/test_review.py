@@ -1,0 +1,310 @@
+"""Tests for PR-preview review comments (pages/review.py) and the split preview origin (pages/hosts.py)."""
+
+import json
+import os
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+from django.core.cache import cache
+from django.test import SimpleTestCase, override_settings
+
+from . import review, views
+
+MASTER = "infrastructure/chapters/chapter0_fundamentals/master_0_1.py"
+HEAD_SHA = "a" * 40
+
+# A master file: a markdown cell (lines 5-9 with its r''' wrapper) and a code cell (lines 15-16)
+MERGED = """\
+# ! CELL TYPE: markdown
+# ! FILTERS: []
+# ! TAGS: []
+
+r'''
+# Rays
+
+Light travels in **straight** lines.
+'''
+
+# ! CELL TYPE: code
+# ! FILTERS: []
+# ! TAGS: []
+
+def ray(x):
+    return x
+""".splitlines()
+
+# The same file at the PR's head, before main added two lines at the top: everything is 2 lines earlier
+HEAD = MERGED[2:]
+# The PR changed line 6 of its head ("Light travels..."): a hunk of head lines 3-9
+PATCH = "@@ -3,6 +3,7 @@ x\n context\n"
+
+
+def context(head=HEAD, patch=PATCH):
+    preview = {"pr": 7, "head_sha": HEAD_SHA, "masters": [MASTER]}
+    ctx = review.ReviewContext(preview, lambda path: "\n".join(MERGED))
+    ctx._files = {MASTER: {"filename": MASTER, "patch": patch}}
+    ctx._maps[MASTER] = (MERGED, head, review._LineMap(MERGED, head))
+    return ctx
+
+
+class LineHelpersTests(SimpleTestCase):
+    def test_changed_span(self):
+        old = ["a", "b", "c"]
+        self.assertEqual(review.changed_span(old, ["a", "B", "c"]), (1, 2, 1, 2))
+        self.assertEqual(review.changed_span(old, ["a", "b", "x", "c"]), (1, 2, 1, 3), "an insertion takes the line before")
+        self.assertEqual(review.changed_span(old, ["x", "a", "b", "c"]), (0, 1, 0, 2), "at the start, the line after")
+        self.assertEqual(review.changed_span(old, ["a", "c"]), (1, 2, 1, 1))
+
+    def test_diff_hunks(self):
+        patch = "@@ -1,3 +1,4 @@\n a\n+b\n@@ -20 +21 @@\n-x\n+y\n@@ -40,2 +41,0 @@\n-gone\n"
+        self.assertEqual(review.diff_hunks(patch), [(1, 4), (21, 21)])
+        self.assertEqual(review.diff_hunks(None), [])
+
+    def test_cell_content_range_skips_the_wrapper(self):
+        self.assertEqual(review.cell_content_range(MERGED, 5, 9), (6, 8))
+        self.assertIsNone(review.cell_content_range(["", "r'''", "'''"], 1, 3))
+
+    def test_line_map_follows_lines_main_added(self):
+        line_map = review._LineMap(MERGED, HEAD)
+        self.assertEqual(line_map.head_range(6, 8), (4, 6))
+        self.assertEqual(line_map.to_merged[4], 6)
+
+    def test_quote_lines_matches_rendered_text_to_markdown(self):
+        lines = ["# Rays", "", "Light travels in **straight** lines."]
+        self.assertEqual(review.quote_lines(lines, "travels in straight"), (2, 2))
+        self.assertIsNone(review.quote_lines(lines, "not on the page"))
+
+
+class LocateAndBuildTests(SimpleTestCase):
+    def test_locate_maps_the_cell_to_the_head(self):
+        where = context().locate(MASTER, 5, 9)
+        self.assertEqual((where["head_start"], where["head_end"]), (4, 6))
+        self.assertEqual(where["lines"], ["# Rays", "", "Light travels in **straight** lines."])
+        self.assertTrue(where["in_diff"])
+
+    def test_suggestion_in_the_diff_is_a_one_click_suggestion_on_just_the_changed_line(self):
+        where = context().locate(MASTER, 5, 9)
+        item = {"kind": "suggestion", "body": "Bold?", "replacement": "# Rays\n\nLight travels in straight lines."}
+        planned = review.build_comment(item, where)
+        self.assertEqual(planned["mode"], "line")
+        self.assertEqual(planned["comment"]["line"], 6)
+        self.assertNotIn("start_line", planned["comment"])
+        self.assertIn("```suggestion\nLight travels in straight lines.\n```", planned["comment"]["body"])
+
+    def test_suggestion_outside_the_diff_is_a_file_comment_with_the_change(self):
+        where = context(patch="@@ -40,2 +40,3 @@\n").locate(MASTER, 5, 9)
+        item = {"kind": "suggestion", "replacement": "# Rays\n\nLight travels in straight lines."}
+        planned = review.build_comment(item, where)
+        self.assertEqual(planned["mode"], "file")
+        body = planned["comment"]["body"]
+        self.assertTrue(body.startswith("**Line 6**"))
+        self.assertIn("-Light travels in **straight** lines.\n+Light travels in straight lines.", body)
+        self.assertIn("<!-- arena-preview: L6-L6 -->", body)
+
+    def test_suggestion_whose_text_has_fences_gets_a_longer_fence(self):
+        where = context().locate(MASTER, 5, 9)
+        item = {"kind": "suggestion", "replacement": "# Rays\n\n```python\nx\n```"}
+        self.assertIn("````suggestion\n", review.build_comment(item, where)["comment"]["body"])
+
+    def test_comment_goes_on_the_part_of_the_cell_in_the_diff(self):
+        where = context(patch="@@ -5,2 +5,2 @@\n").locate(MASTER, 5, 9)
+        planned = review.build_comment({"kind": "comment", "body": "Hm"}, where)
+        self.assertEqual((planned["mode"], planned["comment"]["start_line"], planned["comment"]["line"]), ("line", 5, 6))
+
+    def test_comment_with_a_quote_goes_on_the_quoted_line(self):
+        where = context(patch="@@ -1,9 +1,9 @@\n").locate(MASTER, 5, 9)
+        planned = review.build_comment({"kind": "comment", "body": "Why?", "quote": "straight lines"}, where)
+        self.assertEqual(planned["comment"]["line"], 6)
+        self.assertTrue(planned["comment"]["body"].startswith("> straight lines\n\nWhy?"))
+
+    def test_lines_main_changed_since_are_not_anchored(self):
+        head = MERGED[2:5] + ["Light travels in curves."] + MERGED[8:]
+        where = context(head=head).locate(MASTER, 5, 9)
+        self.assertFalse(where["anchored"])
+        planned = review.build_comment({"kind": "comment", "body": "x"}, where)
+        self.assertEqual(planned["mode"], "file")
+        self.assertIn("main has changed these lines since", planned["comment"]["body"])
+
+    def test_only_the_previews_master_files(self):
+        with self.assertRaises(views.Http404):
+            context().locate("infrastructure/chapters/other/master_9_9.py", 1, 3)
+
+
+class ParseDraftTests(SimpleTestCase):
+    def draft(self, **item):
+        return json.dumps({"items": [{"kind": "comment", "path": MASTER, "start": 1, "end": 2, "body": "x", **item}]})
+
+    def test_good_draft(self):
+        self.assertEqual(review.parse_draft(self.draft())["items"][0]["path"], MASTER)
+
+    def test_bad_drafts(self):
+        for bad in [
+            self.draft(kind="approve"),
+            self.draft(path="../../etc/passwd"),
+            self.draft(path=".github/workflows/x.yml"),
+            self.draft(start=0),
+            self.draft(start=5, end=2),
+            self.draft(body="x" * (review.MAX_TEXT + 1)),
+            self.draft(body=""),
+            json.dumps({"items": []}),
+            json.dumps([]),
+        ]:
+            with self.assertRaises(ValueError, msg=bad[:80]):
+                review.parse_draft(bad)
+
+    def test_too_many_items(self):
+        item = {"kind": "comment", "path": MASTER, "start": 1, "end": 1, "body": "x"}
+        with self.assertRaises(ValueError):
+            review.parse_draft(json.dumps({"items": [item] * (review.MAX_ITEMS + 1)}))
+
+
+class SourceMarkerTests(SimpleTestCase):
+    def test_markers_do_not_count_as_changes(self):
+        marked = f"<!-- arena-src: {MASTER}#L1-L3 -->\n<p>Same</p>"
+        self.assertEqual(views._strip_source_markers(marked).strip(), "<p>Same</p>")
+
+
+# The manifest storage needs `collectstatic` output; tests render without it.
+PLAIN_STATIC = {"staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}}
+
+
+@override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+                   STORAGES=PLAIN_STATIC)
+class PostingFlowTests(SimpleTestCase):
+    ENV = {"GITHUB_APP_CLIENT_ID": "Iv1.test", "GITHUB_APP_CLIENT_SECRET": "s3cret", "MAIN_SITE_URL": "",
+           "PREVIEW_SITE_URL": ""}
+
+    def setUp(self):
+        cache.clear()
+        patcher = mock.patch.dict(os.environ, self.ENV)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        ctx = context()
+        patcher = mock.patch.object(review, "_context_for", return_value=ctx)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def start(self):
+        draft = {"summary": "LGTM", "items": [
+            {"kind": "suggestion", "path": MASTER, "start": 5, "end": 9,
+             "replacement": "# Rays\n\nLight travels in straight lines."},
+        ]}
+        return self.client.post("/review/pr-7/start/", {"draft": json.dumps(draft), "back": "/pr-preview/pr-7/x/"})
+
+    def test_confirm_page_shows_what_will_be_posted(self):
+        resp = self.start()
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Suggestion · one-click commit")
+        self.assertContains(resp, "Light travels in straight lines.")
+        self.assertContains(resp, 'href="/pr-preview/pr-7/x/"')
+        self.assertIn("arena-review", resp.cookies)
+
+    def test_back_link_must_be_the_preview(self):
+        draft = {"items": [{"kind": "comment", "path": MASTER, "start": 5, "end": 9, "body": "x"}]}
+        resp = self.client.post("/review/pr-7/start/", {"draft": json.dumps(draft), "back": "https://evil.example/"})
+        self.assertNotContains(resp, "evil.example")
+
+    def authorize(self):
+        resp = self.start()
+        review_id = resp.context["review_id"]
+        resp = self.client.post(f"/review/{review_id}/authorize/")
+        self.assertEqual(resp.status_code, 302)
+        return parse_qs(urlsplit(resp["Location"]).query)
+
+    def test_authorize_redirects_to_github_with_pkce(self):
+        query = self.authorize()
+        self.assertEqual(query["client_id"], ["Iv1.test"])
+        self.assertEqual(query["code_challenge_method"], ["S256"])
+        self.assertTrue(query["state"][0] and query["code_challenge"][0])
+
+    def test_authorize_needs_the_browser_that_started_the_review(self):
+        resp = self.start()
+        self.client.cookies.clear()
+        resp = self.client.post(f"/review/{resp.context['review_id']}/authorize/")
+        self.assertEqual(resp.status_code, 400)
+
+    def github(self, review_status=200):
+        calls = []
+
+        def post(url, **kwargs):
+            calls.append(("POST", url, kwargs))
+            resp = mock.Mock(ok=True, status_code=200)
+            if url.endswith("/login/oauth/access_token"):
+                resp.json.return_value = {"access_token": "ghu_token"}
+            else:
+                resp.ok = review_status < 400
+                resp.status_code = review_status
+                resp.json.return_value = {"html_url": "https://github.com/r/pull/7#review", "message": "nope"}
+            return resp
+
+        def delete(url, **kwargs):
+            calls.append(("DELETE", url, kwargs))
+            return mock.Mock(status_code=204)
+
+        return calls, mock.patch.multiple(review.requests, post=mock.DEFAULT, delete=mock.DEFAULT), post, delete
+
+    def test_callback_posts_the_review_and_revokes_the_token(self):
+        state = self.authorize()["state"][0]
+        calls, patcher, post, delete = self.github()
+        with patcher as mocks:
+            mocks["post"].side_effect, mocks["delete"].side_effect = post, delete
+            resp = self.client.get("/review/github/callback/", {"code": "c0de", "state": state})
+        self.assertContains(resp, "Posted 1 comment to pull request #7")
+        exchange = calls[0][2]["data"]
+        self.assertEqual((exchange["code"], exchange["client_secret"]), ("c0de", "s3cret"))
+        self.assertTrue(exchange["code_verifier"])
+        posted = calls[1][2]["json"]
+        self.assertEqual((posted["event"], posted["commit_id"], posted["body"]), ("COMMENT", HEAD_SHA, "LGTM"))
+        self.assertEqual(posted["comments"][0]["line"], 6)
+        self.assertEqual(calls[1][2]["headers"]["Authorization"], "Bearer ghu_token")
+        self.assertEqual(calls[-1][0], "DELETE")
+        self.assertEqual(calls[-1][2]["json"], {"access_token": "ghu_token"})
+
+    def test_token_is_revoked_even_when_posting_fails(self):
+        state = self.authorize()["state"][0]
+        calls, patcher, post, delete = self.github(review_status=422)
+        with patcher as mocks:
+            mocks["post"].side_effect, mocks["delete"].side_effect = post, delete
+            resp = self.client.get("/review/github/callback/", {"code": "c0de", "state": state})
+        self.assertContains(resp, "refused by GitHub (422)")
+        self.assertEqual(calls[-1][0], "DELETE")
+
+    def test_callback_is_single_use_and_checks_state(self):
+        state = self.authorize()["state"][0]
+        calls, patcher, post, delete = self.github()
+        with patcher as mocks:
+            mocks["post"].side_effect, mocks["delete"].side_effect = post, delete
+            self.assertEqual(self.client.get("/review/github/callback/", {"code": "c", "state": "wrong"}).status_code, 400)
+            self.client.get("/review/github/callback/", {"code": "c", "state": state})
+            again = self.client.get("/review/github/callback/", {"code": "c", "state": state})
+        self.assertEqual(again.status_code, 400)
+        self.assertEqual(sum(1 for c in calls if c[1].endswith("/reviews")), 1)
+
+    def test_posting_is_off_without_app_credentials(self):
+        with mock.patch.dict(os.environ, {"GITHUB_APP_CLIENT_SECRET": ""}):
+            resp = self.start()
+            self.assertContains(resp, "Posting isn't set up on this site yet")
+            self.assertEqual(self.client.post(f"/review/{resp.context['review_id']}/authorize/").status_code, 403)
+
+
+@override_settings(STORAGES=PLAIN_STATIC)
+class SplitOriginTests(SimpleTestCase):
+    ENV = {"MAIN_SITE_URL": "https://learn.example", "PREVIEW_SITE_URL": "https://previews.example"}
+
+    def test_preview_pages_move_to_the_preview_origin(self):
+        with mock.patch.dict(os.environ, self.ENV):
+            resp = self.client.get("/pr-preview/pr-7/", HTTP_HOST="learn.example")
+        self.assertEqual(resp.status_code, 301)
+        self.assertEqual(resp["Location"], "https://previews.example/pr-preview/pr-7/")
+
+    def test_the_preview_origin_serves_nothing_else(self):
+        with mock.patch.dict(os.environ, self.ENV):
+            for path in ["/", "/review/pr-7/start/", "/admin/", "/review/github/callback/?code=x"]:
+                resp = self.client.get(path, HTTP_HOST="previews.example")
+                self.assertEqual(resp.status_code, 302, path)
+                self.assertEqual(resp["Location"], "https://learn.example" + path)
+
+    def test_one_origin_when_unset(self):
+        with mock.patch.dict(os.environ, {"MAIN_SITE_URL": "", "PREVIEW_SITE_URL": ""}), \
+                mock.patch.object(views, "_get_preview", side_effect=views.Http404):
+            self.assertEqual(self.client.get("/pr-preview/pr-7/").status_code, 404)

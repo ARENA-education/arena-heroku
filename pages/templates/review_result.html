@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+
+{% block title %}Review{% if pr %} of PR #{{ pr }}{% endif %} - ARENA{% endblock %}
+
+{% block content %}
+<div class="review-page">
+    {% if done and not errors %}
+    <p class="review-eyebrow">Done</p>
+    <h1>Posted {{ posted }} comment{{ posted|pluralize }} to pull request #{{ pr }}</h1>
+    <p class="review-lede">They're on GitHub now, under your name, and they'll show on the preview too.</p>
+    {% elif done %}
+    <p class="review-eyebrow">Partly posted</p>
+    <h1>Posted {{ posted }} of {{ total }} comment{{ total|pluralize }} to pull request #{{ pr }}</h1>
+    <ul class="review-errors">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+    <p class="review-note">The usual cause is a push to the PR after you opened the preview: the lines moved. Reload the preview and try those again.</p>
+    {% else %}
+    <p class="review-eyebrow">Nothing was posted</p>
+    <h1>{{ error }}</h1>
+    {% endif %}
+    <div class="review-actions">
+        {% if review_url %}<a class="review-button review-button-primary" href="{{ review_url }}">See it on GitHub&nbsp;↗</a>
+        {% elif pr_url %}<a class="review-button review-button-primary" href="{{ pr_url }}">Open the pull request&nbsp;↗</a>{% endif %}
+    </div>
+</div>
+{% endblock %}

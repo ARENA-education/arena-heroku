@@ -44,6 +44,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    "pages.hosts.SplitPreviewOriginMiddleware",
     # Pages are ~1 MB of HTML and Heroku doesn't compress; gzip cuts that ~8x
     "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -116,6 +117,15 @@ USE_I18N = True
 
 USE_TZ = True
 
+
+# Reviews in progress from PR previews (pages/review.py): kept between "Submit" and GitHub's redirect back,
+# which can land on another worker process, so in files rather than per-process memory.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": os.environ.get("REVIEW_CACHE_DIR", "/tmp/arena-review-cache"),
+    }
+}
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
