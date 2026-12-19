@@ -733,6 +733,25 @@ def faq(request):
     return render(request, "faq.html", context)
 
 
+# Pages for contributors, under /dev/: markdown in pages/content/, rendered like the FAQ
+DEV_PAGES = {
+    "": ("contribute.md", "Contribute"),
+    "pr-previews": ("pr_previews.md", "Reviewing a PR on its preview"),
+}
+
+
+@require_GET
+@cache_control(public=True, max_age=3600)
+def dev_page(request, page: str = ""):
+    """/dev/ (how to contribute) and its subpages."""
+    if page not in DEV_PAGES:
+        raise Http404("No such page")
+    filename, title = DEV_PAGES[page]
+    context = _get_context_base()
+    context.update(content=_render_markdown(_read_local_content(filename)), title=title)
+    return render(request, "dev.html", context)
+
+
 SYSTEM_REQUIREMENTS_PATH = "infrastructure/core/system_requirements.json"
 _SYSREQ_TTL = 600  # seconds; the table changes only when ARENA_materials' build regenerates it
 _sysreq_cache: dict = {"at": 0.0, "days": {}}

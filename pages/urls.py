@@ -5,6 +5,7 @@ from .views import (
     SPLIT_SECTION_REDIRECTS,
     chapter_view,
     chat_api,
+    dev_page,
     download_papers_api,
     faq,
     home,
@@ -37,6 +38,8 @@ urlpatterns = [
     path("planner/", planner_view, name="planner"),
     path("setup/", setup, name="setup"),
     path("faq/", faq, name="faq"),
+    path("dev/", dev_page, name="dev"),
+    path("dev/<slug:page>/", dev_page, name="dev_page"),
     path("system-requirements/", system_requirements, name="system_requirements"),
     # API endpoint for fetching section content (used by JavaScript)
     path("api/<str:chapter_id>/<str:section_id>/", section_api, name="section_api"),

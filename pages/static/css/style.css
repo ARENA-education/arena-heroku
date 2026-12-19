@@ -31,7 +31,7 @@
     --transition-normal: 250ms ease;
 
     /* Layout */
-    --nav-height: 64px;
+    --nav-height: 48px;
     /* Height of the PR-preview banner pinned above the nav; 0 on the live
        site. base.html measures the banner and sets it on <html>. */
     --banner-height: 0px;
@@ -197,7 +197,7 @@ img {
 }
 
 .nav-logo-img {
-    height: 48px;
+    height: 34px;
     width: auto;
 }
 
@@ -284,7 +284,7 @@ img {
     font-family: var(--font-heading);
     font-size: 0.875rem;
     font-weight: 500;
-    padding: var(--spacing-sm) var(--spacing-md);
+    padding: 6px 12px;
     border-radius: var(--radius-md);
     color: var(--color-text-secondary);
     transition: all var(--transition-fast);
@@ -2585,7 +2585,7 @@ body:has(.right-sidebar:not(.collapsed)) .main-content:not(:has(.chapter-layout)
 
 @media (max-width: 768px) {
     :root {
-        --nav-height: 56px;
+        --nav-height: 48px;
     --header-height: calc(var(--nav-height) + var(--banner-height));
         --content-max-width: 100%;
     }
