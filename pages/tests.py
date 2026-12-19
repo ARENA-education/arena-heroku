@@ -656,18 +656,16 @@ class DevPagesTests(SimpleTestCase):
         resp = self.client.get("/dev/")
         self.assertContains(resp, "<h1", count=1)
         self.assertContains(resp, "master_2_1.py")
-        self.assertContains(resp, 'href="/dev/pr-previews/"')
+        self.assertContains(resp, 'id="reviewing-a-pr-on-its-preview"')
+        self.assertContains(resp, 'href="#reviewing-a-pr-on-its-preview"')
+        for image in ("review-hover", "review-suggest", "review-confirm"):
+            self.assertContains(resp, f'src="/static/images/dev/{image}.png"')
 
-    def test_pr_previews_page(self, _):
-        resp = self.client.get("/dev/pr-previews/")
-        self.assertContains(resp, "Reviewing a PR on its preview")
-        self.assertContains(resp, "Suggest edit")
-
-    def test_unknown_dev_page_is_a_404(self, _):
-        self.assertEqual(self.client.get("/dev/nope/").status_code, 404)
+    def test_no_subpages(self, _):
+        self.assertEqual(self.client.get("/dev/pr-previews/").status_code, 404)
 
     def test_nav_links(self, _):
         resp = self.client.get("/dev/")
-        self.assertContains(resp, '<a href="/dev/" class="nav-link">Contribute</a>', html=True)
         self.assertContains(resp, '<a href="/setup/" class="nav-link">Setup</a>', html=True)
         self.assertContains(resp, '<a href="/system-requirements/" class="nav-link">Requirements</a>', html=True)
+        self.assertContains(resp, 'class="nav-link nav-link-contribute"')

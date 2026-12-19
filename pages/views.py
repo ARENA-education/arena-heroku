@@ -733,22 +733,12 @@ def faq(request):
     return render(request, "faq.html", context)
 
 
-# Pages for contributors, under /dev/: markdown in pages/content/, rendered like the FAQ
-DEV_PAGES = {
-    "": ("contribute.md", "Contribute"),
-    "pr-previews": ("pr_previews.md", "Reviewing a PR on its preview"),
-}
-
-
 @require_GET
 @cache_control(public=True, max_age=3600)
-def dev_page(request, page: str = ""):
-    """/dev/ (how to contribute) and its subpages."""
-    if page not in DEV_PAGES:
-        raise Http404("No such page")
-    filename, title = DEV_PAGES[page]
+def dev_page(request):
+    """/dev/: how to contribute, and how to review a PR on its preview. Markdown in pages/content/, like the FAQ."""
     context = _get_context_base()
-    context.update(content=_render_markdown(_read_local_content(filename)), title=title)
+    context.update(content=_render_markdown(_read_local_content("contribute.md")), title="Contribute")
     return render(request, "dev.html", context)
 
 

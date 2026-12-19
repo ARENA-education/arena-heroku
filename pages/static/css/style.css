@@ -3852,3 +3852,6 @@ details.sysreq-card[open] .sysreq-card-title::before {
     width: 13px;
     height: 13px;
 }
+
+.nav-divider { width: 1px; height: 20px; background: var(--color-border); margin: 0 4px; }
+.nav-link-contribute { display: inline-flex; align-items: center; gap: 6px; }
