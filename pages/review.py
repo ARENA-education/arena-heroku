@@ -1,0 +1,710 @@
+"""
+Comments and suggested edits from a PR preview, posted to the pull request on GitHub.
+
+A reviewer reading /pr-preview/pr-<N>/... can comment on any part of a page, or suggest an edit to it. Both are
+attached to the lines of the master file that part came from, and land on the pull request as review comments:
+a suggestion becomes a ```suggestion block, which the PR's author applies with "Commit suggestion". The PR's
+existing review comments are shown on the preview next to the parts they're about. See docs/PR-PREVIEWS.md.
+
+Where the lines come from: the content repo builds each preview page with a marker before every master cell,
+`<!-- arena-src: <master path>#L<start>-L<end> -->`, and publishes the master files next to the pages. Those are
+the master files of the PR *merged into main*; GitHub wants lines of the PR's head commit, so the two are matched
+up by content (`_LineMap`).
+
+Who can post: the reviewer signs in with GitHub (a GitHub App's user-to-server token, "Pull requests: write" on the
+content repo only), and the review is posted as them. The token is used for one request and revoked straight
+after; nothing stores it. The page that collects the comments is the preview, which renders a PR author's HTML, so
+everything that touches GitHub sign-in happens on the main site instead (PREVIEW_SITE_URL / MAIN_SITE_URL), behind
+a confirmation page that shows exactly what will be posted.
+
+Environment:
+  GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET   the GitHub App's OAuth credentials (posting is off without them)
+  MAIN_SITE_URL, PREVIEW_SITE_URL                  the two origins (unset: one origin serves both, for development)
+  GH_TOKEN                                         (already used) reads the PR's diff and comments
+  GITHUB_API_URL, GITHUB_WEB_URL                   only to point at a stand-in GitHub, in development and tests
+"""
+
+import base64
+import difflib
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets
+import threading
+import time
+from urllib.parse import urlencode
+
+import requests
+from django.core.cache import cache
+from django.http import Http404, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
+from django.shortcuts import redirect, render
+from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_POST
+
+logger = logging.getLogger(__name__)
+
+MARKER_RE = re.compile(r"<!-- arena-src: (?P<path>[^#\s<>]+)#L(?P<start>\d+)-L(?P<end>\d+) -->")
+MASTER_PATH_RE = re.compile(r"^infrastructure/chapters/([A-Za-z0-9_.-]+/)*master_[A-Za-z0-9_.-]+\.py$")
+# The edges of a master cell that aren't its content: a markdown cell's r''' ... ''' and blank lines.
+_WRAPPER_LINES = {"r'''", "'''", 'r"""', '"""'}
+# Hidden in the bodies of the comments this posts, so the preview can place a file-level one (which GitHub doesn't
+# tie to a line) next to its lines.
+LINES_TAG_RE = re.compile(r"<!-- arena-preview: L(\d+)-L(\d+) -->")
+
+MAX_ITEMS = 50
+MAX_TEXT = 20_000
+REVIEW_TTL = 15 * 60  # seconds from "Submit" to "Post"
+_API_CACHE_SECONDS = 15
+
+
+# --------------------------------------------------------------------------------------------------- configuration
+
+
+def api_url() -> str:
+    return os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+
+
+def web_url() -> str:
+    return os.environ.get("GITHUB_WEB_URL", "https://github.com").rstrip("/")
+
+
+def repo() -> str:
+    return f"{os.environ.get('GH_OWNER', 'ARENA-education')}/{os.environ.get('GH_REPO', 'ARENA_materials')}"
+
+
+def main_site_url(request) -> str:
+    return os.environ.get("MAIN_SITE_URL", "").rstrip("/") or request.build_absolute_uri("/").rstrip("/")
+
+
+def posting_enabled() -> bool:
+    return bool(os.environ.get("GITHUB_APP_CLIENT_ID") and os.environ.get("GITHUB_APP_CLIENT_SECRET"))
+
+
+def _read_headers() -> dict:
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    if token := os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = f"token {token}"
+    return headers
+
+
+_api_cache: dict[str, tuple[float, object]] = {}
+_api_lock = threading.Lock()
+
+
+def _github_get(path: str, accept: str | None = None, paginate: bool = False):
+    """GET from the GitHub API with the site's own read token, cached for a few seconds."""
+    key = f"{accept}:{path}"
+    with _api_lock:
+        hit = _api_cache.get(key)
+    if hit and time.time() - hit[0] < _API_CACHE_SECONDS:
+        return hit[1]
+    headers = _read_headers()
+    if accept:
+        headers["Accept"] = accept
+    url = f"{api_url()}{path}"
+    result = [] if paginate else None
+    while url:
+        resp = requests.get(url, headers=headers, timeout=10)
+        resp.raise_for_status()
+        if not paginate:
+            # Raw file contents: UTF-8 whatever the headers say (requests guesses Latin-1 without a charset)
+            result = resp.json() if "json" in (accept or "json") else resp.content.decode("utf-8")
+            break
+        result.extend(resp.json())
+        url = resp.links.get("next", {}).get("url")
+    with _api_lock:
+        _api_cache[key] = (time.time(), result)
+        if len(_api_cache) > 500:
+            _api_cache.pop(next(iter(_api_cache)))
+    return result
+
+
+# ------------------------------------------------------------------------------------------------- lines and diffs
+
+
+def cell_content_range(lines: list[str], start: int, end: int) -> tuple[int, int] | None:
+    """The part of a master cell (1-indexed, inclusive lines) that is its content: no r''' wrapper, no blank edges."""
+    start, end = max(start, 1), min(end, len(lines))
+    while start <= end and (lines[start - 1].strip() in _WRAPPER_LINES or not lines[start - 1].strip()):
+        start += 1
+    while end >= start and (lines[end - 1].strip() in _WRAPPER_LINES or not lines[end - 1].strip()):
+        end -= 1
+    return (start, end) if start <= end else None
+
+
+class _LineMap:
+    """Lines of the merged master file <-> lines of the PR head's, wherever the two have the same text."""
+
+    def __init__(self, merged: list[str], head: list[str]):
+        self.to_head: dict[int, int] = {}
+        if merged == head:
+            self.to_head = {i: i for i in range(1, len(merged) + 1)}
+        else:
+            matcher = difflib.SequenceMatcher(None, merged, head, autojunk=False)
+            for tag, i1, i2, j1, _ in matcher.get_opcodes():
+                if tag == "equal":
+                    for k in range(i2 - i1):
+                        self.to_head[i1 + k + 1] = j1 + k + 1
+        self.to_merged = {h: m for m, h in self.to_head.items()}
+
+    def head_range(self, start: int, end: int) -> tuple[int, int] | None:
+        """The head's lines for merged lines start..end, if they're all there, in one piece."""
+        mapped = [self.to_head.get(i) for i in range(start, end + 1)]
+        if None in mapped or mapped != list(range(mapped[0], mapped[0] + len(mapped))):
+            return None
+        return mapped[0], mapped[-1]
+
+
+def diff_hunks(patch: str | None) -> list[tuple[int, int]]:
+    """The head-side line ranges (inclusive) of each hunk in a unified diff: the lines a review comment can be on."""
+    hunks = []
+    for match in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", patch or "", re.MULTILINE):
+        start, count = int(match.group(1)), int(match.group(2) or 1)
+        if count:
+            hunks.append((start, start + count - 1))
+    return hunks
+
+
+def in_one_hunk(hunks: list[tuple[int, int]], start: int, end: int) -> bool:
+    return any(a <= start and end <= b for a, b in hunks)
+
+
+def changed_span(old: list[str], new: list[str]) -> tuple[int, int, int, int]:
+    """old[a:b] -> new[c:d] is the edit, with the common lines at either end left out. A pure insertion takes in the
+    line before it (or after, at the start), since a suggestion has to replace at least one line. review.js
+    computes the same span to tell the reviewer, while they type, whether their edit can be a one-click suggestion."""
+    p = 0
+    while p < len(old) and p < len(new) and old[p] == new[p]:
+        p += 1
+    q = 0
+    while q < len(old) - p and q < len(new) - p and old[-1 - q] == new[-1 - q]:
+        q += 1
+    a, b, c, d = p, len(old) - q, p, len(new) - q
+    if a == b:
+        if a > 0:
+            a, c = a - 1, c - 1
+        elif b < len(old):
+            b, d = b + 1, d + 1
+    return a, b, c, d
+
+
+def _normalise(text: str) -> str:
+    """Rendered text and its markdown source, compared loosely: no markup characters, case or extra spaces."""
+    return re.sub(r"\s+", " ", re.sub(r"[*_`#>\[\]()!|\\$]", "", text)).strip().lower()
+
+
+def quote_lines(lines: list[str], quote: str) -> tuple[int, int] | None:
+    """The (0-indexed, inclusive) source lines a quote of the rendered page came from, if it can be found."""
+    quoted = [_normalise(l) for l in quote.splitlines() if _normalise(l)]
+    if not quoted:
+        return None
+    first, last = quoted[0][:40], quoted[-1][-40:]
+    norm = [_normalise(l) for l in lines]
+    for i, line in enumerate(norm):
+        if first and first in line:
+            for j in range(i, len(norm)):
+                if last in norm[j]:
+                    return i, j
+            return i, i
+    return None
+
+
+# ------------------------------------------------------------------------------------------------ the PR's sources
+
+
+class ReviewContext:
+    """What's needed to place comments on one PR preview: its master files, merged and at the head, and its diff."""
+
+    def __init__(self, preview: dict, fetch_preview_text):
+        self.preview = preview
+        self.pr = preview["pr"]
+        self.head_sha = preview["head_sha"]
+        self.masters = [m for m in preview.get("masters", []) if MASTER_PATH_RE.match(m)]
+        self._fetch_preview_text = fetch_preview_text
+        self._files: dict[str, dict] | None = None
+        self._maps: dict[str, tuple[list[str], list[str], _LineMap]] = {}
+
+    def check_path(self, path: str) -> None:
+        if path not in self.masters:
+            raise Http404("Not a master file of this preview")
+
+    def files(self) -> dict[str, dict]:
+        if self._files is None:
+            files = _github_get(f"/repos/{repo()}/pulls/{self.pr}/files?per_page=100", paginate=True)
+            self._files = {f["filename"]: f for f in files}
+        return self._files
+
+    def sources(self, path: str) -> tuple[list[str], list[str], _LineMap]:
+        """(merged lines, head lines, map between them) for one of the preview's master files."""
+        self.check_path(path)
+        if path not in self._maps:
+            merged = self._fetch_preview_text(path).splitlines()
+            if re.fullmatch(r"[0-9a-f]{40}", self.head_sha):
+                head = _github_get(
+                    f"/repos/{repo()}/contents/{path}?ref={self.head_sha}", accept="application/vnd.github.raw"
+                ).splitlines()
+            else:
+                head = merged
+            self._maps[path] = (merged, head, _LineMap(merged, head))
+        return self._maps[path]
+
+    def locate(self, path: str, start: int, end: int) -> dict:
+        """Where a cell (merged lines from its marker) is in the PR's head, and how a comment on it can be posted."""
+        merged, head, line_map = self.sources(path)
+        content = cell_content_range(merged, start, end)
+        if content is None:
+            raise Http404("Empty cell")
+        head_range = line_map.head_range(*content)
+        result = {
+            "path": path,
+            "merged_start": content[0],
+            "merged_end": content[1],
+            "anchored": head_range is not None,
+            "in_diff": False,
+            "head_start": None,
+            "head_end": None,
+            "lines": merged[content[0] - 1 : content[1]],
+        }
+        if head_range is not None:
+            result["head_start"], result["head_end"] = head_range
+            result["lines"] = head[head_range[0] - 1 : head_range[1]]
+            patch = self.files().get(path, {}).get("patch")
+            hunks = [(max(a, head_range[0]), min(b, head_range[1])) for a, b in diff_hunks(patch)
+                     if a <= head_range[1] and b >= head_range[0]]
+            result["hunks"] = hunks  # the parts of this cell a line comment or suggestion can go on
+            result["in_diff"] = bool(hunks)
+        return result
+
+
+# ----------------------------------------------------------------------------------------- the comments on the PR
+
+
+def existing_comments(context: ReviewContext) -> dict:
+    """The PR's review comments on the preview's master files, as threads placed on merged lines."""
+    comments = _github_get(
+        f"/repos/{repo()}/pulls/{context.pr}/comments?per_page=100", accept="application/vnd.github.full+json",
+        paginate=True,
+    )
+    roots: dict[int, dict] = {}
+    replies: list[dict] = []
+    outdated = 0
+    for c in comments:
+        entry = {
+            "id": c["id"],
+            "user": (c.get("user") or {}).get("login", "ghost"),
+            "avatar_url": (c.get("user") or {}).get("avatar_url", ""),
+            "html": c.get("body_html", ""),  # GitHub's own sanitised rendering of the comment
+            "url": c.get("html_url", ""),
+            "created_at": c.get("created_at", ""),
+        }
+        if c.get("in_reply_to_id"):
+            replies.append({**entry, "parent": c["in_reply_to_id"]})
+            continue
+        path = c.get("path")
+        if path not in context.masters:
+            continue
+        head_line = c.get("line")
+        if head_line is None and (tag := LINES_TAG_RE.search(c.get("body") or "")):
+            head_line = int(tag.group(2))  # a file-level comment this tool posted
+        if head_line is None:
+            outdated += 1
+            continue
+        merged_line = context.sources(path)[2].to_merged.get(head_line)
+        if merged_line is None:
+            outdated += 1
+            continue
+        roots[c["id"]] = {**entry, "path": path, "merged_line": merged_line, "head_line": head_line, "replies": []}
+    for reply in sorted(replies, key=lambda r: r["created_at"]):
+        if reply["parent"] in roots:
+            roots[reply["parent"]]["replies"].append(reply)
+    return {"threads": list(roots.values()), "outdated": outdated}
+
+
+# ------------------------------------------------------------------------------------------- building the review
+
+
+def _fence(text: str, info: str) -> str:
+    longest = max((len(m) for m in re.findall(r"`{3,}", text)), default=2)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{info}\n{text}\n{fence}"
+
+
+def _quote(text: str) -> str:
+    return "\n".join("> " + line for line in text.strip().splitlines())
+
+
+def build_comment(item: dict, where: dict) -> dict:
+    """One draft item, placed by ReviewContext.locate, as what to post.
+
+    GitHub only takes line comments, and so suggestions, on lines in the PR's diff, while a master cell is usually
+    much longer than a diff hunk. So the comment goes on as few lines as it's about: a suggestion on the lines its
+    edit changes, a comment with a quote on the quoted lines, any other comment on the part of the cell in the diff.
+    If those lines are in the diff it's a line comment there; if not, a file-level comment that says which lines."""
+    lines = where["lines"]
+    hunks = where.get("hunks") or []
+    parts = []
+    if item.get("quote"):
+        parts.append(_quote(item["quote"]))
+    if item.get("body"):
+        parts.append(item["body"].strip())
+
+    new = item.get("replacement")
+    new_lines = new.split("\n") if new is not None else None
+    is_suggestion = item["kind"] == "suggestion" and new_lines is not None and new_lines != lines
+    if is_suggestion:
+        a, b, c, d = changed_span(lines, new_lines)
+        span = (a, b - 1)
+    elif item.get("quote") and (found := quote_lines(lines, item["quote"])):
+        span = found
+    elif hunks and where["anchored"]:
+        span = (hunks[0][0] - where["head_start"], hunks[0][1] - where["head_start"])
+    else:
+        span = (0, len(lines) - 1)
+
+    base = where["head_start"] if where["anchored"] else where["merged_start"]
+    first, last = base + span[0], base + span[1]
+    if where["anchored"] and in_one_hunk(hunks, first, last):
+        if is_suggestion:
+            parts.append(_fence("\n".join(new_lines[c:d]), "suggestion"))
+        comment = {"path": where["path"], "line": last, "side": "RIGHT", "body": "\n\n".join(parts)}
+        if first != last:
+            comment.update(start_line=first, start_side="RIGHT")
+        return {"mode": "line", "comment": comment, "is_suggestion": is_suggestion, "where": where,
+                "lines": (first, last), "span": span}
+
+    header = f"**Lines {first}–{last}**" if first != last else f"**Line {first}**"
+    if is_suggestion:
+        diff = "".join(difflib.unified_diff(
+            [l + "\n" for l in lines], [l + "\n" for l in new_lines], n=2, lineterm="\n"
+        ))
+        diff = "\n".join(l for l in diff.splitlines() if not l.startswith(("---", "+++")))
+        parts.append("Suggested change (outside this PR's diff, so it can't be a one-click suggestion):\n\n"
+                     + _fence(diff, "diff"))
+    note = "" if where["anchored"] else " (main has changed these lines since; numbers are from the preview)"
+    body = f"{header}{note}\n\n" + "\n\n".join(parts) + f"\n\n<!-- arena-preview: L{first}-L{last} -->"
+    return {
+        "mode": "file",
+        "comment": {"path": where["path"], "subject_type": "file", "body": body},
+        "is_suggestion": is_suggestion,
+        "where": where,
+        "lines": (first, last),
+        "span": span,
+    }
+
+
+def display(item: dict, planned: dict) -> dict:
+    """How the confirmation page shows one comment: its lines, what it says, and the change it suggests."""
+    where = planned["where"]
+    lines = planned["lines"]
+    diff = []
+    if planned["is_suggestion"]:
+        old, new = where["lines"], item["replacement"].split("\n")
+        a, b, c, d = changed_span(old, new)
+        diff = ([(" ", l) for l in old[max(0, a - 1) : a]] + [("-", l) for l in old[a:b]]
+                + [("+", l) for l in new[c:d]] + [(" ", l) for l in old[b : b + 1]])
+    return {
+        "file": where["path"].rsplit("/", 1)[-1],
+        "path": where["path"],
+        "lines": lines,
+        "mode": planned["mode"],
+        "is_suggestion": planned["is_suggestion"],
+        "quote": item.get("quote", "").strip(),
+        "body": item.get("body", "").strip(),
+        "diff": diff,
+    }
+
+
+def parse_draft(raw: str) -> dict:
+    """The draft the preview page sends, checked field by field (it comes from a page that renders PR content)."""
+    draft = json.loads(raw)
+    if not isinstance(draft, dict) or not isinstance(draft.get("items"), list):
+        raise ValueError("draft must be an object with an items list")
+    summary = draft.get("summary", "")
+    if not isinstance(summary, str) or len(summary) > MAX_TEXT:
+        raise ValueError("bad summary")
+    items = []
+    for item in draft["items"][: MAX_ITEMS + 1]:
+        if not isinstance(item, dict) or item.get("kind") not in ("comment", "suggestion"):
+            raise ValueError("bad item")
+        path = item.get("path")
+        start, end = item.get("start"), item.get("end")
+        if not (isinstance(path, str) and MASTER_PATH_RE.match(path)):
+            raise ValueError("bad path")
+        if not (isinstance(start, int) and isinstance(end, int) and 1 <= start <= end):
+            raise ValueError("bad lines")
+        clean = {"kind": item["kind"], "path": path, "start": start, "end": end}
+        for key in ("body", "quote", "replacement"):
+            value = item.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, str) or len(value) > MAX_TEXT:
+                raise ValueError(f"bad {key}")
+            clean[key] = value.replace("\r\n", "\n")
+        if not (clean.get("body", "").strip() or clean["kind"] == "suggestion"):
+            raise ValueError("a comment needs some text")
+        items.append(clean)
+    if not items and not summary.strip():
+        raise ValueError("nothing to post")
+    if len(items) > MAX_ITEMS:
+        raise ValueError(f"at most {MAX_ITEMS} comments in one review")
+    return {"items": items, "summary": summary.strip()}
+
+
+# --------------------------------------------------------------------------------------------- the preview's API
+
+
+def _context_for(pr: int) -> ReviewContext:
+    from . import views  # views imports this module
+
+    preview = views._get_preview(pr)
+    return ReviewContext(preview, lambda path: views._fetch_text(views._preview_raw_url(pr, path)))
+
+
+@require_GET
+def source_api(request, pr: int):
+    """GET .../api/review/source/?path=&start=&end= : a cell's lines in the PR's head, and whether it's in the diff."""
+    context = _context_for(pr)
+    try:
+        start, end = int(request.GET.get("start", "")), int(request.GET.get("end", ""))
+    except ValueError:
+        return HttpResponseBadRequest("start and end must be line numbers")
+    try:
+        where = context.locate(request.GET.get("path", ""), start, end)
+    except requests.RequestException as e:
+        logger.warning("review source for PR #%s: %s", pr, e)
+        return JsonResponse({"error": "Couldn't read the pull request from GitHub"}, status=502)
+    return JsonResponse(where)
+
+
+@require_GET
+def master_api(request, pr: int):
+    """GET .../api/review/master/?path= : one of the preview's master files (as merged into main), so the page can
+    work out which lines each of its blocks came from."""
+    context = _context_for(pr)
+    path = request.GET.get("path", "")
+    context.check_path(path)
+    try:
+        merged = context.sources(path)[0]
+    except requests.RequestException as e:
+        logger.warning("review master for PR #%s: %s", pr, e)
+        return JsonResponse({"error": "Couldn't read the pull request from GitHub"}, status=502)
+    return JsonResponse({"path": path, "lines": merged})
+
+
+@require_GET
+def comments_api(request, pr: int):
+    """GET .../api/review/comments/ : the PR's review comments, placed on the preview's master-file lines."""
+    context = _context_for(pr)
+    try:
+        return JsonResponse(existing_comments(context))
+    except requests.RequestException as e:
+        logger.warning("review comments for PR #%s: %s", pr, e)
+        return JsonResponse({"threads": [], "outdated": 0, "error": "Couldn't read the comments from GitHub"})
+
+
+# --------------------------------------------------------------------------- the main site: confirm, sign in, post
+
+
+def _cookie_name(request) -> str:
+    # __Host- cookies must be Secure; plain http (development) gets the bare name
+    return "__Host-arena-review" if request.is_secure() else "arena-review"
+
+
+def _pending_key(review_id: str) -> str:
+    return f"arena-review:{review_id}"
+
+
+@csrf_exempt  # the preview is another origin, by design; nothing happens here until "Post" on the page it returns
+@require_POST
+@never_cache
+def start(request, pr: int):
+    """The preview's "Submit review": resolve the draft against the PR, and show what would be posted."""
+    try:
+        draft = parse_draft(request.POST.get("draft", ""))
+    except (ValueError, json.JSONDecodeError) as e:
+        return render(request, "review_result.html", {"error": f"That review couldn't be read: {e}", "pr": pr}, status=400)
+    context = _context_for(pr)
+    try:
+        planned = [build_comment(item, context.locate(item["path"], item["start"], item["end"])) for item in draft["items"]]
+    except Http404:
+        return render(request, "review_result.html",
+                      {"error": "A comment is on a file this preview doesn't have.", "pr": pr}, status=400)
+    except requests.RequestException as e:
+        logger.warning("review start for PR #%s: %s", pr, e)
+        return render(request, "review_result.html",
+                      {"error": "Couldn't read the pull request from GitHub. Try again in a minute.", "pr": pr},
+                      status=502)
+    review_id = secrets.token_urlsafe(16)
+    nonce = secrets.token_urlsafe(24)
+    cache.set(_pending_key(review_id), {
+        "pr": pr, "head_sha": context.head_sha, "summary": draft["summary"],
+        "comments": [{"mode": p["mode"], "comment": p["comment"]} for p in planned], "nonce": nonce,
+    }, REVIEW_TTL)
+    response = render(request, "review_confirm.html", {
+        "pr": pr,
+        "pr_url": f"{web_url()}/{repo()}/pull/{pr}",
+        "head_sha": context.head_sha,
+        "review_id": review_id,
+        "summary": draft["summary"],
+        "planned": [display(item, p) for item, p in zip(draft["items"], planned)],
+        "n_suggestions": sum(p["is_suggestion"] and p["mode"] == "line" for p in planned),
+        "posting_enabled": posting_enabled(),
+        "back_url": _safe_back_url(request, request.POST.get("back", "")),
+    })
+    response.set_cookie(_cookie_name(request), nonce, max_age=REVIEW_TTL, secure=request.is_secure(), httponly=True,
+                        samesite="Lax", path="/")
+    return response
+
+
+def _safe_back_url(request, url: str) -> str:
+    """The preview page the review came from, if it is one (the value comes from that page)."""
+    preview = os.environ.get("PREVIEW_SITE_URL", "").rstrip("/") or request.build_absolute_uri("/").rstrip("/")
+    if preview and url.startswith(preview + "/pr-preview/"):
+        return url
+    if url.startswith("/pr-preview/") and not url.startswith("//"):
+        return url
+    return ""
+
+
+def _pending(request, review_id: str) -> dict | None:
+    pending = cache.get(_pending_key(review_id))
+    if not pending or not secrets.compare_digest(pending["nonce"], request.COOKIES.get(_cookie_name(request), "")):
+        return None
+    return pending
+
+
+@require_POST
+@never_cache
+def authorize(request, review_id: str):
+    """"Sign in with GitHub and post": off to GitHub's consent screen, with this review's state and a PKCE challenge."""
+    if not posting_enabled():
+        return HttpResponseForbidden("Posting isn't set up on this site (no GitHub App credentials).")
+    pending = _pending(request, review_id)
+    if pending is None:
+        return render(request, "review_result.html",
+                      {"error": "This review has expired, or was started in another browser. Submit it again from the preview."},
+                      status=400)
+    state = secrets.token_urlsafe(24)
+    verifier = secrets.token_urlsafe(48)
+    pending.update(state=state, verifier=verifier)
+    cache.set(_pending_key(review_id), pending, REVIEW_TTL)
+    cache.set(f"arena-review-state:{state}", review_id, REVIEW_TTL)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    query = urlencode({
+        "client_id": os.environ["GITHUB_APP_CLIENT_ID"],
+        "redirect_uri": f"{main_site_url(request)}/review/github/callback/",
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "allow_signup": "false",
+    })
+    return redirect(f"{web_url()}/login/oauth/authorize?{query}")
+
+
+def _post_review(token: str, pending: dict) -> dict:
+    """Post the review with the reviewer's token. Returns {"url", "posted", "errors"}."""
+    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    base = f"{api_url()}/repos/{repo()}/pulls/{pending['pr']}"
+    line_comments = [c["comment"] for c in pending["comments"] if c["mode"] == "line"]
+    file_comments = [c["comment"] for c in pending["comments"] if c["mode"] == "file"]
+    result = {"url": None, "posted": 0, "errors": []}
+    if line_comments or pending["summary"]:
+        body = pending["summary"] or ""
+        resp = requests.post(f"{base}/reviews", headers=headers, timeout=20, json={
+            "commit_id": pending["head_sha"], "event": "COMMENT", "body": body, "comments": line_comments,
+        })
+        if resp.ok:
+            result["url"] = resp.json().get("html_url")
+            result["posted"] += len(line_comments)
+        else:
+            result["errors"].append(f"The review was refused by GitHub ({resp.status_code}): {_github_message(resp)}")
+    for comment in file_comments:
+        resp = requests.post(f"{base}/comments", headers=headers, timeout=20,
+                             json={"commit_id": pending["head_sha"], **comment})
+        if resp.ok:
+            result["posted"] += 1
+            result["url"] = result["url"] or resp.json().get("html_url")
+        else:
+            result["errors"].append(f"A comment on {comment['path']} was refused ({resp.status_code}): "
+                                    f"{_github_message(resp)}")
+    return result
+
+
+def _github_message(resp) -> str:
+    try:
+        data = resp.json()
+        return "; ".join([data.get("message", "")] + [str(e) for e in data.get("errors", [])])[:500]
+    except ValueError:
+        return resp.text[:200]
+
+
+def _forget_comments(pr: int) -> None:
+    """Drop this process's cached copy of the PR's comments, so the preview shows the new ones straight away."""
+    with _api_lock:
+        for key in [k for k in _api_cache if f"/pulls/{pr}/comments" in k]:
+            del _api_cache[key]
+
+
+def _revoke(token: str) -> None:
+    """Revoke the reviewer's token: it was for this one review."""
+    try:
+        resp = requests.delete(
+            f"{api_url()}/applications/{os.environ['GITHUB_APP_CLIENT_ID']}/token",
+            auth=(os.environ["GITHUB_APP_CLIENT_ID"], os.environ["GITHUB_APP_CLIENT_SECRET"]),
+            headers={"Accept": "application/vnd.github+json"}, json={"access_token": token}, timeout=10,
+        )
+        if resp.status_code not in (204, 404):
+            logger.warning("revoking a review token: GitHub answered %s", resp.status_code)
+    except requests.RequestException as e:
+        logger.warning("revoking a review token failed (it expires by itself in 8 hours): %s", type(e).__name__)
+
+
+@require_GET
+@never_cache
+def github_callback(request):
+    """GitHub's redirect after consent: exchange the code, post the review, revoke the token, say how it went."""
+    state = request.GET.get("state", "")
+    review_id = cache.get(f"arena-review-state:{state}") if state else None
+    pending = _pending(request, review_id) if review_id else None
+    if pending is None or not secrets.compare_digest(pending.get("state", ""), state):
+        return render(request, "review_result.html",
+                      {"error": "This sign-in doesn't match a review in progress here. Submit it again from the preview."},
+                      status=400)
+    # One use only, whatever happens next
+    cache.delete(f"arena-review-state:{state}")
+    cache.delete(_pending_key(review_id))
+    pr_url = f"{web_url()}/{repo()}/pull/{pending['pr']}"
+    if request.GET.get("error") or not request.GET.get("code"):
+        return render(request, "review_result.html",
+                      {"error": "GitHub sign-in was cancelled, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url})
+    try:
+        resp = requests.post(f"{web_url()}/login/oauth/access_token", headers={"Accept": "application/json"}, timeout=10,
+                             data={
+                                 "client_id": os.environ["GITHUB_APP_CLIENT_ID"],
+                                 "client_secret": os.environ["GITHUB_APP_CLIENT_SECRET"],
+                                 "code": request.GET["code"],
+                                 "redirect_uri": f"{main_site_url(request)}/review/github/callback/",
+                                 "code_verifier": pending["verifier"],
+                             })
+        token = resp.json().get("access_token") if resp.ok else None
+    except (requests.RequestException, ValueError):
+        token = None
+    if not token:
+        return render(request, "review_result.html",
+                      {"error": "GitHub didn't accept the sign-in, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url})
+    try:
+        result = _post_review(token, pending)
+    except requests.RequestException:
+        result = {"url": None, "posted": 0, "errors": ["Couldn't reach GitHub to post the review."]}
+    finally:
+        _revoke(token)
+        del token
+    _forget_comments(pending["pr"])
+    return render(request, "review_result.html", {
+        "pr": pending["pr"], "pr_url": pr_url, "review_url": result["url"], "posted": result["posted"],
+        "errors": result["errors"], "total": len(pending["comments"]), "done": True,
+    })

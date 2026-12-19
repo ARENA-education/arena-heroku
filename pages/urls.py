@@ -1,9 +1,11 @@
 from django.urls import path
 
+from . import review
 from .views import (
     SPLIT_SECTION_REDIRECTS,
     chapter_view,
     chat_api,
+    dev_page,
     download_papers_api,
     faq,
     home,
@@ -36,6 +38,8 @@ urlpatterns = [
     path("planner/", planner_view, name="planner"),
     path("setup/", setup, name="setup"),
     path("faq/", faq, name="faq"),
+    path("dev/", dev_page, name="dev"),
+    path("dev/<slug:page>/", dev_page, name="dev_page"),
     path("system-requirements/", system_requirements, name="system_requirements"),
     # API endpoint for fetching section content (used by JavaScript)
     path("api/<str:chapter_id>/<str:section_id>/", section_api, name="section_api"),
@@ -74,6 +78,14 @@ for _chapter_id, _section_id in SPLIT_SECTION_REDIRECTS:
 # Per-PR previews: the same chapter pages, rendered from the content repo's
 # `pr-preview` branch instead of main. See docs/PR-PREVIEWS.md.
 urlpatterns += [
+    # Comments and suggested edits (review.py): read on the preview, posted from the main site. Before the
+    # section API, whose <chapter_id>/<section_id> would match api/review/....
+    path("pr-preview/pr-<int:pr>/api/review/source/", review.source_api, name="review_source"),
+    path("pr-preview/pr-<int:pr>/api/review/comments/", review.comments_api, name="review_comments"),
+    path("pr-preview/pr-<int:pr>/api/review/master/", review.master_api, name="review_master"),
+    path("review/pr-<int:pr>/start/", review.start, name="review_start"),
+    path("review/<str:review_id>/authorize/", review.authorize, name="review_authorize"),
+    path("review/github/callback/", review.github_callback, name="review_callback"),
     path("pr-preview/pr-<int:pr>/", preview_index, name="preview_index"),
     path("pr-preview/pr-<int:pr>/api/<str:chapter_id>/<str:section_id>/", section_api, name="preview_section_api"),
     path("pr-preview/pr-<int:pr>/<str:chapter_id>/", chapter_view, name="preview_chapter"),

@@ -27,6 +27,7 @@ from openai import OpenAI
 from .build_info import get_build_info
 from .chapters import get_all_chapters, get_chapter, get_section
 from .github_cache import fetch_github_text
+from . import review
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,8 @@ def _get_preview(pr: int) -> dict:
         "head_sha": str(manifest.get("head_sha", "")),
         "pages": str_list("pages"),
         "notebooks": str_list("notebooks"),
+        # Master files the pages' source-map markers point into: comments and suggested edits (review.py)
+        "masters": str_list("masters"),
         "base_path": f"/pr-preview/pr-{pr}",
         "pr_url": f"https://github.com/{owner}/{repo}/pull/{pr}",
     }
@@ -219,7 +222,12 @@ def _mark_changed_subsections(subsections: list[dict], section: dict, preview: d
         logger.warning("Preview: could not load main's '%s' to compare: %s", section["path"], e)
         main = []
     main_html = {s["id"]: s["html"] for s in main}
-    return [{**s, "changed": main_html.get(s["id"]) != s["html"]} for s in subsections]
+    # The preview's pages carry source-map markers (review.MARKER_RE) that main's don't: compare without them
+    return [{**s, "changed": main_html.get(s["id"]) != _strip_source_markers(s["html"])} for s in subsections]
+
+
+def _strip_source_markers(html_text: str) -> str:
+    return re.sub(r"\n*" + review.MARKER_RE.pattern + r"\n*", "\n", html_text)
 
 
 def _read_local_content(filename: str) -> str:
@@ -629,7 +637,7 @@ def _json_for_script(value) -> str:
     return json.dumps(value).replace("<", "\\u003C").replace(">", "\\u003E").replace("&", "\\u0026")
 
 
-def _get_context_base(preview: dict | None = None) -> dict:
+def _get_context_base(preview: dict | None = None, request=None) -> dict:
     """Get base context with chapters list (plus the PR preview, if in one)."""
     context = {
         "chapters": get_all_chapters(),
@@ -637,6 +645,12 @@ def _get_context_base(preview: dict | None = None) -> dict:
     }
     if preview is not None:
         context["preview"] = preview
+        context["review_config"] = _json_for_script({
+            "pr": preview["pr"],
+            "enabled": bool(preview["masters"]),
+            "startUrl": f"{review.main_site_url(request)}/review/pr-{preview['pr']}/start/" if request else "",
+            "prUrl": preview["pr_url"],
+        })
         # Prefix for in-site links, so navigation stays inside the preview.
         context["base_path"] = preview["base_path"]
     return context
@@ -723,6 +737,25 @@ def faq(request):
     rendered_html = _render_markdown(markdown_content)
     context["content"] = rendered_html
     return render(request, "faq.html", context)
+
+
+# Pages for contributors, under /dev/: markdown in pages/content/, rendered like the FAQ
+DEV_PAGES = {
+    "": ("contribute.md", "Contribute"),
+    "pr-previews": ("pr_previews.md", "Reviewing a PR on its preview"),
+}
+
+
+@require_GET
+@cache_control(public=True, max_age=3600)
+def dev_page(request, page: str = ""):
+    """/dev/ (how to contribute) and its subpages."""
+    if page not in DEV_PAGES:
+        raise Http404("No such page")
+    filename, title = DEV_PAGES[page]
+    context = _get_context_base()
+    context.update(content=_render_markdown(_read_local_content(filename)), title=title)
+    return render(request, "dev.html", context)
 
 
 SYSTEM_REQUIREMENTS_PATH = "infrastructure/core/system_requirements.json"
@@ -866,7 +899,7 @@ def chapter_view(
 
     # If no section specified, show chapter overview
     if not section_id:
-        context = _get_context_base(preview)
+        context = _get_context_base(preview, request)
         context.update(
             {
                 "chapter": {"id": chapter_id, **chapter},
@@ -929,7 +962,7 @@ def chapter_view(
         (s for s in subsections if s["id"] == current_subsection), subsections[0] if subsections else None
     )
 
-    context = _get_context_base(preview)
+    context = _get_context_base(preview, request)
     context.update(
         {
             "chapter": {"id": chapter_id, **chapter},
@@ -957,7 +990,7 @@ def preview_index(request, pr: int):
         for section in chapter["sections"]:
             if section.get("path") in preview["pages"]:
                 changed.append({"chapter": chapter, "section": section})
-    context = _get_context_base(preview)
+    context = _get_context_base(preview, request)
     context["changed_sections"] = changed
     return render(request, "preview_index.html", context)
 

@@ -125,15 +125,121 @@ banner cell, and a cell after the setup cell that fetches the PR's exercise
 files. That is the content repo's doing, see its `.github/PR-PREVIEWS.md`.
 The diff view compares text, so the rewritten links do not show up in it.
 
+## Comments and suggested edits
+
+A reviewer can comment on any part of a preview page, or suggest an edit to it,
+and the result lands on the pull request as a GitHub review. A suggestion is a
+```` ```suggestion ```` block, which the PR's author applies with **Commit
+suggestion**; the PR's existing review comments show up on the preview, under
+the paragraphs they are about.
+
+On a preview page (`static/js/review.js`):
+
+- **Hover** any paragraph, list, heading or code block: it is tinted, and
+  **Comment** / **Suggest edit** appear at its top right. **Select text** to
+  comment on just that (the selection goes in as a quote).
+- **Suggest edit** opens the *master file's* text for that block (markdown, or
+  Python for a code block), not the rendered HTML. A chip says, as you type,
+  whether the edit can be a one-click suggestion: GitHub only allows those (and
+  line comments) on lines in the PR's diff. Code blocks show the file's line
+  numbers, the PR's changed lines in green.
+- What you write is kept in this browser (localStorage, per PR) and shown
+  inline as **Pending**, until you submit it from the **Review** button at the
+  bottom: that opens a confirmation page on the main site, then GitHub sign-in,
+  then posts. The PR's comments are shown under the blocks they're on.
+
+How a block finds its lines: the content repo builds each preview page with a
+marker before every master cell, `<!-- arena-src: <master>#L<a>-L<b> -->`
+(an HTML comment, so it survives rendering), and publishes the master files
+next to the pages (`preview.json`'s `masters`). review.js splits each cell into
+blocks by matching their text to the master's lines. Those are the lines of the
+PR *merged into main*; GitHub wants the PR head's, so `review.py` maps the two
+by content (`_LineMap`). A comment goes on as few lines as it is about: a
+suggestion on the lines its edit changes, a quote on the quoted lines. Lines
+outside the PR's diff get a file-level comment that names them (with the
+change as a diff, for a suggestion).
+
+| Piece | Where |
+|---|---|
+| Source-map markers, master files in the preview | content repo: `master_file.py`, `check-master.yml`, `publish-pr-preview.sh` |
+| `…/api/review/master/`, `…/source/`, `…/comments/` (preview origin, read-only, the site's `GH_TOKEN`) | `pages/review.py` |
+| `/review/pr-<N>/start/` → confirm page; `/review/<id>/authorize/` → GitHub; `/review/github/callback/` → post | `pages/review.py`, `templates/review_confirm.html`, `templates/review_result.html` |
+| Markers left out when comparing with main | `_strip_source_markers()` in `pages/views.py` |
+| Split preview origin | `pages/hosts.py` |
+
+### Credentials: a GitHub App, used once per review
+
+Posting is done **as the reviewer**, with a GitHub App's user-to-server token,
+and nothing keeps that token:
+
+1. The confirm page is on the main site; "Sign in with GitHub and post" sends
+   the browser to GitHub with a random `state` and a PKCE challenge. The
+   pending review is kept server-side (Django's file cache) for 15 minutes,
+   tied to a cookie set by the confirm page.
+2. The callback checks `state` and the cookie, exchanges the code for a token
+   (the only use of the client secret), posts **one** review with `event:
+   COMMENT` (it can't approve), then **revokes the token** straight away
+   (`DELETE /applications/{client_id}/token`) and drops it. Nothing goes in a
+   database, a log or a browser.
+
+The App needs only **Pull requests: Read and write**, installed on the
+content repo only: no other permission, no webhook, no private key. A token
+can do only what both the App and the reviewer may, so an outside reviewer
+can still only comment.
+
+### The preview gets its own origin
+
+A preview renders a PR author's HTML. With GitHub sign-in on the same origin,
+a script in a preview could act with it, so `pages/hosts.py` keeps them apart
+when `MAIN_SITE_URL` and `PREVIEW_SITE_URL` are both set: the preview origin
+serves only `/pr-preview/…` (plus static files and the public JSON APIs) and
+redirects everything else to the main site; the main site redirects
+`/pr-preview/…` to the preview origin. The only thing a preview can do is
+submit a draft to the confirm page, which shows exactly what will be posted
+and needs a click there. Make the preview origin a different *site*, not a
+subdomain of the main one (a subdomain can still set cookies on the parent
+domain): another registrable domain, or the app's `<name>.herokuapp.com`
+address, which is on the public suffix list.
+
+### Setting it up
+
+1. **Create the GitHub App** (an org owner: ARENA-education → Settings →
+   Developer settings → GitHub Apps → New):
+   - name e.g. *ARENA preview reviews*; homepage the site;
+   - **Callback URL** `https://learn.arena.education/review/github/callback/`;
+     leave *Expire user authorization tokens* on; *Request user authorization
+     during installation* off; *Enable Device Flow* off;
+   - **Webhook**: untick *Active*;
+   - **Repository permissions**: *Pull requests: Read and write*; nothing
+     else (Metadata: read is automatic);
+   - *Only on this account*. Create it, then **Generate a new client secret**.
+     Don't generate a private key: nothing uses one.
+   - **Install** it on ARENA-education, *Only select repositories*:
+     `ARENA_materials`.
+2. **Heroku config vars**: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`,
+   `MAIN_SITE_URL=https://learn.arena.education`,
+   `PREVIEW_SITE_URL=https://<app>.herokuapp.com` (or another domain added
+   with `heroku domains:add`), and `DEBUG=0` if it isn't already.
+3. The content repo's `SITE_URL` variable can stay the main site: its links to
+   `/pr-preview/…` are redirected.
+
+Without the App's credentials everything but posting works: the confirm page
+says posting isn't set up.
+
 ## Configuration
 
-Nothing is required in production: previews are read from the `pr-preview`
-branch of the repo that `GH_OWNER` / `GH_REPO` already name.
+Previews themselves need nothing in production: they are read from the
+`pr-preview` branch of the repo that `GH_OWNER` / `GH_REPO` already name.
+Comments need the GitHub App, above.
 
 | Env var | Default | |
 |---|---|---|
 | `PR_PREVIEW_BRANCH` | `pr-preview` | branch of the content repo holding previews |
 | `PR_PREVIEW_RAW_BASE` | *(unset)* | full base URL to read previews from instead, e.g. a local server |
+| `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | *(unset)* | the review GitHub App; posting is off without them |
+| `MAIN_SITE_URL`, `PREVIEW_SITE_URL` | *(unset)* | the two origins; unset, one origin serves both (development only) |
+| `REVIEW_CACHE_DIR` | `/tmp/arena-review-cache` | where reviews wait between "Submit" and GitHub's redirect back |
+| `GITHUB_API_URL`, `GITHUB_WEB_URL` | GitHub's | only to point at a stand-in GitHub in development |
 
 ### Trying it locally
 
@@ -173,6 +279,17 @@ and the Colab links are only ever rewritten to the `pr-preview` branch of the
 content repo, never to a fork.
 
 ## Known limitations
+
+- **Comments find their lines by matching text.** A block whose text can't be
+  found in its master cell (mostly display maths) joins the block before it;
+  a solution dropdown, whose source is another cell, gets no tools. A PR that
+  is pushed between opening the confirm page and posting can make GitHub
+  refuse a comment whose lines moved: the result page says which.
+- **Pending reviews live in one web dyno's file cache**, so with more than one
+  dyno the GitHub redirect can land on another and find nothing ("expired").
+  Move `CACHES` to Redis or Postgres before scaling out.
+- **In the diff view**, comment cards sit in the PR's column and take part in
+  its alignment spacers, so the columns can drift a little.
 
 - **The chapter list comes from main.** `config.yaml` is not previewed, so a PR
   that adds, renames or reorders sections shows main's navigation.
