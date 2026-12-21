@@ -215,12 +215,18 @@ address, which is on the public suffix list.
      leave *Expire user authorization tokens* on; *Request user authorization
      during installation* off; *Enable Device Flow* off;
    - **Webhook**: untick *Active*;
-   - **Repository permissions**: *Pull requests: Read and write*; nothing
-     else (Metadata: read is automatic);
+   - **Repository permissions**: *Pull requests: Read and write* (to post
+     reviews) and *Contents: Read and write* (for **Commit**, which pushes a
+     reviewer's edits to the PR's branch); nothing else (Metadata: read is
+     automatic). Either way, GitHub only lets a user's token do what that user
+     could do themselves: someone without write access to the PR's branch can
+     still post a review, but can't commit;
    - *Only on this account*. Create it, then **Generate a new client secret**.
      Don't generate a private key: nothing uses one.
    - **Install** it on ARENA-education, *Only select repositories*:
-     `ARENA_materials`.
+     `ARENA_materials`. To commit to a PR opened from a fork, the App must also
+     be installed on that fork (by its owner); without that, reviewers of a
+     fork's PR can post reviews but not commit.
 2. **Heroku config vars**: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`,
    `MAIN_SITE_URL=https://learn.arena.education`,
    `PREVIEW_SITE_URL=https://<app>.herokuapp.com` (or another domain added
