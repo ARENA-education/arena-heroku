@@ -725,6 +725,15 @@ def faq(request):
     return render(request, "faq.html", context)
 
 
+@require_GET
+@cache_control(public=True, max_age=3600)
+def dev_page(request):
+    """/dev/: how to contribute to the course. Markdown in pages/content/, like the FAQ."""
+    context = _get_context_base()
+    context.update(content=_render_markdown(_read_local_content("contribute.md")), title="Contribute")
+    return render(request, "dev.html", context)
+
+
 SYSTEM_REQUIREMENTS_PATH = "infrastructure/core/system_requirements.json"
 _SYSREQ_TTL = 600  # seconds; the table changes only when ARENA_materials' build regenerates it
 _sysreq_cache: dict = {"at": 0.0, "days": {}}

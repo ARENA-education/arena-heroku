@@ -696,3 +696,23 @@ class SystemRequirementsPageTests(SimpleTestCase):
         self.assertIn('href="https://slop.sus.cat/infrastructure/gpu-availability/#"', html)
         self.assertIn("<strong>We recommend", html)
         self.assertNotIn("[here](", html)
+
+
+@override_settings(STORAGES=PLAIN_STATIC)
+@mock.patch.object(views, "get_all_chapters", return_value=[])
+class DevPagesTests(SimpleTestCase):
+    def test_contribute_page(self, _):
+        resp = self.client.get("/dev/")
+        self.assertContains(resp, "<h1", count=1)
+        self.assertContains(resp, "master_2_1.py")
+        self.assertContains(resp, 'id="opening-a-pull-request"')
+
+    def test_no_subpages(self, _):
+        self.assertEqual(self.client.get("/dev/pr-previews/").status_code, 404)
+
+    def test_nav_links(self, _):
+        resp = self.client.get("/dev/")
+        self.assertContains(resp, '<a href="/setup/" class="nav-link">Setup</a>', html=True)
+        self.assertContains(resp, '<a href="/system-requirements/" class="nav-link">Requirements</a>', html=True)
+        self.assertContains(resp, 'class="nav-link nav-link-contribute"')
+        self.assertContains(resp, 'href="/dev/"')
