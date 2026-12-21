@@ -3853,16 +3853,12 @@ details.sysreq-card[open] .sysreq-card-title::before {
     height: 13px;
 }
 
-.nav-divider { width: 1px; height: 20px; background: var(--color-border); margin: 0 4px; }
-.nav-link-contribute { display: inline-flex; align-items: center; gap: 6px; }
 
 /* Screenshots on /dev/: white on white without a frame */
 .dev-page img {
     border: 1px solid var(--color-border);
 }
 
-.nav-link.nav-link-slack { border-color: transparent; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
-.nav-link.nav-link-slack:hover { border-color: transparent; background: var(--color-surface-hover); }
 
 .review-diff-hunk { color: var(--color-text-muted); background: var(--color-bg-tertiary); font-size: 0.75rem; }
 .review-commit-form { margin-top: var(--spacing-lg); }
@@ -3952,3 +3948,18 @@ details.sysreq-card[open] .sysreq-card-title::before {
 .rv-comment-body .blob-code-addition .x { background: rgba(34, 197, 94, 0.35); border-radius: 2px; }
 /* GitHub calls the suggestion box "diff-view", like our own two-column diff view: keep it one column */
 .rv-comment-body .js-suggested-changes-blob.diff-view { display: block; grid-template-columns: none; gap: 0; width: auto; }
+.nav-divider { width: 1px; height: 20px; background: var(--color-border); margin: 0 4px; }
+.nav-link-contribute { display: inline-flex; align-items: center; gap: 6px; }
+.nav-link.nav-link-slack { border-color: transparent; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.nav-link.nav-link-slack:hover { border-color: transparent; background: var(--color-surface-hover); }
+
+/* Narrow windows: the links stay on one line, and the logo keeps its size */
+.nav-logo { flex-shrink: 0; }
+.nav-link { white-space: nowrap; }
+@media (max-width: 1000px) {
+    .nav-container { gap: var(--spacing-sm); }
+    .nav-links { gap: 2px; margin-right: 0; }
+    .nav-link { padding: 6px 8px; }
+    .nav-link-contribute .nav-link-label,
+    .nav-link-slack .nav-link-label { display: none; }
+}

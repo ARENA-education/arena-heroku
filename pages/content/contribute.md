@@ -51,13 +51,13 @@ When you open a PR that changes a master file:
 
 The bot's link opens the PR's preview, at `learn.arena.education/pr-preview/pr-<N>/`. There you can comment on any part of a page, or suggest an edit to it, and post them to the PR as one GitHub review under your own name.
 
-**Commenting.** Hover over any paragraph, list, heading or code block: it's highlighted, and **Comment** and **Suggest edit** appear at its top right. To comment on just some words, select them and click the **Comment** bubble that appears. Comments already on the PR show up under the parts of the page they're about.
+**Commenting.** Hover over any paragraph, list, heading or code block: it's highlighted, and **Comment** and **Edit** appear at its top right. To comment on just some words, select them and click the **Comment** bubble that appears. Comments already on the PR show up under the parts of the page they're about.
 
-![A paragraph on a PR preview, highlighted on hover with Comment and Suggest edit buttons, and a comment thread from the PR beneath it](/static/images/dev/review-hover.png)
+![A paragraph on a PR preview, highlighted on hover with Comment and Edit buttons, and a comment thread from the PR beneath it](/static/images/dev/review-hover.png)
 
-**Suggesting an edit.** **Suggest edit** opens the master file's text for that part of the page (markdown, or Python for a code block), not the rendered page. Edit it as it should read. A label says how it will land on the PR: as a **one-click suggestion**, which the author applies with GitHub's *Commit suggestion* button, if the lines you changed are ones the PR changes too; otherwise as a comment showing your change, since GitHub only allows suggestions on a PR's own changes.
+**Suggesting an edit.** **Edit** opens the master file's text for that part of the page (markdown, or Python for a code block), not the rendered page. Change it to how it should read, and click **Add to review**. Your edit shows in place on the page, with a tickbox to see it highlighted against the original. A label says how it will land on the PR: as a **one-click suggestion**, which the author applies with GitHub's *Commit suggestion* button, if the lines you changed are ones the PR changes too; otherwise as a comment showing your change, since GitHub only allows suggestions on a PR's own changes.
 
-![The suggest-edit box, with the master file's text corrected and a "One-click suggestion" label](/static/images/dev/review-suggest.png)
+![The edit box, with the master file's text corrected and a "One-click suggestion" label](/static/images/dev/review-suggest.png)
 
 **Submitting.** What you write stays in your browser as *Pending*, across all the pages of the preview. When you're done, open **Review** at the bottom of the page and click **Submit review…**. A page on the main site lists exactly what will be posted; click **Sign in with GitHub and post**. The first time, GitHub asks you to let *ARENA preview reviews* comment on pull requests for you. That permission is used for this one review and revoked straight after.
 

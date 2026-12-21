@@ -236,9 +236,15 @@ def _comparable(html_text: str) -> str:
 
 
 def _read_local_content(filename: str) -> str:
-    """Read markdown content from local content directory."""
-    filepath = CONTENT_DIR / filename
-    if not filepath.exists():
+    """Read markdown content from local content directory.
+
+    `filename` can come from `local_path` in ARENA_materials' config.yaml, so it is not ours: an absolute path, or one
+    with `..` in it, would read any file on this server (`Path(dir) / "/etc/passwd"` is `/etc/passwd`). Only a file
+    inside the content directory is served.
+    """
+    content_dir = CONTENT_DIR.resolve()
+    filepath = (content_dir / filename).resolve()
+    if not filepath.is_relative_to(content_dir) or not filepath.is_file():
         raise Http404(f"Local content not found: {filename}")
     return filepath.read_text(encoding="utf-8")
 
