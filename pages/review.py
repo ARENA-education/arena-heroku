@@ -22,6 +22,8 @@ a confirmation page that shows exactly what will be posted.
 Environment:
   GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET   the GitHub App's OAuth credentials (posting is off without them)
   MAIN_SITE_URL, PREVIEW_SITE_URL                  the two origins (unset: one origin serves both, for development)
+  REVIEW_COMMITS                                   "1" adds "Commit" (push a reviewer's edits to the PR's branch);
+                                                   off by default, which needs only "Pull requests" on the App
   GH_TOKEN                                         (already used) reads the PR's diff and comments
   GITHUB_API_URL, GITHUB_WEB_URL                   only to point at a stand-in GitHub, in development and tests
 """
@@ -84,6 +86,12 @@ def main_site_url(request) -> str:
 
 def posting_enabled() -> bool:
     return bool(os.environ.get("GITHUB_APP_CLIENT_ID") and os.environ.get("GITHUB_APP_CLIENT_SECRET"))
+
+
+def commits_enabled() -> bool:
+    """Whether reviewers can commit their edits from the preview. Off, edits go only into reviews, as suggestions
+    the PR's author applies on GitHub, and the GitHub App needs no "Contents" permission."""
+    return os.environ.get("REVIEW_COMMITS", "") == "1"
 
 
 def _read_headers() -> dict:
@@ -688,6 +696,10 @@ def start(request, pr: int):
 @never_cache
 def commit_start(request, pr: int):
     """The preview's "Commit": apply the suggested edits to the PR's files, and show the diff that would be committed."""
+    if not commits_enabled():
+        return render(request, "review_result.html", {
+            "error": "Committing from the preview is off on this site. Go back and submit your edits as a review: "
+                     "they become suggestions the PR's author can commit on GitHub.", "pr": pr}, status=403)
     try:
         draft = parse_draft(request.POST.get("draft", ""))
     except (ValueError, json.JSONDecodeError) as e:

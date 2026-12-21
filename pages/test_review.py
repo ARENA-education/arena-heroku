@@ -6,7 +6,7 @@ from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from django.core.cache import cache
-from django.test import SimpleTestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from . import review, views
 
@@ -367,7 +367,7 @@ class CommitPlanningTests(SimpleTestCase):
 @override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
                    STORAGES=PLAIN_STATIC)
 class CommitFlowTests(SimpleTestCase):
-    ENV = PostingFlowTests.ENV
+    ENV = {**PostingFlowTests.ENV, "REVIEW_COMMITS": "1"}
 
     def setUp(self):
         cache.clear()
@@ -382,6 +382,12 @@ class CommitFlowTests(SimpleTestCase):
         draft = {"items": [{"id": "e1", "kind": "suggestion", "path": MASTER, "start": 5, "end": 9,
                             "replacement": "# Rays\n\nLight travels in straight lines."}]}
         return self.client.post("/review/pr-7/commit/", {"draft": json.dumps(draft), "back": "/pr-preview/pr-7/x/"})
+
+    def test_off_unless_turned_on(self):
+        with mock.patch.dict(os.environ, {"REVIEW_COMMITS": ""}):
+            resp = self.start()
+        self.assertEqual(resp.status_code, 403)
+        self.assertContains(resp, "submit your edits as a review", status_code=403)
 
     def test_confirm_page_shows_the_diff(self):
         resp = self.start()
@@ -487,3 +493,22 @@ class StructureTests(SimpleTestCase):
         self.assertIn("code block", review.structure_problem(["x = 1", "```"], ["```", "x = 2", "```"]))
         self.assertIn("dropdown", review.structure_problem(["<summary>A</summary>", "a", "</details>"], ["a"]))
         self.assertIsNone(review.structure_problem(["<details>", "<summary>A</summary>", "a", "</details>"], ["a"]))
+
+
+class ReviewConfigTests(SimpleTestCase):
+    """What the preview page tells review.js: the Commit button's URL only when commits are on."""
+
+    PREVIEW = {"pr": 7, "masters": [MASTER], "pr_url": "https://github.com/o/r/pull/7", "base_path": "/pr-preview/pr-7"}
+
+    def config(self, env):
+        request = RequestFactory().get("/pr-preview/pr-7/x/")
+        with mock.patch.dict(os.environ, env), mock.patch.object(views, "get_all_chapters", return_value=[]):
+            return json.loads(views._get_context_base(self.PREVIEW, request)["review_config"])
+
+    def test_no_commit_button_by_default(self):
+        config = self.config({"REVIEW_COMMITS": ""})
+        self.assertEqual(config["commitUrl"], "")
+        self.assertTrue(config["startUrl"].endswith("/review/pr-7/start/"))
+
+    def test_commit_button_when_turned_on(self):
+        self.assertTrue(self.config({"REVIEW_COMMITS": "1"})["commitUrl"].endswith("/review/pr-7/commit/"))

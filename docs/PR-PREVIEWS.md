@@ -215,18 +215,16 @@ address, which is on the public suffix list.
      leave *Expire user authorization tokens* on; *Request user authorization
      during installation* off; *Enable Device Flow* off;
    - **Webhook**: untick *Active*;
-   - **Repository permissions**: *Pull requests: Read and write* (to post
-     reviews) and *Contents: Read and write* (for **Commit**, which pushes a
-     reviewer's edits to the PR's branch); nothing else (Metadata: read is
-     automatic). Either way, GitHub only lets a user's token do what that user
-     could do themselves: someone without write access to the PR's branch can
-     still post a review, but can't commit;
+   - **Repository permissions**: *Pull requests: Read and write*, to post
+     reviews; nothing else (Metadata: read is automatic). Only if you also turn
+     on **Commit** (`REVIEW_COMMITS=1`, which pushes a reviewer's edits to the
+     PR's branch) does it need *Contents: Read and write* too. Either way, a
+     user's token can only do what that user could do themselves;
    - *Only on this account*. Create it, then **Generate a new client secret**.
      Don't generate a private key: nothing uses one.
    - **Install** it on ARENA-education, *Only select repositories*:
-     `ARENA_materials`. To commit to a PR opened from a fork, the App must also
-     be installed on that fork (by its owner); without that, reviewers of a
-     fork's PR can post reviews but not commit.
+     `ARENA_materials`. With commits on, committing to a PR opened from a fork
+     also needs the App installed on that fork (by its owner).
 2. **Heroku config vars**: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`,
    `MAIN_SITE_URL=https://learn.arena.education`,
    `PREVIEW_SITE_URL=https://<app>.herokuapp.com` (or another domain added
@@ -249,6 +247,7 @@ Comments need the GitHub App, above.
 | `PR_PREVIEW_RAW_BASE` | *(unset)* | full base URL to read previews from instead, e.g. a local server |
 | `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | *(unset)* | the review GitHub App; posting is off without them |
 | `MAIN_SITE_URL`, `PREVIEW_SITE_URL` | *(unset)* | the two origins; unset, one origin serves both (development only) |
+| `REVIEW_COMMITS` | *(unset)* | `1` adds **Commit** to the review panel (needs the App's *Contents* permission); off, edits go only into reviews, as suggestions |
 | `REVIEW_CACHE_DIR` | `/tmp/arena-review-cache` | where reviews wait between "Submit" and GitHub's redirect back |
 | `GITHUB_API_URL`, `GITHUB_WEB_URL` | GitHub's | only to point at a stand-in GitHub in development |
 

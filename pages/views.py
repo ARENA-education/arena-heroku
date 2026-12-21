@@ -648,7 +648,10 @@ def _get_context_base(preview: dict | None = None, request=None) -> dict:
             "pr": preview["pr"],
             "enabled": bool(preview["masters"]),
             "startUrl": f"{review.main_site_url(request)}/review/pr-{preview['pr']}/start/" if request else "",
-            "commitUrl": f"{review.main_site_url(request)}/review/pr-{preview['pr']}/commit/" if request else "",
+            "commitUrl": (
+                f"{review.main_site_url(request)}/review/pr-{preview['pr']}/commit/"
+                if request and review.commits_enabled() else ""
+            ),
             "prUrl": preview["pr_url"],
         })
         # Prefix for in-site links, so navigation stays inside the preview.
