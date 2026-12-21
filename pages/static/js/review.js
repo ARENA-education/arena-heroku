@@ -63,9 +63,17 @@
     } catch (e) { /* corrupt: start again */ }
     return { items: [], summary: "", submittedAt: null };
   }
+  var lastSaved = null;  // the draft as this tab last wrote (or read) it
   var draft = loadDraft();
+  try { lastSaved = localStorage.getItem(DRAFT_KEY); } catch (e) { /* storage off */ }
+  function persist() {
+    var text = JSON.stringify(draft);
+    if (text === lastSaved) return;
+    lastSaved = text;
+    try { localStorage.setItem(DRAFT_KEY, text); } catch (e) { /* storage full or off */ }
+  }
   function saveDraft() {
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) { /* storage full or off */ }
+    persist();
     renderBar();
   }
 
@@ -525,7 +533,7 @@
     var head = el("div", "rv-card-head");
     head.appendChild(el("span", "rv-chip rv-chip-pending", item.conflict ? "Conflict" : "Pending"));
     head.appendChild(el("span", "rv-card-title", item.kind === "suggestion" ? "Your edit" : "Your comment"));
-    var inPlace = item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict;
+    var inPlace = item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict && !item.partial;
     if (inPlace) {
       var flip = el("button", "rv-link", item.showOriginal ? "Show my edit" : "Show original");
       flip.type = "button";
@@ -613,6 +621,12 @@
     showEdits = localStorage.getItem("arena-review-show-edits") !== "0";
     highlight = localStorage.getItem("arena-review-highlight") !== "0";
   } catch (e) { /* defaults: on */ }
+  // #rv-safe in the URL: edits as cards only (nothing rendered in place, no highlights), to get at the Review panel
+  // whatever the edits are
+  var safeMode = /(^|[#&])rv-safe\b/.test(location.hash);
+  if (safeMode) { showEdits = false; highlight = false; }
+  // Highlighting is the one costly thing here: if it ever takes longer than this in all, it turns itself off
+  var highlightBudgetMs = 500, highlightSpentMs = 0;
   function setHighlight(on) {
     highlight = on;
     try { localStorage.setItem("arena-review-highlight", on ? "1" : "0"); } catch (e) { /* ignore */ }
@@ -729,16 +743,25 @@
       for (var k = 0; k < orig.length; k++) if (lines[start - 1 + k] !== orig[k]) return false;
       return true;
     }
-    if (cell && at(item.start)) { item.conflict = false; return cell; }
+    if (cell && at(item.start)) { item.conflict = false; item.partial = false; return cell; }
     var hits = [];
-    for (var j = 1; j + orig.length - 1 <= lines.length; j++) if (at(j)) hits.push(j);
+    if (at(item.start)) hits = [item.start];
+    else for (var j = 1; j + orig.length - 1 <= lines.length; j++) if (at(j)) hits.push(j);
     if (hits.length !== 1) { item.conflict = true; return cell; }
     item.conflict = false;
-    item.start = hits[0];
-    item.end = hits[0] + orig.length - 1;
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) { /* ignore */ }
+    if (item.start !== hits[0]) {
+      item.start = hits[0];
+      item.end = hits[0] + orig.length - 1;
+      persist();
+    }
+    // The block that holds it. An edit can start partway into a block (one saved before blocks claimed their
+    // opening ``` or <details> line): then it's shown as a card, not in place of the whole block.
     for (var m = 0; m < cells.length; m++) {
-      if (cells[m].path === item.path && cells[m].start === item.start) return cells[m];
+      var c = cells[m];
+      if (c.path === item.path && c.start <= item.start && item.start <= c.end) {
+        item.partial = c.start !== item.start;
+        return c;
+      }
     }
     return null;
   }
@@ -767,7 +790,8 @@
   function renderItem(item) {
       var cell = placeItem(item);
       if (!cell) return;
-      if (item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict && !item.showOriginal) {
+      if (item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict && !item.partial &&
+          !item.showOriginal) {
         var html = renderEdit(item.replacement);
         if (html != null) {
           var block = el("div", "rv-card rv-edited");
@@ -778,7 +802,15 @@
           } else {
             block.innerHTML = html;
             if (window.renderMath) window.renderMath(block);
-            if (highlight) markChanges(block, cell.els);
+            if (highlight) {
+              var t0 = performance.now();
+              markChanges(block, cell.els);
+              highlightSpentMs += performance.now() - t0;
+              if (highlightSpentMs > highlightBudgetMs) {
+                highlight = false;
+                toast("Highlighting your changes was slowing the page down, so it's off for now. Your edits are all still here.");
+              }
+            }
             highlighted[item.id] = { key: key, html: block.innerHTML };
           }
           cell.els.forEach(function (e) { e.classList.add("rv-replaced"); });
@@ -908,7 +940,7 @@
     summary.rows = 2;
     summary.value = draft.summary || "";
     summary.placeholder = "A note for the whole review";
-    summary.addEventListener("input", function () { draft.summary = summary.value; try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) { /* ignore */ } });
+    summary.addEventListener("input", function () { draft.summary = summary.value; persist(); });
     panel.appendChild(summaryLabel);
     panel.appendChild(summary);
 
@@ -1003,6 +1035,12 @@
     });
   }
 
+  function toast(text) {
+    var box = el("div", "rv-toast", text);
+    document.body.appendChild(box);
+    setTimeout(function () { box.remove(); }, 10000);
+  }
+
   // The result page sends you back with #rv-committed=<ids>-<sha>: those edits are in the PR now
   function takeCommitted() {
     var m = /^#rv-committed=([a-z0-9.]*)-([0-9a-f]{7})$/.exec(location.hash);
@@ -1039,7 +1077,7 @@
       form.appendChild(input);
     });
     draft.submittedAt = new Date().toISOString();
-    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) { /* ignore */ }
+    persist();
     document.body.appendChild(form);
     form.submit();
   }
@@ -1067,7 +1105,13 @@
   if (area) observer.observe(area, { childList: true, subtree: true });
   document.addEventListener("arena:content-rendered", function () { setTimeout(refresh, 0); });
   window.addEventListener("storage", function (ev) {
-    if (ev.key === DRAFT_KEY) { draft = loadDraft(); renderCards(); renderBar(); }
+    // Another tab changed the draft. Ignore it unless the draft is really different, so two open tabs
+    // can't keep waking each other up
+    if (ev.key !== DRAFT_KEY || ev.newValue === lastSaved || ev.newValue === JSON.stringify(draft)) return;
+    lastSaved = ev.newValue;
+    draft = loadDraft();
+    renderCards();
+    renderBar();
   });
 
   // Say in the banner that the page can be reviewed
