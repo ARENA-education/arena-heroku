@@ -460,7 +460,22 @@
       where.title = cell.path;
       if (editor) {
         original = src.lines.join("\n");
-        editor.value = existing && existing.replacement != null ? existing.replacement : original;
+        // A conflict starts from the PR's current text (saving re-anchors the edit to it), with the earlier version
+        // above to copy from
+        var fromCurrent = existing && existing.conflict;
+        editor.value = existing && existing.replacement != null && !fromCurrent ? existing.replacement : original;
+        if (fromCurrent) {
+          var earlier = el("div", "rv-earlier");
+          var head = el("div", "rv-earlier-head");
+          head.appendChild(el("span", null, "Your earlier version (made before the pull request changed this part):"));
+          var useIt = el("button", "rv-link", "Use my earlier version");
+          useIt.type = "button";
+          useIt.addEventListener("click", function () { editor.value = existing.replacement; update(); editor.focus(); });
+          head.appendChild(useIt);
+          earlier.appendChild(head);
+          earlier.appendChild(el("pre", "rv-suggestion", existing.replacement));
+          editor.parentNode.parentNode.insertBefore(earlier, editor.parentNode.previousSibling);
+        }
         editor.disabled = false;
         // Prose (long lines) wraps, and line numbers would no longer line up: show them only for code-like text
         var prose = src.lines.some(function (l) { return l.length > 90; });
@@ -531,7 +546,7 @@
     var card = el("div", "rv-card rv-pending");
     card.setAttribute("data-rv-item", item.id);
     var head = el("div", "rv-card-head");
-    head.appendChild(el("span", "rv-chip rv-chip-pending", item.conflict ? "Conflict" : "Pending"));
+    head.appendChild(el("span", "rv-chip " + (item.conflict ? "rv-chip-conflict" : "rv-chip-pending"), item.conflict ? "Conflict" : "Pending"));
     head.appendChild(el("span", "rv-card-title", item.kind === "suggestion" ? "Your edit" : "Your comment"));
     var inPlace = item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict && !item.partial;
     if (inPlace) {
@@ -561,7 +576,8 @@
     card.appendChild(head);
     if (item.quote) card.appendChild(el("blockquote", "rv-quote", item.quote));
     if (item.conflict) {
-      card.appendChild(el("div", "rv-error", "The pull request has changed this part since you edited it. Edit it again, or delete your edit."));
+      card.appendChild(el("div", "rv-error", "The pull request has changed this part since you made your edit. " +
+        "Click Edit: you'll edit the pull request's current text, with your earlier version beside it to copy from. Or delete your edit."));
     }
     if (item.kind === "suggestion" && item.replacement != null) {
       if (inPlace) {
@@ -747,7 +763,7 @@
     var hits = [];
     if (at(item.start)) hits = [item.start];
     else for (var j = 1; j + orig.length - 1 <= lines.length; j++) if (at(j)) hits.push(j);
-    if (hits.length !== 1) { item.conflict = true; return cell; }
+    if (hits.length !== 1) { item.conflict = true; return cell || nearestCell(item, orig); }
     item.conflict = false;
     if (item.start !== hits[0]) {
       item.start = hits[0];
@@ -764,6 +780,25 @@
       }
     }
     return null;
+  }
+
+  // For an edit whose text the PR has changed: the block on this page whose source shares most words with it
+  function words(text) { return (text.toLowerCase().match(/[a-z0-9_]+/g) || []); }
+  function nearestCell(item, orig) {
+    var lines = masters[item.path], mine = {}, best = null, bestScore = 0.3;
+    if (!lines) return null;
+    words(orig.join(" ")).forEach(function (w) { mine[w] = 1; });
+    var n = Object.keys(mine).length;
+    if (!n) return null;
+    cells.forEach(function (c) {
+      if (c.path !== item.path) return;
+      var theirs = {}, both = 0;
+      words(lines.slice(c.start - 1, c.end).join(" ")).forEach(function (w) { theirs[w] = 1; });
+      Object.keys(theirs).forEach(function (w) { if (mine[w]) both++; });
+      var score = both / (n + Object.keys(theirs).length - both);
+      if (score > bestScore) { best = c; bestScore = score; }
+    });
+    return best;
   }
 
   function renderCards() {
@@ -892,20 +927,31 @@
         var li = el("li");
         var a = el("button", "rv-panel-item");
         a.type = "button";
-        a.appendChild(el("span", "rv-panel-kind", item.kind === "suggestion" ? "Edit" : "Comment"));
+        if (item.conflict) a.classList.add("rv-panel-conflict");
+        a.title = item.conflict ? "The pull request has changed this part: click to go to it and redo or delete your edit" : "";
+        a.appendChild(el("span", "rv-panel-kind", item.conflict ? "Conflict" : item.kind === "suggestion" ? "Edit" : "Comment"));
         a.appendChild(el("span", "rv-panel-file", fileName(item.path) + " · L" + item.start));
         var text = (item.body || item.replacement || "").replace(/\s+/g, " ").slice(0, 80);
         a.appendChild(el("span", "rv-panel-snippet", text));
         a.addEventListener("click", function () {
           var card = article && article.querySelector('[data-rv-item="' + item.id + '"]');
-          if (card) { card.scrollIntoView({ block: "center", behavior: "smooth" }); card.classList.add("rv-flash"); setTimeout(function () { card.classList.remove("rv-flash"); }, 1200); }
+          if (card) {
+            panelOpen = false;
+            renderBar();
+            card.scrollIntoView({ block: "center", behavior: "smooth" });
+            card.classList.add("rv-flash");
+            setTimeout(function () { card.classList.remove("rv-flash"); }, 1200);
+          }
+          else toast("That edit is on another page of this preview, or its text is no longer anywhere in the pull request: use Delete in its card there, or Discard all.");
         });
         li.appendChild(a);
         list.appendChild(li);
       });
       panel.appendChild(list);
       if (nConflicts) {
-        panel.appendChild(el("p", "rv-error", nConflicts + " of your edits no longer match the pull request: edit or delete " + (nConflicts === 1 ? "it" : "them") + " before committing."));
+        panel.appendChild(el("p", "rv-error", nConflicts + " of your edits " + (nConflicts === 1 ? "is a conflict" : "are conflicts") +
+          " (in red): the pull request changed that text after you edited it. Click " + (nConflicts === 1 ? "it" : "one") +
+          " to go to it, then Edit to redo it on the new text, or Delete. You can commit once there are none."));
       }
       if (nEdits) {
         var toggleLabel = el("label", "rv-panel-toggle");
@@ -994,6 +1040,7 @@
       var commit = el("button", "rv-btn rv-btn-primary", "Commit " + nEdits + " edit" + (nEdits === 1 ? "" : "s") + "…");
       commit.type = "button";
       commit.disabled = nConflicts > 0;
+      if (nConflicts) commit.title = "Resolve the conflicts (in red) first";
       commit.title = "Commit your edits to the pull request's branch, as you. You see the diff first; needs push access.";
       commit.addEventListener("click", commitEdits);
       actions.appendChild(commit);
@@ -1009,7 +1056,7 @@
     }
   }
   function onThisPage(item) {
-    return cells.some(function (c) { return c.path === item.path && c.start === item.start; });
+    return !!(article && article.querySelector('[data-rv-item="' + item.id + '"]'));
   }
 
   function postForm(url, payload) {

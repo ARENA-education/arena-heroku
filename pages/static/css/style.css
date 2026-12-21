@@ -3920,3 +3920,13 @@ details.sysreq-card[open] .sysreq-card-title::before {
 .rv-card-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--color-text-secondary); font-size: 0.8125rem; cursor: pointer; }
 
 .rv-panel-backup { display: flex; gap: 14px; margin: 2px 0 6px; font-size: 0.8125rem; }
+
+/* Conflicts: an edit whose text the pull request has since changed */
+.rv-panel-item.rv-panel-conflict { background: rgba(220, 38, 38, 0.08); }
+.rv-panel-item.rv-panel-conflict:hover { background: rgba(220, 38, 38, 0.14); }
+.rv-panel-conflict .rv-panel-kind { background: #dc2626; color: #fff; }
+.rv-panel-conflict .rv-panel-file { color: #dc2626; }
+.markdown-content .rv-pending:has(.rv-error) { border-left-color: #dc2626; }
+.rv-earlier { margin: 6px 0 8px; }
+.rv-earlier-head { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 4px; color: var(--color-text-secondary); font-size: 0.75rem; }
+.rv-chip-conflict { background: #dc2626; color: #fff; }
