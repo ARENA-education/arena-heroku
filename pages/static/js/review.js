@@ -1182,6 +1182,76 @@
     });
   };
 
+  // #rv-profile: a "Record 10 s" button that profiles this page in the reviewer's own browser and reports which
+  // functions took the time (JS Self-Profiling API; the server must send "Document-Policy: js-profiling")
+  if (/(^|[#&])rv-profile\b/.test(location.hash)) {
+    var rec = el("button", "rv-btn rv-btn-primary rv-profile-btn", "Record 10 s");
+    rec.type = "button";
+    document.body.appendChild(rec);
+    rec.addEventListener("click", function () {
+      if (typeof window.Profiler !== "function") { alert("This browser can't profile pages (it needs Chrome or Edge)."); return; }
+      var profiler;
+      try { profiler = new window.Profiler({ sampleInterval: 10, maxBufferSize: 100000 }); }
+      catch (e) { alert("Profiling isn't allowed on this page: " + e.message); return; }
+      var longTasks = [], po = null;
+      try {
+        po = new PerformanceObserver(function (l) { l.getEntries().forEach(function (e) { longTasks.push(e.duration); }); });
+        po.observe({ type: "longtask", buffered: false });
+      } catch (e) { /* no long-task timing */ }
+      var t0 = performance.now(), left = 10;
+      rec.disabled = true;
+      var tick = setInterval(function () { left--; rec.textContent = "Recording… " + left + " s (use the page as usual)"; }, 1000);
+      rec.textContent = "Recording… 10 s (use the page as usual)";
+      setTimeout(function () {
+        clearInterval(tick);
+        profiler.stop().then(function (trace) {
+          if (po) po.disconnect();
+          var secs = (performance.now() - t0) / 1000, busy = 0, self = {}, total = {};
+          function frameName(i) {
+            var f = trace.frames[i], res = f.resourceId != null ? trace.resources[f.resourceId] : "";
+            return (f.name || "(anonymous)") + " @ " + String(res).split("/").pop() + ":" + (f.line || "?");
+          }
+          trace.samples.forEach(function (smp) {
+            if (smp.stackId == null) return;
+            busy++;
+            var st = trace.stacks[smp.stackId], seen = {};
+            var top = frameName(st.frameId);
+            self[top] = (self[top] || 0) + 1;
+            for (var x = st; x; x = x.parentId != null ? trace.stacks[x.parentId] : null) {
+              var nm = frameName(x.frameId);
+              if (!seen[nm]) { total[nm] = (total[nm] || 0) + 1; seen[nm] = 1; }
+            }
+          });
+          function top(o, n) {
+            return Object.keys(o).sort(function (a, b) { return o[b] - o[a]; }).slice(0, n)
+              .map(function (k) { return "  " + String(o[k] * 10).padStart(6) + " ms  " + k; }).join("\n");
+          }
+          var report = [
+            "rv-profile " + new Date().toISOString() + "  " + navigator.userAgent,
+            "page: " + location.pathname + "  edits: " + draft.items.length + "  units: " + cells.length +
+              "  DOM nodes: " + document.getElementsByTagName("*").length,
+            "JS busy: " + (busy * 10 / 1000).toFixed(2) + " s of " + secs.toFixed(1) + " s (" +
+              Math.round(busy * 10 / 10 / secs) + "% of the main thread)",
+            "long tasks (>50 ms): " + longTasks.length + ", " + Math.round(longTasks.reduce(function (a, b) { return a + b; }, 0)) +
+              " ms in all, longest " + Math.round(Math.max.apply(null, longTasks.concat([0]))) + " ms",
+            "top functions by own time:", top(self, 15),
+            "top functions including what they call:", top(total, 15),
+          ].join("\n");
+          var box = el("div", "rv-profile-report");
+          var ta = el("textarea"); ta.value = report; ta.rows = 18; ta.readOnly = true;
+          var copy = el("button", "rv-btn rv-btn-primary", "Copy report");
+          copy.type = "button";
+          copy.addEventListener("click", function () { ta.select(); navigator.clipboard.writeText(report).then(function () { copy.textContent = "Copied"; }); });
+          var close = el("button", "rv-btn", "Close"); close.type = "button";
+          close.addEventListener("click", function () { box.remove(); });
+          box.appendChild(ta); box.appendChild(copy); box.appendChild(close);
+          document.body.appendChild(box);
+          rec.disabled = false; rec.textContent = "Record 10 s";
+        });
+      }, 10000);
+    });
+  }
+
   root.classList.add("rv-enabled");
   takeCommitted();
   refresh();

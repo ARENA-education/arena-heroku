@@ -470,3 +470,11 @@ class RenderApiTests(SimpleTestCase):
         for body in ("[]", json.dumps({"text": 3}), json.dumps({"text": "x" * (review.MAX_TEXT + 1)})):
             resp = self.client.post("/pr-preview/pr-7/api/review/render/", body, content_type="application/json")
             self.assertEqual(resp.status_code, 400, body[:20])
+
+
+class StructureTests(SimpleTestCase):
+    def test_unbalanced_fence_or_dropdown(self):
+        self.assertIsNone(review.structure_problem(["```python", "x = 1", "```"], ["```python", "x = 2", "```"]))
+        self.assertIn("code block", review.structure_problem(["x = 1", "```"], ["```", "x = 2", "```"]))
+        self.assertIn("dropdown", review.structure_problem(["<summary>A</summary>", "a", "</details>"], ["a"]))
+        self.assertIsNone(review.structure_problem(["<details>", "<summary>A</summary>", "a", "</details>"], ["a"]))

@@ -467,6 +467,22 @@ def parse_draft(raw: str) -> dict:
 # ------------------------------------------------------------------------------------------- committing edits
 
 
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+
+
+def structure_problem(old: list[str], new: list[str]) -> str | None:
+    """Why replacing old with new would break the page's structure (a code block or dropdown left open), if it
+    would. Catches edits whose text doesn't cover the whole block, like ones saved before blocks claimed their
+    opening ``` and <details> lines."""
+    fences = lambda ls: sum(1 for l in ls if _FENCE_RE.match(l))
+    if (fences(old) - fences(new)) % 2:
+        return "it would leave a code block (```) open or closed by mistake"
+    details = lambda ls: sum(l.count("<details") - l.count("</details>") for l in ls)
+    if details(old) != details(new):
+        return "it would leave a dropdown (<details>) open or closed by mistake"
+    return None
+
+
 def plan_edit(item: dict, where: dict) -> dict:
     """A suggested edit as a text replacement that can be found again in a later version of the file: the lines it
     changes, with up to two unchanged lines either side to tell it apart from other copies of the same text."""
@@ -632,6 +648,16 @@ def start(request, pr: int):
         return render(request, "review_result.html",
                       {"error": "Couldn't read the pull request from GitHub. Try again in a minute.", "pr": pr},
                       status=502)
+    broken = [
+        f"{p['where']['path'].rsplit('/', 1)[-1]} line {p['where']['head_start'] or p['where']['merged_start']}: {why}"
+        for item, p in zip(draft["items"], planned)
+        if item["kind"] == "suggestion" and item.get("replacement") is not None
+        and (why := structure_problem(p["where"]["lines"], item["replacement"].split("\n")))
+    ]
+    if broken:
+        return render(request, "review_result.html", {
+            "error": "Some edits would break the page, so nothing was posted. Open each one in the preview and redo "
+                     "it (Edit), or delete it: " + "; ".join(broken), "pr": pr}, status=400)
     review_id = secrets.token_urlsafe(16)
     nonce = secrets.token_urlsafe(24)
     cache.set(_pending_key(review_id), {
@@ -669,7 +695,10 @@ def commit_start(request, pr: int):
     context = _context_for(pr)
     try:
         head = _github_get(f"/repos/{repo()}/pulls/{pr}")["head"]
-        edits = [plan_edit(i, context.locate(i["path"], i["start"], i["end"])) for i in items]
+        located = [(i, context.locate(i["path"], i["start"], i["end"])) for i in items]
+        edits = [plan_edit(i, w) for i, w in located]
+        broken = [f"{w['path'].rsplit('/', 1)[-1]} line {w['head_start'] or w['merged_start']}: {why} (redo or delete it)"
+                  for i, w in located if (why := structure_problem(w["lines"], i["replacement"].split("\n")))]
         files = []
         for path in sorted({e["path"] for e in edits}):
             old = "\n".join(context.sources(path)[1])
@@ -684,7 +713,7 @@ def commit_start(request, pr: int):
         return render(request, "review_result.html",
                       {"error": "Couldn't read the pull request from GitHub. Try again in a minute.", "pr": pr},
                       status=502)
-    problems = [p for f in files for p in f["problems"]]
+    problems = broken + [p for f in files for p in f["problems"]]
     names = sorted({f["file"] for f in files})
     message = f"Edit {', '.join(names)} from the website preview"
     review_id = secrets.token_urlsafe(16)
