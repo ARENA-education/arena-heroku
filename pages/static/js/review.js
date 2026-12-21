@@ -114,6 +114,8 @@
   function normalise(text) {
     return text.replace(/[*_`#>\[\]()!|\\$]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
   }
+  var FENCE_RE = /^\s*(```|~~~)/;
+  var OPENING_TAG_RE = /^\s*<(details|div|blockquote|figure|table|section)\b[^>]*>\s*$/i;
   var WRAPPER = { "r'''": 1, "'''": 1, 'r"""': 1, '"""': 1 };
   function contentRange(lines, start, end) {
     while (start <= end && (WRAPPER[lines[start - 1].trim()] || !lines[start - 1].trim())) start++;
@@ -152,6 +154,11 @@
         else if (!units.length && elem.tagName !== "DETAILS") units.push({ path: cell.path, start: ptr, end: range[1], els: [elem] });
         return;
       }
+      // A block is found by its first line of text, but some of its source can come before that: a code block's
+      // opening fence (```python), a dropdown's <details> line. Those belong to it, not to the end of the block
+      // before it.
+      if (at - 1 >= ptr && FENCE_RE.test(lines[at - 2]) && !FENCE_RE.test(lines[at - 1])) at -= 1;
+      while (at - 1 >= ptr && OPENING_TAG_RE.test(lines[at - 2])) at -= 1;
       units.push({ path: cell.path, start: at, end: range[1], els: [elem] });
       ptr = at + 1;
     });
@@ -1030,6 +1037,16 @@
     hint.addEventListener("click", function () { panelOpen = true; renderBar(); });
     controls.parentNode.insertBefore(hint, controls);
   }
+
+  // Read-only view of how the page's blocks map to master-file lines, for checking that mapping
+  window.arenaReviewUnits = function () {
+    return cells.map(function (c) {
+      var lines = masters[c.path];
+      return { path: c.path, start: c.start, end: c.end, tag: c.els[0] && c.els[0].tagName,
+               text: (c.els[0] && c.els[0].textContent || "").trim().slice(0, 60),
+               source: lines ? lines.slice(c.start - 1, c.end) : null };
+    });
+  };
 
   root.classList.add("rv-enabled");
   takeCommitted();
