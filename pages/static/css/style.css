@@ -3863,3 +3863,40 @@ details.sysreq-card[open] .sysreq-card-title::before {
 
 .nav-link.nav-link-slack { border-color: transparent; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 .nav-link.nav-link-slack:hover { border-color: transparent; background: var(--color-surface-hover); }
+
+.review-diff-hunk { color: var(--color-text-muted); background: var(--color-bg-tertiary); font-size: 0.75rem; }
+.review-commit-form { margin-top: var(--spacing-lg); }
+.review-label { display: block; margin-bottom: 6px; font-weight: 600; font-size: 0.875rem; }
+.review-textarea {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg);
+    color: var(--color-text);
+    font: 0.875rem/1.5 var(--font-mono);
+}
+
+/* An edit shown in place of the block it replaces (review.js) */
+.rv-article .rv-replaced { display: none; }
+.markdown-content .rv-card.rv-edited {
+    padding: 2px 12px;
+    margin: 0 -12px 8px;
+    border: 0;
+    border-left: 3px solid var(--rv-pending);
+    border-radius: 0;
+    background: var(--rv-pending-soft);
+    box-shadow: none;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+}
+.rv-source { margin-top: 2px; color: var(--color-text-secondary); font-size: 0.8125rem; }
+.rv-source summary { cursor: pointer; }
+.rv-source pre { margin-top: 6px; }
+.rv-panel-toggle { display: flex; align-items: center; gap: 6px; margin: 4px 0 8px; font-size: 0.8125rem; color: var(--color-text-secondary); }
+.rv-toast {
+    position: fixed; left: 50%; top: calc(var(--header-height) + 16px); transform: translateX(-50%); z-index: 300;
+    max-width: min(560px, calc(100vw - 32px)); padding: 12px 16px; border-radius: var(--radius-md);
+    background: var(--color-text); color: var(--color-bg); box-shadow: var(--shadow-lg); font: 500 0.875rem/1.45 var(--font-body);
+}

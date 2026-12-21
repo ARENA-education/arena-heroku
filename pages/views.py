@@ -221,13 +221,18 @@ def _mark_changed_subsections(subsections: list[dict], section: dict, preview: d
     except (Http404, requests.RequestException) as e:
         logger.warning("Preview: could not load main's '%s' to compare: %s", section["path"], e)
         main = []
-    main_html = {s["id"]: s["html"] for s in main}
-    # The preview's pages carry source-map markers (review.MARKER_RE) that main's don't: compare without them
-    return [{**s, "changed": main_html.get(s["id"]) != _strip_source_markers(s["html"])} for s in subsections]
+    main_html = {s["id"]: _comparable(s["html"]) for s in main}
+    return [{**s, "changed": main_html.get(s["id"]) != _comparable(s["html"])} for s in subsections]
 
 
 def _strip_source_markers(html_text: str) -> str:
     return re.sub(r"\n*" + review.MARKER_RE.pattern + r"\n*", "\n", html_text)
+
+
+def _comparable(html_text: str) -> str:
+    """A subsection's HTML as compared with main's: without the preview's source-map markers (review.MARKER_RE),
+    and with runs of whitespace as one space, since taking a marker out can leave a different number of newlines."""
+    return re.sub(r"\s+", " ", _strip_source_markers(html_text)).strip()
 
 
 def _read_local_content(filename: str) -> str:
@@ -643,6 +648,7 @@ def _get_context_base(preview: dict | None = None, request=None) -> dict:
             "pr": preview["pr"],
             "enabled": bool(preview["masters"]),
             "startUrl": f"{review.main_site_url(request)}/review/pr-{preview['pr']}/start/" if request else "",
+            "commitUrl": f"{review.main_site_url(request)}/review/pr-{preview['pr']}/commit/" if request else "",
             "prUrl": preview["pr_url"],
         })
         # Prefix for in-site links, so navigation stays inside the preview.

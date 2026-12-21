@@ -96,7 +96,7 @@
   function fetchSection(prefix, parts) {
     var url = prefix + "/api/" + parts[0] + "/" + parts[1] + "/";
     if (!fetches[url]) {
-      fetches[url] = fetch(url, { credentials: "omit" }).then(function (r) {
+      fetches[url] = fetch(url, { credentials: "same-origin" }).then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
       });

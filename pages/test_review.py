@@ -160,8 +160,9 @@ class ParseDraftTests(SimpleTestCase):
 
 class SourceMarkerTests(SimpleTestCase):
     def test_markers_do_not_count_as_changes(self):
-        marked = f"<!-- arena-src: {MASTER}#L1-L3 -->\n<p>Same</p>"
-        self.assertEqual(views._strip_source_markers(marked).strip(), "<p>Same</p>")
+        marked = f"<p>A</p>\n\n<!-- arena-src: {MASTER}#L1-L3 -->\n\n<p>Same</p>"
+        self.assertEqual(views._comparable(marked), views._comparable("<p>A</p>\n<p>Same</p>"))
+        self.assertNotEqual(views._comparable(marked), views._comparable("<p>A</p>\n<p>Other</p>"))
 
 
 # The manifest storage needs `collectstatic` output; tests render without it.
@@ -308,3 +309,164 @@ class SplitOriginTests(SimpleTestCase):
         with mock.patch.dict(os.environ, {"MAIN_SITE_URL": "", "PREVIEW_SITE_URL": ""}), \
                 mock.patch.object(views, "_get_preview", side_effect=views.Http404):
             self.assertEqual(self.client.get("/pr-preview/pr-7/").status_code, 404)
+
+
+class CommitPlanningTests(SimpleTestCase):
+    def where(self):
+        return context().locate(MASTER, 5, 9)
+
+    def test_cell_type(self):
+        self.assertEqual(self.where()["cell_type"], "markdown")
+        self.assertEqual(review.cell_type_at(MERGED, 15), "code")
+
+    def test_edit_applies_where_its_text_is_even_after_lines_moved(self):
+        edit = review.plan_edit({"replacement": "# Rays\n\nLight travels in straight lines."}, self.where())
+        text = "\n".join(["# new line", "# another"] + HEAD)
+        new, problems = review.apply_edits(text, [edit])
+        self.assertEqual(problems, [])
+        self.assertIn("Light travels in straight lines.", new)
+        self.assertNotIn("**straight**", new)
+        self.assertEqual(len(new.split("\n")), len(text.split("\n")))
+
+    def test_edit_whose_text_changed_is_a_conflict(self):
+        edit = review.plan_edit({"replacement": "# Rays\n\nLight bends."}, self.where())
+        text = "\n".join(HEAD).replace("**straight**", "*curved*")
+        new, problems = review.apply_edits(text, [edit])
+        self.assertEqual(new, text)
+        self.assertIn("has changed since", problems[0])
+
+    def test_context_picks_out_one_of_two_copies(self):
+        edit = review.plan_edit({"replacement": "# Rays\n\nLight travels in straight lines."}, self.where())
+        text = "\n".join(HEAD + ["", "Light travels in **straight** lines."])
+        new, problems = review.apply_edits(text, [edit])
+        self.assertEqual(problems, [])
+        self.assertEqual(new.count("**straight**"), 1, "the copy without the heading above it stays")
+
+    def test_overlapping_edits(self):
+        where = self.where()
+        a = review.plan_edit({"replacement": "# Rays\n\nOne."}, where)
+        b = review.plan_edit({"replacement": "# Rays\n\nTwo."}, where)
+        _, problems = review.apply_edits("\n".join(HEAD), [a, b])
+        self.assertTrue(any("overlaps" in p for p in problems))
+
+    def test_file_diff(self):
+        rows = review.file_diff(MASTER, "a\nb\nc", "a\nB\nc")
+        self.assertIn(("-", "b"), rows)
+        self.assertIn(("+", "B"), rows)
+
+
+@override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
+                   STORAGES=PLAIN_STATIC)
+class CommitFlowTests(SimpleTestCase):
+    ENV = PostingFlowTests.ENV
+
+    def setUp(self):
+        cache.clear()
+        for patcher in (mock.patch.dict(os.environ, self.ENV),
+                        mock.patch.object(review, "_context_for", return_value=context()),
+                        mock.patch.object(review, "_github_get", return_value={
+                            "head": {"ref": "fix-rays", "sha": HEAD_SHA, "repo": {"full_name": "o/r"}}})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def start(self):
+        draft = {"items": [{"id": "e1", "kind": "suggestion", "path": MASTER, "start": 5, "end": 9,
+                            "replacement": "# Rays\n\nLight travels in straight lines."}]}
+        return self.client.post("/review/pr-7/commit/", {"draft": json.dumps(draft), "back": "/pr-preview/pr-7/x/"})
+
+    def test_confirm_page_shows_the_diff(self):
+        resp = self.start()
+        self.assertContains(resp, "Commit 1 edit to")
+        self.assertContains(resp, "Light travels in straight lines.")
+        self.assertContains(resp, "fix-rays")
+        self.assertContains(resp, 'name="message"')
+
+    def github(self, current=HEAD_SHA, patch_status=200, ref_status=200):
+        calls = []
+        head_text = "\n".join(HEAD)
+
+        def resp(status=200, body=None, content=b""):
+            r = mock.Mock(ok=status < 400, status_code=status, content=content)
+            r.json.return_value = body or {}
+            r.raise_for_status = mock.Mock(side_effect=None if status < 400 else review.requests.HTTPError(str(status)))
+            return r
+
+        def get(url, **kw):
+            calls.append(("GET", url, kw))
+            if "/git/ref/heads/" in url:
+                return resp(ref_status, {"object": {"sha": current}})
+            if "/contents/" in url:
+                return resp(content=head_text.encode())
+            if "/git/commits/" in url:
+                return resp(body={"tree": {"sha": "t0"}})
+            raise AssertionError(url)
+
+        def post(url, **kw):
+            calls.append(("POST", url, kw))
+            if url.endswith("/login/oauth/access_token"):
+                return resp(body={"access_token": "ghu_token"})
+            if url.endswith("/git/trees"):
+                return resp(201, {"sha": "t1"})
+            if url.endswith("/git/commits"):
+                return resp(201, {"sha": "c" * 40})
+            raise AssertionError(url)
+
+        def patch(url, **kw):
+            calls.append(("PATCH", url, kw))
+            return resp(patch_status)
+
+        def delete(url, **kw):
+            calls.append(("DELETE", url, kw))
+            return resp(204)
+
+        mocks = mock.patch.multiple(review.requests, get=mock.DEFAULT, post=mock.DEFAULT, patch=mock.DEFAULT,
+                                    delete=mock.DEFAULT)
+        return calls, mocks, dict(get=get, post=post, patch=patch, delete=delete)
+
+    def commit(self, **github):
+        resp = self.start()
+        auth = self.client.post(f"/review/{resp.context['review_id']}/authorize/", {"message": "Fix rays"})
+        state = parse_qs(urlsplit(auth["Location"]).query)["state"][0]
+        calls, mocks, fakes = self.github(**github)
+        with mocks as m:
+            for name, fn in fakes.items():
+                m[name].side_effect = fn
+            result = self.client.get("/review/github/callback/", {"code": "c0de", "state": state})
+        return result, calls
+
+    def test_commits_once_on_the_branch_and_revokes(self):
+        result, calls = self.commit()
+        self.assertContains(result, "Committed 1 edit to pull request #7")
+        self.assertContains(result, "#rv-committed=e1-ccccccc")
+        tree = next(c for c in calls if c[1].endswith("/git/trees"))[2]["json"]
+        self.assertEqual(tree["base_tree"], "t0")
+        self.assertIn("Light travels in straight lines.", tree["tree"][0]["content"])
+        commit = next(c for c in calls if c[1].endswith("/git/commits"))[2]["json"]
+        self.assertEqual((commit["message"], commit["parents"]), ("Fix rays", [HEAD_SHA]))
+        update = next(c for c in calls if c[0] == "PATCH")
+        self.assertTrue(update[1].endswith("/repos/o/r/git/refs/heads/fix-rays"))
+        self.assertEqual(update[2]["json"], {"sha": "c" * 40, "force": False})
+        self.assertEqual(calls[-1][0], "DELETE")
+
+    def test_no_push_access(self):
+        result, calls = self.commit(ref_status=404)
+        self.assertContains(result, "permission to push")
+        self.assertFalse(any(c[1].endswith("/git/commits") for c in calls))
+        self.assertEqual(calls[-1][0], "DELETE")
+
+    def test_branch_moved_while_committing(self):
+        result, calls = self.commit(patch_status=422)
+        self.assertContains(result, "Someone pushed to the branch")
+        self.assertEqual(calls[-1][0], "DELETE")
+
+
+class RenderApiTests(SimpleTestCase):
+    def test_renders_markdown(self):
+        resp = self.client.post("/pr-preview/pr-7/api/review/render/", json.dumps({"text": "Some **bold** text"}),
+                                content_type="application/json")
+        self.assertIn("<strong>bold</strong>", resp.json()["html"])
+
+    def test_rejects_bad_input(self):
+        for body in ("[]", json.dumps({"text": 3}), json.dumps({"text": "x" * (review.MAX_TEXT + 1)})):
+            resp = self.client.post("/pr-preview/pr-7/api/review/render/", body, content_type="application/json")
+            self.assertEqual(resp.status_code, 400, body[:20])

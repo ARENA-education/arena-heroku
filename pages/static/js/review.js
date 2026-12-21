@@ -102,7 +102,7 @@
   var masterFetches = {};
   function fetchMaster(path) {
     if (!masterFetches[path]) {
-      masterFetches[path] = fetch(basePath + "/api/review/master/?" + new URLSearchParams({ path: path }), { credentials: "omit" })
+      masterFetches[path] = fetch(basePath + "/api/review/master/?" + new URLSearchParams({ path: path }), { credentials: "same-origin" })
         .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
         .then(function (d) { masters[path] = d.lines; });
       masterFetches[path].catch(function () { delete masterFetches[path]; });
@@ -226,8 +226,8 @@
   btnComment.title = "Comment on this part (it goes to the pull request)";
   var btnEdit = el("button", "rv-tool");
   btnEdit.type = "button";
-  btnEdit.innerHTML = ICON.edit + "<span>Suggest edit</span>";
-  btnEdit.title = "Edit the master file's text for this part; it becomes a suggestion on the pull request";
+  btnEdit.innerHTML = ICON.edit + "<span>Edit</span>";
+  btnEdit.title = "Edit the master file's text for this part; you can commit it to the pull request, or submit it as a suggestion";
   toolbar.appendChild(btnComment);
   toolbar.appendChild(btnEdit);
   var hovered = null;
@@ -303,7 +303,7 @@
     var key = cell.path + "#" + cell.start + "-" + cell.end;
     if (!sourceCache[key]) {
       var url = basePath + "/api/review/source/?" + new URLSearchParams({ path: cell.path, start: cell.start, end: cell.end });
-      sourceCache[key] = fetch(url, { credentials: "omit" }).then(function (r) {
+      sourceCache[key] = fetch(url, { credentials: "same-origin" }).then(function (r) {
         return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j; });
       });
       sourceCache[key].catch(function () { delete sourceCache[key]; });
@@ -353,7 +353,7 @@
     var card = el("div", "rv-card rv-composer");
     var head = el("div", "rv-card-head");
     var title = el("span", "rv-card-title",
-      (kind === "suggestion" ? "Suggest an edit to " : "Comment on ") + fileName(cell.path));
+      (kind === "suggestion" ? "Edit " : "Comment on ") + fileName(cell.path));
     var where = el("span", "rv-card-where", "loading lines…");
     head.appendChild(title);
     head.appendChild(where);
@@ -476,6 +476,9 @@
       if (editor) {
         if (editor.disabled) return;
         item.replacement = editor.value.replace(/\s+$/, "");
+        // What it replaces, and how it renders: to show it in place, and to find its lines again after the PR moves
+        item.original = original;
+        item.cellType = source && source.cell_type || "markdown";
         if (original !== null && item.replacement === original.replace(/\s+$/, "")) {
           error.textContent = "You haven't changed the text yet.";
           editor.focus();
@@ -513,8 +516,15 @@
     var card = el("div", "rv-card rv-pending");
     card.setAttribute("data-rv-item", item.id);
     var head = el("div", "rv-card-head");
-    head.appendChild(el("span", "rv-chip rv-chip-pending", "Pending"));
-    head.appendChild(el("span", "rv-card-title", item.kind === "suggestion" ? "Suggested edit" : "Your comment"));
+    head.appendChild(el("span", "rv-chip rv-chip-pending", item.conflict ? "Conflict" : "Pending"));
+    head.appendChild(el("span", "rv-card-title", item.kind === "suggestion" ? "Your edit" : "Your comment"));
+    var inPlace = item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict;
+    if (inPlace) {
+      var flip = el("button", "rv-link", item.showOriginal ? "Show my edit" : "Show original");
+      flip.type = "button";
+      flip.addEventListener("click", function () { item.showOriginal = !item.showOriginal; renderCards(); });
+      head.appendChild(flip);
+    }
     var edit = el("button", "rv-link", "Edit");
     edit.type = "button";
     var del = el("button", "rv-link rv-link-danger", "Delete");
@@ -525,8 +535,18 @@
     head.appendChild(tools);
     card.appendChild(head);
     if (item.quote) card.appendChild(el("blockquote", "rv-quote", item.quote));
+    if (item.conflict) {
+      card.appendChild(el("div", "rv-error", "The pull request has changed this part since you edited it. Edit it again, or delete your edit."));
+    }
     if (item.kind === "suggestion" && item.replacement != null) {
-      card.appendChild(el("pre", "rv-suggestion", item.replacement));
+      if (inPlace) {
+        var src = el("details", "rv-source");
+        src.appendChild(el("summary", null, item.showOriginal ? "Your edit's source" : "Shown above as it will read · source"));
+        src.appendChild(el("pre", "rv-suggestion", item.replacement));
+        card.appendChild(src);
+      } else {
+        card.appendChild(el("pre", "rv-suggestion", item.replacement));
+      }
     }
     if (item.body) card.appendChild(el("div", "rv-text", item.body));
     edit.addEventListener("click", function () {
@@ -570,9 +590,55 @@
     return card;
   }
 
+  // Your edits shown in place: the site renders the edited markdown, and it stands in for the block it replaces.
+  var showEdits = true;
+  try { showEdits = localStorage.getItem("arena-review-show-edits") !== "0"; } catch (e) { /* default on */ }
+  var rendered = {};  // markdown -> rendered HTML (or a pending fetch)
+  function renderEdit(text) {
+    if (rendered[text] === undefined) {
+      rendered[text] = null;
+      fetch(basePath + "/api/review/render/", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text }),
+      }).then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+        .then(function (d) { rendered[text] = d.html; renderCards(); })
+        .catch(function () { delete rendered[text]; });
+    }
+    return rendered[text];
+  }
+
+  // Where an edit belongs on the page now. It's kept by the line it started on; if the PR has moved on since, its
+  // original text is looked for in the master file instead. Gone or ambiguous: it's a conflict.
+  function placeItem(item) {
+    var cell = null;
+    for (var i = 0; i < cells.length; i++) {
+      if (cells[i].path === item.path && cells[i].start === item.start) { cell = cells[i]; break; }
+    }
+    var lines = masters[item.path];
+    if (item.original == null || !lines) return cell;
+    var orig = item.original.split("\n");
+    function at(start) {
+      for (var k = 0; k < orig.length; k++) if (lines[start - 1 + k] !== orig[k]) return false;
+      return true;
+    }
+    if (cell && at(item.start)) { item.conflict = false; return cell; }
+    var hits = [];
+    for (var j = 1; j + orig.length - 1 <= lines.length; j++) if (at(j)) hits.push(j);
+    if (hits.length !== 1) { item.conflict = true; return cell; }
+    item.conflict = false;
+    item.start = hits[0];
+    item.end = hits[0] + orig.length - 1;
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) { /* ignore */ }
+    for (var m = 0; m < cells.length; m++) {
+      if (cells[m].path === item.path && cells[m].start === item.start) return cells[m];
+    }
+    return null;
+  }
+
   function renderCards() {
     if (!article) return;
-    article.querySelectorAll(".rv-pending, .rv-thread").forEach(function (c) { c.remove(); });
+    article.querySelectorAll(".rv-pending, .rv-thread, .rv-edited").forEach(function (c) { c.remove(); });
+    article.querySelectorAll(".rv-replaced").forEach(function (e) { e.classList.remove("rv-replaced"); });
     if (threads) {
       threads.threads.forEach(function (t) {
         var cell = cellAt(t.path, t.merged_line);
@@ -581,16 +647,25 @@
       });
     }
     draft.items.forEach(function (item) {
-      var cell = null;
-      for (var i = 0; i < cells.length; i++) {
-        if (cells[i].path === item.path && cells[i].start === item.start) { cell = cells[i]; break; }
+      var cell = placeItem(item);
+      if (!cell) return;
+      if (item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict && !item.showOriginal) {
+        var html = renderEdit(item.replacement);
+        if (html != null) {
+          var block = el("div", "rv-card rv-edited");
+          block.innerHTML = html;
+          cell.els.forEach(function (e) { e.classList.add("rv-replaced"); });
+          insertAfterCell(cell, block);
+          if (window.renderMath) window.renderMath(block);
+        }
       }
-      if (cell) insertAfterCell(cell, pendingCard(item, cell));
+      insertAfterCell(cell, pendingCard(item, cell));
     });
+    renderBar();
   }
 
   function fetchThreads() {
-    fetch(basePath + "/api/review/comments/", { credentials: "omit" })
+    fetch(basePath + "/api/review/comments/", { credentials: "same-origin" })
       .then(function (r) { return r.json(); })
       .then(function (data) { threads = data; renderCards(); renderBar(); })
       .catch(function () { threads = { threads: [], outdated: 0, error: "Couldn't load the PR's comments" }; renderBar(); });
@@ -617,7 +692,12 @@
     var icon = el("span", "rv-bar-icon");
     icon.innerHTML = ICON.comment;
     barButton.appendChild(icon);
-    barButton.appendChild(el("span", "rv-bar-label", n ? "Review · " + n + " pending" : "Review this PR"));
+    var nEdits = draft.items.filter(function (i) { return i.kind === "suggestion"; }).length;
+    var nConflicts = draft.items.filter(function (i) { return i.conflict; }).length;
+    barButton.appendChild(el("span", "rv-bar-label", n
+      ? (nEdits ? nEdits + " edit" + (nEdits === 1 ? "" : "s") : "") + (nEdits && n > nEdits ? " · " : "") +
+        (n > nEdits ? (n - nEdits) + " comment" + (n - nEdits === 1 ? "" : "s") : "") + " pending"
+      : "Review this PR"));
     barButton.classList.toggle("rv-bar-has-items", n > 0);
     bar.classList.toggle("rv-open", panelOpen);
     panel.innerHTML = "";
@@ -644,10 +724,11 @@
     if (!n) {
       var help = el("div", "rv-panel-help");
       help.innerHTML =
-        "<p><b>Hover</b> over any part of the page to <b>comment</b> on it or <b>suggest an edit</b>; " +
+        "<p><b>Hover</b> over any part of the page to <b>comment</b> on it or <b>edit</b> it; " +
         "or <b>select text</b> to comment on just that.</p>" +
-        "<p>What you write stays here as a draft until you submit it. It's posted to the pull request as a GitHub " +
-        "review, under your name; suggested edits on lines the PR changes get a one-click “Commit suggestion” button.</p>";
+        "<p>Your edits show on the page straight away and are kept in this browser until you commit them " +
+        "to the pull request (if you can push to it) or submit them as a review of suggestions. " +
+        "Comments go in the review.</p>";
       panel.appendChild(help);
     } else {
       var list = el("ol", "rv-panel-list");
@@ -667,6 +748,23 @@
         list.appendChild(li);
       });
       panel.appendChild(list);
+      if (nConflicts) {
+        panel.appendChild(el("p", "rv-error", nConflicts + " of your edits no longer match the pull request: edit or delete " + (nConflicts === 1 ? "it" : "them") + " before committing."));
+      }
+      if (nEdits) {
+        var toggleLabel = el("label", "rv-panel-toggle");
+        var toggle = el("input");
+        toggle.type = "checkbox";
+        toggle.checked = showEdits;
+        toggle.addEventListener("change", function () {
+          showEdits = toggle.checked;
+          try { localStorage.setItem("arena-review-show-edits", showEdits ? "1" : "0"); } catch (e) { /* ignore */ }
+          renderCards();
+        });
+        toggleLabel.appendChild(toggle);
+        toggleLabel.appendChild(document.createTextNode(" Show my edits on the page"));
+        panel.appendChild(toggleLabel);
+      }
       if (draft.items.some(function (i) { return !onThisPage(i); })) {
         panel.appendChild(el("p", "rv-panel-small", "Some are on other pages of this preview; they're submitted together."));
       }
@@ -693,12 +791,20 @@
       });
       actions.appendChild(discard);
     }
-    var submit = el("button", "rv-btn rv-btn-primary", "Submit review…");
+    var submit = el("button", "rv-btn" + (nEdits ? "" : " rv-btn-primary"), nEdits ? "Submit as review…" : "Submit review…");
     submit.type = "button";
     submit.disabled = !n && !(draft.summary || "").trim();
-    submit.title = "Shows you exactly what will be posted, on the main ARENA site, before anything is sent to GitHub";
+    submit.title = "Post your comments, and your edits as suggestions, as one GitHub review. You see exactly what will be posted first.";
     submit.addEventListener("click", submitReview);
     actions.appendChild(submit);
+    if (nEdits && config.commitUrl) {
+      var commit = el("button", "rv-btn rv-btn-primary", "Commit " + nEdits + " edit" + (nEdits === 1 ? "" : "s") + "…");
+      commit.type = "button";
+      commit.disabled = nConflicts > 0;
+      commit.title = "Commit your edits to the pull request's branch, as you. You see the diff first; needs push access.";
+      commit.addEventListener("click", commitEdits);
+      actions.appendChild(commit);
+    }
     panel.appendChild(actions);
 
     if (threads && threads.outdated) {
@@ -711,6 +817,45 @@
   }
   function onThisPage(item) {
     return cells.some(function (c) { return c.path === item.path && c.start === item.start; });
+  }
+
+  function postForm(url, payload) {
+    var form = el("form");
+    form.method = "post";
+    form.action = url;
+    [["draft", JSON.stringify(payload)], ["back", location.href.split("#")[0]]].forEach(function (kv) {
+      var input = el("input");
+      input.type = "hidden";
+      input.name = kv[0];
+      input.value = kv[1];
+      form.appendChild(input);
+    });
+    document.body.appendChild(form);
+    form.submit();
+  }
+
+  function commitEdits() {
+    postForm(config.commitUrl, {
+      items: draft.items.filter(function (i) { return i.kind === "suggestion"; }).map(function (i) {
+        return { id: i.id, kind: "suggestion", path: i.path, start: i.start, end: i.end, replacement: i.replacement };
+      }),
+    });
+  }
+
+  // The result page sends you back with #rv-committed=<ids>-<sha>: those edits are in the PR now
+  function takeCommitted() {
+    var m = /^#rv-committed=([a-z0-9.]*)-([0-9a-f]{7})$/.exec(location.hash);
+    if (!m) return;
+    var ids = m[1].split(".");
+    var before = draft.items.length;
+    draft.items = draft.items.filter(function (i) { return ids.indexOf(i.id) < 0; });
+    var n = before - draft.items.length;
+    saveDraft();
+    history.replaceState(null, "", location.pathname + location.search);
+    var toast = el("div", "rv-toast", "Committed " + n + " edit" + (n === 1 ? "" : "s") + " as " + m[2] +
+      ". This preview shows them once it has rebuilt from the new commit, in a few minutes.");
+    document.body.appendChild(toast);
+    setTimeout(function () { toast.remove(); }, 12000);
   }
 
   function submitReview() {
@@ -769,13 +914,14 @@
   if (controls) {
     var hint = el("button", "rv-banner-hint");
     hint.type = "button";
-    hint.innerHTML = ICON.comment + "<span>Hover anything to comment or suggest an edit</span>";
+    hint.innerHTML = ICON.comment + "<span>Hover anything to comment or edit</span>";
     hint.title = "Your comments go to the pull request on GitHub";
     hint.addEventListener("click", function () { panelOpen = true; renderBar(); });
     controls.parentNode.insertBefore(hint, controls);
   }
 
   root.classList.add("rv-enabled");
+  takeCommitted();
   refresh();
   renderBar();
   fetchThreads();

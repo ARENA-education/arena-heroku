@@ -4,7 +4,15 @@
 
 {% block content %}
 <div class="review-page">
-    {% if done and not errors %}
+    {% if commit and commit.sha %}
+    <p class="review-eyebrow">Committed</p>
+    <h1>Committed {{ n_edits }} edit{{ n_edits|pluralize }} to pull request #{{ pr }}</h1>
+    <p class="review-lede">The commit is <code>{{ commit.sha|slice:":7" }}</code>, under your name. The preview rebuilds from it in a few minutes.</p>
+    {% elif commit %}
+    <p class="review-eyebrow">Nothing was committed</p>
+    <h1>{{ errors.0 }}</h1>
+    {% if errors|length > 1 %}<ul class="review-errors">{% for e in errors|slice:"1:" %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+    {% elif done and not errors %}
     <p class="review-eyebrow">Done</p>
     <h1>Posted {{ posted }} comment{{ posted|pluralize }} to pull request #{{ pr }}</h1>
     <p class="review-lede">They're on GitHub now, under your name, and they'll show on the preview too.</p>
@@ -18,7 +26,9 @@
     <h1>{{ error }}</h1>
     {% endif %}
     <div class="review-actions">
-        {% if review_url %}<a class="review-button review-button-primary" href="{{ review_url }}">See it on GitHub&nbsp;↗</a>
+        {% if commit.url %}<a class="review-button review-button-primary" href="{{ commit.url }}">See the commit on GitHub&nbsp;↗</a>{% endif %}
+        {% if back_url %}<a class="review-button{% if not commit.url %} review-button-primary{% endif %}" href="{{ back_url }}">Back to the preview</a>{% endif %}
+        {% if commit %}{% elif review_url %}<a class="review-button review-button-primary" href="{{ review_url }}">See it on GitHub&nbsp;↗</a>
         {% elif pr_url %}<a class="review-button review-button-primary" href="{{ pr_url }}">Open the pull request&nbsp;↗</a>{% endif %}
     </div>
 </div>

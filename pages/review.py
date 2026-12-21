@@ -125,6 +125,14 @@ def _github_get(path: str, accept: str | None = None, paginate: bool = False):
 # ------------------------------------------------------------------------------------------------- lines and diffs
 
 
+def cell_type_at(lines: list[str], line: int) -> str:
+    """The type (markdown or code) of the master cell holding a 1-indexed line: its `# ! CELL TYPE:` header above it."""
+    for i in range(min(line, len(lines)) - 1, -1, -1):
+        if lines[i].startswith("# ! CELL TYPE: "):
+            return lines[i].removeprefix("# ! CELL TYPE: ").strip()
+    return "markdown"
+
+
 def cell_content_range(lines: list[str], start: int, end: int) -> tuple[int, int] | None:
     """The part of a master cell (1-indexed, inclusive lines) that is its content: no r''' wrapper, no blank edges."""
     start, end = max(start, 1), min(end, len(lines))
@@ -267,6 +275,7 @@ class ReviewContext:
             "head_start": None,
             "head_end": None,
             "lines": merged[content[0] - 1 : content[1]],
+            "cell_type": cell_type_at(merged, content[0]),
         }
         if head_range is not None:
             result["head_start"], result["head_end"] = head_range
@@ -436,6 +445,8 @@ def parse_draft(raw: str) -> dict:
         if not (isinstance(start, int) and isinstance(end, int) and 1 <= start <= end):
             raise ValueError("bad lines")
         clean = {"kind": item["kind"], "path": path, "start": start, "end": end}
+        if isinstance(item.get("id"), str) and re.fullmatch(r"[a-z0-9]{1,24}", item["id"]):
+            clean["id"] = item["id"]  # the preview's own id for it, handed back once it's committed
         for key in ("body", "quote", "replacement"):
             value = item.get(key)
             if value is None:
@@ -451,6 +462,68 @@ def parse_draft(raw: str) -> dict:
     if len(items) > MAX_ITEMS:
         raise ValueError(f"at most {MAX_ITEMS} comments in one review")
     return {"items": items, "summary": summary.strip()}
+
+
+# ------------------------------------------------------------------------------------------- committing edits
+
+
+def plan_edit(item: dict, where: dict) -> dict:
+    """A suggested edit as a text replacement that can be found again in a later version of the file: the lines it
+    changes, with up to two unchanged lines either side to tell it apart from other copies of the same text."""
+    old = where["lines"]
+    new = item["replacement"].split("\n")
+    a, b, c, d = changed_span(old, new)
+    base = where["head_start"] if where["anchored"] else where["merged_start"]
+    return {
+        "id": item.get("id"),
+        "path": where["path"],
+        "old": old[a:b],
+        "new": new[c:d],
+        "before": old[max(0, a - 2) : a],
+        "after": old[b : b + 2],
+        "hint": base + a,  # where it was, to say so if it can't be found
+    }
+
+
+def _find(lines: list[str], block: list[str]) -> list[int]:
+    n = len(block)
+    return [i for i in range(len(lines) - n + 1) if lines[i : i + n] == block] if n else []
+
+
+def apply_edits(text: str, edits: list[dict]) -> tuple[str, list[str]]:
+    """Apply planned edits to a file's text by finding each one's lines (with their context) in it. Returns the new
+    text and a reason for each edit that couldn't be placed: then nothing should be committed."""
+    lines = text.split("\n")
+    spans, problems = [], []
+    for edit in edits:
+        hits = [i + len(edit["before"]) for i in _find(lines, edit["before"] + edit["old"] + edit["after"])]
+        if len(hits) != 1:
+            hits = _find(lines, edit["old"])
+        if len(hits) == 1:
+            spans.append((hits[0], hits[0] + len(edit["old"]), edit))
+        elif not hits:
+            problems.append(f"{edit['path']} line {edit['hint']}: the text you edited has changed since")
+        else:
+            problems.append(f"{edit['path']} line {edit['hint']}: the text you edited appears more than once")
+    spans.sort(key=lambda s: s[0])
+    for (a1, b1, _), (a2, _b2, e2) in zip(spans, spans[1:]):
+        if a2 < b1:
+            problems.append(f"{e2['path']} line {e2['hint']}: overlaps another of your edits")
+    if problems:
+        return text, problems
+    for a, b, edit in reversed(spans):
+        lines[a:b] = edit["new"]
+    return "\n".join(lines), []
+
+
+def file_diff(path: str, old: str, new: str) -> list[tuple[str, str]]:
+    """A unified diff of one file, as (sign, line) rows for the confirm page."""
+    rows = []
+    for line in difflib.unified_diff(old.split("\n"), new.split("\n"), lineterm="", n=2):
+        if line.startswith(("---", "+++")):
+            continue
+        rows.append(("@", line) if line.startswith("@@") else (line[:1] or " ", line[1:]))
+    return rows
 
 
 # --------------------------------------------------------------------------------------------- the preview's API
@@ -492,6 +565,28 @@ def master_api(request, pr: int):
         logger.warning("review master for PR #%s: %s", pr, e)
         return JsonResponse({"error": "Couldn't read the pull request from GitHub"}, status=502)
     return JsonResponse({"path": path, "lines": merged})
+
+
+@csrf_exempt  # the preview origin holds no cookies or sign-in; this only renders the text it is sent
+@require_POST
+def render_api(request, pr: int):
+    """POST .../api/review/render/ {"text"} : markdown rendered as the site renders a page, to show an edit in place."""
+    from . import views
+
+    try:
+        text = _json_body(request).get("text")
+    except ValueError:
+        return HttpResponseBadRequest("expected a JSON object")
+    if not isinstance(text, str) or len(text) > MAX_TEXT:
+        return HttpResponseBadRequest("text must be a string of at most 20000 characters")
+    return JsonResponse({"html": views._render_markdown(text)})
+
+
+def _json_body(request) -> dict:
+    data = json.loads(request.body or b"{}")
+    if not isinstance(data, dict):
+        raise ValueError("not an object")
+    return data
 
 
 @require_GET
@@ -559,6 +654,57 @@ def start(request, pr: int):
     return response
 
 
+@csrf_exempt  # as start(): nothing is written until "Commit" on the page this returns
+@require_POST
+@never_cache
+def commit_start(request, pr: int):
+    """The preview's "Commit": apply the suggested edits to the PR's files, and show the diff that would be committed."""
+    try:
+        draft = parse_draft(request.POST.get("draft", ""))
+    except (ValueError, json.JSONDecodeError) as e:
+        return render(request, "review_result.html", {"error": f"Those edits couldn't be read: {e}", "pr": pr}, status=400)
+    items = [i for i in draft["items"] if i["kind"] == "suggestion" and i.get("replacement") is not None]
+    if not items:
+        return render(request, "review_result.html", {"error": "There are no edits to commit.", "pr": pr}, status=400)
+    context = _context_for(pr)
+    try:
+        head = _github_get(f"/repos/{repo()}/pulls/{pr}")["head"]
+        edits = [plan_edit(i, context.locate(i["path"], i["start"], i["end"])) for i in items]
+        files = []
+        for path in sorted({e["path"] for e in edits}):
+            old = "\n".join(context.sources(path)[1])
+            new, problems = apply_edits(old, [e for e in edits if e["path"] == path])
+            files.append({"path": path, "file": path.rsplit("/", 1)[-1], "problems": problems,
+                          "diff": file_diff(path, old, new)})
+    except Http404:
+        return render(request, "review_result.html",
+                      {"error": "An edit is on a file this preview doesn't have.", "pr": pr}, status=400)
+    except (requests.RequestException, KeyError, TypeError) as e:
+        logger.warning("commit start for PR #%s: %s", pr, e)
+        return render(request, "review_result.html",
+                      {"error": "Couldn't read the pull request from GitHub. Try again in a minute.", "pr": pr},
+                      status=502)
+    problems = [p for f in files for p in f["problems"]]
+    names = sorted({f["file"] for f in files})
+    message = f"Edit {', '.join(names)} from the website preview"
+    review_id = secrets.token_urlsafe(16)
+    nonce = secrets.token_urlsafe(24)
+    back = _safe_back_url(request, request.POST.get("back", ""))
+    if not problems:
+        cache.set(_pending_key(review_id), {
+            "kind": "commit", "pr": pr, "edits": edits, "message": message, "nonce": nonce, "back": back,
+            "head_repo": (head.get("repo") or {}).get("full_name", ""), "head_ref": head.get("ref", ""),
+        }, REVIEW_TTL)
+    response = render(request, "review_commit_confirm.html", {
+        "pr": pr, "pr_url": f"{web_url()}/{repo()}/pull/{pr}", "review_id": review_id, "files": files,
+        "problems": problems, "n_edits": len(edits), "message": message, "head_ref": head.get("ref", ""),
+        "posting_enabled": posting_enabled(), "back_url": back,
+    })
+    response.set_cookie(_cookie_name(request), nonce, max_age=REVIEW_TTL, secure=request.is_secure(), httponly=True,
+                        samesite="Lax", path="/")
+    return response
+
+
 def _safe_back_url(request, url: str) -> str:
     """The preview page the review came from, if it is one (the value comes from that page)."""
     preview = os.environ.get("PREVIEW_SITE_URL", "").rstrip("/") or request.build_absolute_uri("/").rstrip("/")
@@ -587,6 +733,10 @@ def authorize(request, review_id: str):
         return render(request, "review_result.html",
                       {"error": "This review has expired, or was started in another browser. Submit it again from the preview."},
                       status=400)
+    if pending.get("kind") == "commit":
+        message = request.POST.get("message", "").strip()
+        if message:
+            pending["message"] = message[:2000]
     state = secrets.token_urlsafe(24)
     verifier = secrets.token_urlsafe(48)
     pending.update(state=state, verifier=verifier)
@@ -632,6 +782,62 @@ def _post_review(token: str, pending: dict) -> dict:
             result["errors"].append(f"A comment on {comment['path']} was refused ({resp.status_code}): "
                                     f"{_github_message(resp)}")
     return result
+
+
+def _commit(token: str, pending: dict) -> dict:
+    """Commit the edits to the PR's branch with the user's token, as one commit on its current head.
+    Returns {"sha", "url", "errors"}; with errors, nothing was committed."""
+    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    head_repo, ref = pending["head_repo"], pending["head_ref"]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", head_repo) or not ref or ".." in ref:
+        return {"sha": None, "url": None, "errors": ["The pull request's branch couldn't be read."]}
+    api = f"{api_url()}/repos/{head_repo}"
+    no_access = ("You don't have permission to push to this pull request's branch, so nothing was committed. "
+                 "Go back to the preview and submit your edits as a review instead.")
+
+    resp = requests.get(f"{api}/git/ref/heads/{ref}", headers=headers, timeout=15)
+    if resp.status_code in (403, 404):
+        return {"sha": None, "url": None, "errors": [no_access]}
+    resp.raise_for_status()
+    parent = resp.json()["object"]["sha"]
+
+    tree, problems = [], []
+    for path in sorted({e["path"] for e in pending["edits"]}):
+        resp = requests.get(f"{api}/contents/{path}?ref={parent}", timeout=15,
+                            headers={**headers, "Accept": "application/vnd.github.raw"})
+        resp.raise_for_status()
+        old = resp.content.decode("utf-8")
+        new, why = apply_edits(old, [e for e in pending["edits"] if e["path"] == path])
+        problems += why
+        if new != old:
+            tree.append({"path": path, "mode": "100644", "type": "blob", "content": new})
+    if problems:
+        return {"sha": None, "url": None, "errors": ["Nothing was committed: the branch has changed since you opened "
+                                                       "the preview, and some edits no longer fit.", *problems]}
+    if not tree:
+        return {"sha": None, "url": None, "errors": ["Your edits are already in the pull request."]}
+
+    base_tree = requests.get(f"{api}/git/commits/{parent}", headers=headers, timeout=15)
+    base_tree.raise_for_status()
+    resp = requests.post(f"{api}/git/trees", headers=headers, timeout=20,
+                         json={"base_tree": base_tree.json()["tree"]["sha"], "tree": tree})
+    if resp.status_code in (403, 404):
+        return {"sha": None, "url": None, "errors": [no_access]}
+    resp.raise_for_status()
+    resp = requests.post(f"{api}/git/commits", headers=headers, timeout=20,
+                         json={"message": pending["message"], "tree": resp.json()["sha"], "parents": [parent]})
+    resp.raise_for_status()
+    sha = resp.json()["sha"]
+    # Not forced: if someone pushed in the meantime, this fails rather than dropping their commit
+    resp = requests.patch(f"{api}/git/refs/heads/{ref}", headers=headers, timeout=15, json={"sha": sha, "force": False})
+    if resp.status_code in (403, 404):
+        return {"sha": None, "url": None, "errors": [no_access]}
+    if resp.status_code == 422:
+        return {"sha": None, "url": None, "errors": ["Someone pushed to the branch while you were committing. "
+                                                       "Nothing was committed: try again."]}
+    resp.raise_for_status()
+    return {"sha": sha, "url": f"{web_url()}/{repo()}/pull/{pending['pr']}/commits/{sha}", "errors": []}
 
 
 def _github_message(resp) -> str:
@@ -696,6 +902,23 @@ def github_callback(request):
     if not token:
         return render(request, "review_result.html",
                       {"error": "GitHub didn't accept the sign-in, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url})
+    if pending.get("kind") == "commit":
+        try:
+            result = _commit(token, pending)
+        except (requests.RequestException, KeyError, ValueError):
+            result = {"sha": None, "url": None, "errors": ["Couldn't reach GitHub, so nothing was committed."]}
+        finally:
+            _revoke(token)
+            del token
+        back = pending.get("back", "")
+        ids = [e["id"] for e in pending["edits"] if e.get("id")]
+        if back and result["sha"]:
+            # The preview drops the committed edits from its draft when it sees this
+            back = back.split("#", 1)[0] + "#rv-committed=" + ".".join(ids) + "-" + result["sha"][:7]
+        return render(request, "review_result.html", {
+            "pr": pending["pr"], "pr_url": pr_url, "commit": result, "n_edits": len(pending["edits"]),
+            "errors": result["errors"], "back_url": back, "done": True,
+        })
     try:
         result = _post_review(token, pending)
     except requests.RequestException:
