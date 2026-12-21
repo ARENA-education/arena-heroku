@@ -149,10 +149,15 @@ On a preview page (`static/js/review.js`):
   then posts. The PR's comments are shown under the blocks they're on.
 
 How a block finds its lines: the content repo builds each preview page with a
-marker before every master cell, `<!-- arena-src: <master>#L<a>-L<b> -->`
-(an HTML comment, so it survives rendering), and publishes the master files
-next to the pages (`preview.json`'s `masters`). review.js splits each cell into
-blocks by matching their text to the master's lines. Those are the lines of the
+marker before every block (a paragraph, a list, a code block, a dropdown),
+`<!-- arena-src: <master>#L<a>-L<b> h=<hash> -->`, giving the exact master lines
+that block came from, or `<!-- arena-src: generated -->` before a block the
+converter made (page links, learning objectives, a solution dropdown). The
+markers are HTML comments, so they survive rendering. It publishes the master
+files next to the pages (`preview.json`'s `masters`). review.js takes each
+marker and the elements up to the next one as one block: no text matching. A
+drafted edit keeps its block's hash, which finds the block again after the PR
+moves it. Those are the lines of the
 PR *merged into main*; GitHub wants the PR head's, so `review.py` maps the two
 by content (`_LineMap`). A comment goes on as few lines as it is about: a
 suggestion on the lines its edit changes, a quote on the quoted lines. Lines

@@ -160,9 +160,18 @@ class ParseDraftTests(SimpleTestCase):
 
 class SourceMarkerTests(SimpleTestCase):
     def test_markers_do_not_count_as_changes(self):
-        marked = f"<p>A</p>\n\n<!-- arena-src: {MASTER}#L1-L3 -->\n\n<p>Same</p>"
-        self.assertEqual(views._comparable(marked), views._comparable("<p>A</p>\n<p>Same</p>"))
-        self.assertNotEqual(views._comparable(marked), views._comparable("<p>A</p>\n<p>Other</p>"))
+        for marker in (
+            f"<!-- arena-src: {MASTER}#L1-L3 -->",  # a whole cell (older previews)
+            f"<!-- arena-src: {MASTER}#L1-L3 h=0123abcd -->",  # one block, with the hash of its lines
+            "<!-- arena-src: generated -->",  # a block the converter made
+        ):
+            marked = f"<p>A</p>\n\n{marker}\n\n<p>Same</p>"
+            self.assertEqual(views._comparable(marked), views._comparable("<p>A</p>\n<p>Same</p>"))
+            self.assertNotEqual(views._comparable(marked), views._comparable("<p>A</p>\n<p>Other</p>"))
+
+    def test_other_comments_are_kept(self):
+        page = "<p>A</p>\n<!-- an author's comment -->\n<p>B</p>"
+        self.assertNotEqual(views._comparable(page), views._comparable("<p>A</p>\n<p>B</p>"))
 
 
 # The manifest storage needs `collectstatic` output; tests render without it.

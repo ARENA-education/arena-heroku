@@ -6,8 +6,10 @@ attached to the lines of the master file that part came from, and land on the pu
 a suggestion becomes a ```suggestion block, which the PR's author applies with "Commit suggestion". The PR's
 existing review comments are shown on the preview next to the parts they're about. See docs/PR-PREVIEWS.md.
 
-Where the lines come from: the content repo builds each preview page with a marker before every master cell,
-`<!-- arena-src: <master path>#L<start>-L<end> -->`, and publishes the master files next to the pages. Those are
+Where the lines come from: the content repo builds each preview page with a marker before every block (a paragraph,
+a list, a code block, a dropdown), `<!-- arena-src: <master path>#L<start>-L<end> h=<hash> -->`, giving the master
+lines that block came from, or `<!-- arena-src: generated -->` before a block the converter made. It publishes the
+master files next to the pages. Those are
 the master files of the PR *merged into main*; GitHub wants lines of the PR's head commit, so the two are matched
 up by content (`_LineMap`).
 
@@ -46,7 +48,8 @@ from django.views.decorators.http import require_GET, require_POST
 
 logger = logging.getLogger(__name__)
 
-MARKER_RE = re.compile(r"<!-- arena-src: (?P<path>[^#\s<>]+)#L(?P<start>\d+)-L(?P<end>\d+) -->")
+# A source-map marker, of either kind (see above)
+MARKER_RE = re.compile(r"<!-- arena-src: [^<>]*? -->")
 MASTER_PATH_RE = re.compile(r"^infrastructure/chapters/([A-Za-z0-9_.-]+/)*master_[A-Za-z0-9_.-]+\.py$")
 # The edges of a master cell that aren't its content: a markdown cell's r''' ... ''' and blank lines.
 _WRAPPER_LINES = {"r'''", "'''", 'r"""', '"""'}

@@ -2,10 +2,12 @@
  * review.js — comment on, or suggest edits to, a PR preview page; the comments go to the pull request on GitHub.
  *
  * Loaded on PR-preview pages whose content repo publishes source maps (review_config.enabled). The page's markdown
- * carries a marker before each master-file cell, `<!-- arena-src: <master>#L<a>-L<b> -->`, which survives rendering
- * as an HTML comment. This script:
+ * carries a marker before each block (a paragraph, a list, a code block, a dropdown), `<!-- arena-src: <master>#L<a>-L<b>
+ * h=<hash> -->`, giving the master-file lines that block came from; a block the converter made (page links, learning
+ * objectives, a solution dropdown) has `<!-- arena-src: generated -->`. The markers survive rendering as HTML
+ * comments. This script:
  *
- *   1. groups the article's top-level blocks by the marker before them (one group per master cell);
+ *   1. groups the article's top-level elements by the marker before them (no text matching: the lines are exact);
  *   2. on hover, outlines a group and offers "Comment" / "Suggest edit"; selecting text offers "Comment" on it;
  *   3. keeps what you write as a draft in this browser (localStorage, per PR) and shows it inline as "Pending";
  *   4. shows the PR's review comments from GitHub under the blocks they're about;
@@ -24,7 +26,7 @@
   if (!config.enabled) return;
 
   var basePath = window.ARENA_BASE_PATH || "";
-  var MARKER = /^\s*arena-src: (infrastructure\/chapters\/[A-Za-z0-9_.\/-]+\.py)#L(\d+)-L(\d+)\s*$/;
+  var MARKER = /^\s*arena-src: (?:(generated)|(infrastructure\/chapters\/[A-Za-z0-9_.\/-]+\.py)#L(\d+)-L(\d+)(?: h=([0-9a-f]+))?)\s*$/;
   var DRAFT_KEY = "arena-review-draft:pr-" + config.pr;
   var root = document.documentElement;
 
@@ -93,14 +95,15 @@
 
   function markerOf(node) {
     var m = node.nodeType === 8 && MARKER.exec(node.nodeValue);
-    return m ? { path: m[1], start: +m[2], end: +m[3] } : null;
+    if (!m) return null;
+    return m[1] ? { generated: true } : { path: m[2], start: +m[3], end: +m[4], hash: m[5] || null };
   }
   function innerMarkers(elem) {
     var found = [];
     var walker = document.createTreeWalker(elem, NodeFilter.SHOW_COMMENT);
     for (var n = walker.nextNode(); n; n = walker.nextNode()) {
       var m = markerOf(n);
-      if (m) found.push(m);
+      if (m && !m.generated) found.push(m);
     }
     return found;
   }
@@ -118,78 +121,23 @@
     return masterFetches[path];
   }
 
-  // Loose comparison of rendered text and its markdown source; the same as review.py's _normalise.
-  function normalise(text) {
-    return text.replace(/[*_`#>\[\]()!|\\$]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
-  }
-  var FENCE_RE = /^\s*(```|~~~)/;
-  var OPENING_TAG_RE = /^\s*<(details|div|blockquote|figure|table|section)\b[^>]*>\s*$/i;
-  var WRAPPER = { "r'''": 1, "'''": 1, 'r"""': 1, '"""': 1 };
-  function contentRange(lines, start, end) {
-    while (start <= end && (WRAPPER[lines[start - 1].trim()] || !lines[start - 1].trim())) start++;
-    while (end >= start && (WRAPPER[lines[end - 1].trim()] || !lines[end - 1].trim())) end--;
-    return start <= end ? [start, end] : null;
-  }
-  function blockProbeText(elem) {
-    var clone = elem.cloneNode(true);
-    clone.querySelectorAll("button, .katex-mathml").forEach(function (n) { n.remove(); });
-    var text = clone.textContent.split("\n").map(function (l) { return l.trim(); }).filter(Boolean)[0] || "";
-    return normalise(text);
-  }
-  function findLine(lines, from, to, probeText) {
-    var probes = [probeText.slice(0, 40), probeText.slice(0, 20), probeText.slice(0, 10)];
-    for (var k = 0; k < probes.length; k++) {
-      var probe = probes[k];
-      if (probe.length < 6 && probe !== probeText) continue;
-      if (!probe) return -1;
-      for (var i = from; i <= to; i++) if (normalise(lines[i - 1]).indexOf(probe) >= 0) return i;
-    }
-    return -1;
-  }
-
-  // Each master cell's blocks, split into units of the lines each came from (a paragraph, a list, a code block),
-  // matched by text. A block that can't be matched joins the unit before it; a solution dropdown, whose source is
-  // in another cell, joins nothing.
-  function splitCell(cell) {
-    var lines = masters[cell.path];
-    var range = lines && contentRange(lines, cell.start, Math.min(cell.end, lines.length));
-    if (!range) return [cell];
-    var units = [], ptr = range[0];
-    cell.els.forEach(function (elem) {
-      var at = findLine(lines, ptr, range[1], blockProbeText(elem));
-      if (at < 0) {
-        if (units.length && elem.tagName !== "DETAILS") units[units.length - 1].els.push(elem);
-        else if (!units.length && elem.tagName !== "DETAILS") units.push({ path: cell.path, start: ptr, end: range[1], els: [elem] });
-        return;
-      }
-      // A block is found by its first line of text, but some of its source can come before that: a code block's
-      // opening fence (```python), a dropdown's <details> line. Those belong to it, not to the end of the block
-      // before it.
-      if (at - 1 >= ptr && FENCE_RE.test(lines[at - 2]) && !FENCE_RE.test(lines[at - 1])) at -= 1;
-      while (at - 1 >= ptr && OPENING_TAG_RE.test(lines[at - 2])) at -= 1;
-      units.push({ path: cell.path, start: at, end: range[1], els: [elem] });
-      ptr = at + 1;
-    });
-    for (var i = 0; i < units.length; i++) {
-      var end = i + 1 < units.length ? units[i + 1].start - 1 : range[1];
-      while (end > units[i].start && !lines[end - 1].trim()) end--;
-      units[i].end = Math.max(units[i].start, end);
-    }
-    return units.length ? units : [cell];
-  }
-
   function scan(art) {
     var found = [];
     var current = null;
     var byKey = {};
     function cellFor(m) {
       var key = m.path + "#" + m.start;
-      if (!byKey[key]) { byKey[key] = { path: m.path, start: m.start, end: m.end, els: [] }; found.push(byKey[key]); }
+      if (!byKey[key]) {
+        byKey[key] = { path: m.path, start: m.start, end: m.end, hash: m.hash, els: [] };
+        found.push(byKey[key]);
+      }
       return byKey[key];
     }
+    // Each marker starts a unit, which holds the elements up to the next marker; a generated block's elements
+    // belong to no unit (nothing in the master to edit)
     Array.prototype.forEach.call(art.childNodes, function (node) {
       var m = markerOf(node);
-      if (m) { current = cellFor(m); return; }
+      if (m) { current = m.generated ? null : cellFor(m); return; }
       if (node.nodeType !== 1 || node.classList.contains("rv-card") || node.classList.contains("rv-toolbar") ||
           node.classList.contains("diff-spacer")) return;
       var inner = innerMarkers(node);
@@ -197,18 +145,15 @@
       if (cell) cell.els.push(node);
       if (inner.length) current = cellFor(inner[inner.length - 1]);
     });
-    cells = [];
-    found.filter(function (c) { return c.els.length; }).forEach(function (c) {
-      cells.push.apply(cells, splitCell(c));
-    });
+    cells = found.filter(function (c) { return c.els.length; });
     art.querySelectorAll("[data-rv-cell]").forEach(function (e) { e.removeAttribute("data-rv-cell"); });
     cells.forEach(function (c, i) { c.els.forEach(function (e) { e.setAttribute("data-rv-cell", i); }); });
-    // Fetch the master files this page needs, then split again
+    // Fetch the master files this page needs, to find drafted edits' lines again after the PR moves
     var missing = found.map(function (c) { return c.path; }).filter(function (p, i, a) { return !masters[p] && a.indexOf(p) === i; });
     if (missing.length) {
       Promise.all(missing.map(fetchMaster)).then(function () {
         if (article === art) { scan(art); renderCards(); }
-      }).catch(function () { /* stay with whole cells */ });
+      }).catch(function () { /* edits stay where they were saved */ });
     }
   }
 
@@ -502,6 +447,7 @@
     function submit() {
       error.textContent = "";
       var item = { kind: kind, path: cell.path, start: cell.start, end: cell.end, body: body.value.trim() };
+      if (cell.hash) item.hash = cell.hash;
       if (quote) item.quote = quote;
       if (editor) {
         if (editor.disabled) return;
@@ -748,6 +694,20 @@
   // Where an edit belongs on the page now. It's kept by the line it started on; if the PR has moved on since, its
   // original text is looked for in the master file instead. Gone or ambiguous: it's a conflict.
   function placeItem(item) {
+    // The block whose lines hash the same as when the edit was made: its text is unchanged, wherever it moved to
+    if (item.hash) {
+      var same = cells.filter(function (c) { return c.path === item.path && c.hash === item.hash; });
+      if (same.length === 1) {
+        item.conflict = false;
+        item.partial = false;
+        if (item.start !== same[0].start || item.end !== same[0].end) {
+          item.start = same[0].start;
+          item.end = same[0].end;
+          persist();
+        }
+        return same[0];
+      }
+    }
     var cell = null;
     for (var i = 0; i < cells.length; i++) {
       if (cells[i].path === item.path && cells[i].start === item.start) { cell = cells[i]; break; }
