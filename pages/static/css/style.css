@@ -3950,3 +3950,5 @@ details.sysreq-card[open] .sysreq-card-title::before {
 .rv-comment-body .js-suggested-changes-blob tr:has(.blob-code-addition) td { background: rgba(34, 197, 94, 0.14); }
 .rv-comment-body .blob-code-deletion .x { background: rgba(239, 68, 68, 0.3); border-radius: 2px; }
 .rv-comment-body .blob-code-addition .x { background: rgba(34, 197, 94, 0.35); border-radius: 2px; }
+/* GitHub calls the suggestion box "diff-view", like our own two-column diff view: keep it one column */
+.rv-comment-body .js-suggested-changes-blob.diff-view { display: block; grid-template-columns: none; gap: 0; width: auto; }
