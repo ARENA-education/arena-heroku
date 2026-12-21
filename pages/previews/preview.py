@@ -7,10 +7,12 @@ chapter pages as the live site (pages/views.py renders both), with the pages the
 See README.md in this folder.
 """
 
+import hashlib
 import json
 import logging
 import os
 import re
+import threading
 from urllib.parse import unquote
 
 import requests
@@ -71,7 +73,9 @@ def get_preview(pr: int) -> dict:
         "head_sha": str(manifest.get("head_sha", "")),
         "pages": str_list("pages"),
         "notebooks": str_list("notebooks"),
-        # Master files the pages' source-map markers point into: comments and suggested edits (review.py)
+        # For comments and suggested edits (review.py): the pages published again with source-map markers
+        # (<page>.srcmap.md, see parse_subsections), and the master files the markers point into
+        "source_maps": str_list("source_maps"),
         "masters": str_list("masters"),
         "base_path": f"/pr-preview/pr-{pr}",
         "pr_url": f"https://github.com/{owner}/{repo}/pull/{pr}",
@@ -153,6 +157,51 @@ def comparable(html_text: str) -> str:
     """A subsection's HTML as compared with main's: without the preview's source-map markers (MARKER_RE), and with
     runs of whitespace as one space, since taking a marker out can leave a different number of newlines."""
     return re.sub(r"\s+", " ", strip_source_markers(html_text)).strip()
+
+
+_checked: dict[str, list[dict]] = {}  # sha256 of a page and its marked copy -> subsections (see parse_subsections)
+_checked_lock = threading.Lock()
+
+
+def parse_subsections(text: str, section: dict, preview: dict, prepare=lambda text: text) -> list[dict]:
+    """
+    A preview page's subsections, rendered: with source-map markers in them wherever that changes nothing.
+
+    `text` is the page as the PR makes it, and that is what a preview shows. For comments and edits (review.py) the
+    content repo also publishes the page with a marker before each block, as <page>.srcmap.md. Its converter keeps
+    markers out of places where an HTML comment would change the rendering, but it reads markdown with another
+    parser than this site's, so its word isn't taken for it: each subsection of the marked copy is used only if it
+    renders exactly as the page's own does, markers aside. One that doesn't is shown as the page has it, and just
+    has nothing to comment on. `prepare` is what the site does to a page's text before rendering it.
+    """
+    site = _site()
+    plain = site._parse_subsections(text)
+    path = section.get("path") or ""
+    if path not in preview.get("source_maps", []) or not path.endswith(".md"):
+        return plain
+    try:
+        marked_text = prepare(colab_links(site._fetch_text(raw_url(preview["pr"], path[:-3] + ".srcmap.md")), preview))
+    except (Http404, requests.RequestException) as e:
+        logger.warning("Preview: no source map for '%s': %s", path, e)
+        return plain
+    key = hashlib.sha256("\0".join((site._RENDER_VERSION, text, marked_text)).encode()).hexdigest()
+    with _checked_lock:
+        if key in _checked:
+            return _checked[key]
+    marked = {s["id"]: s for s in site._parse_subsections(marked_text)}
+    checked = []
+    for subsection in plain:
+        twin = marked.get(subsection["id"])
+        if twin is not None and comparable(twin["html"]) == comparable(subsection["html"]):
+            checked.append({**subsection, "html": twin["html"]})
+        else:
+            logger.warning("Preview: the source map of '%s' renders '%s' differently; shown without it", path, subsection["id"])
+            checked.append(subsection)
+    with _checked_lock:
+        _checked[key] = checked
+        while len(_checked) > 50:
+            del _checked[next(iter(_checked))]
+    return checked
 
 
 @require_GET

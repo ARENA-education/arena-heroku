@@ -126,7 +126,7 @@
     var walker = document.createTreeWalker(elem, NodeFilter.SHOW_COMMENT);
     for (var n = walker.nextNode(); n; n = walker.nextNode()) {
       var m = markerOf(n);
-      if (m && !m.generated) found.push(m);
+      if (m) found.push(m);
     }
     return found;
   }
@@ -163,10 +163,16 @@
       if (m) { current = m.generated ? null : cellFor(m); return; }
       if (node.nodeType !== 1 || node.classList.contains("rv-card") || node.classList.contains("rv-toolbar") ||
           node.classList.contains("diff-spacer")) return;
+      // Markers go between a page's top-level elements. One inside an element means the page's HTML isn't nested
+      // as its markers assume (an element left open took in what follows): that element has parts of several
+      // blocks in it, so it belongs to none; what follows it belongs to the last marker inside it.
       var inner = innerMarkers(node);
-      var cell = current || (inner.length ? cellFor(inner[0]) : null);
-      if (cell) cell.els.push(node);
-      if (inner.length) current = cellFor(inner[inner.length - 1]);
+      if (inner.length) {
+        var last = inner[inner.length - 1];
+        current = last.generated ? null : cellFor(last);
+        return;
+      }
+      if (current) current.els.push(node);
     });
     cells = found.filter(function (c) { return c.els.length; });
     art.querySelectorAll("[data-rv-cell]").forEach(function (e) { e.removeAttribute("data-rv-cell"); });

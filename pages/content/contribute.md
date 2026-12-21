@@ -59,7 +59,7 @@ The bot's link opens the PR's preview, at `learn.arena.education/pr-preview/pr-<
 
 ![The edit box, with the master file's text corrected and a "One-click suggestion" label](/static/images/dev/review-suggest.png)
 
-**Submitting.** What you write stays in your browser as *Pending*, across all the pages of the preview. When you're done, open **Review** at the bottom of the page and click **Submit review…**. A page on the main site lists exactly what will be posted; click **Sign in with GitHub and post**. The first time, GitHub asks you to let *ARENA preview reviews* comment on pull requests for you. That permission is used for this one review and revoked straight after.
+**Submitting.** What you write stays in your browser as *Pending*, across all the pages of the preview. When you're done, open **Review** at the bottom of the page and click **Submit review…**. A page on the main site lists exactly what will be posted; click **Sign in with GitHub and post**. GitHub asks you to let *ARENA preview reviews* comment on pull requests for you: click **Authorize**. That permission is used for this one review and removed straight after, so GitHub asks each time.
 
 ![The confirmation page, showing one suggestion as a before-and-after diff and a "Sign in with GitHub and post" button](/static/images/dev/review-confirm.png)
 

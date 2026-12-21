@@ -798,7 +798,12 @@ def chapter_view(
             logger.info("Fetching content for '%s': %s", section_id, section["path"])
             text = _inject_requirements(_fetch_content(section["path"], preview), section.get("number"))
         logger.info("Content loaded for '%s' (%d chars)", section_id, len(text))
-        subsections = _parse_subsections(text)
+        if preview is None:
+            subsections = _parse_subsections(text)
+        else:  # the page as the PR makes it, with source-map markers where they change nothing
+            subsections = previews.parse_subsections(
+                text, section, preview, lambda marked: _inject_requirements(marked, section.get("number"))
+            )
         subsections = previews.mark_changed_subsections(subsections, section, preview)
     except Http404 as e:
         url = section.get("local_path") or section.get("path", "")
@@ -881,7 +886,12 @@ def section_api(request, chapter_id: str, section_id: str, pr: int | None = None
             logger.info("API: Fetching content for '%s': %s", section_id, path)
             text = _inject_requirements(_fetch_content(path, preview), section.get("number"))
         logger.info("API: Content loaded for '%s' (%d chars)", section_id, len(text))
-        subsections = _parse_subsections(text)
+        if preview is None:
+            subsections = _parse_subsections(text)
+        else:  # the page as the PR makes it, with source-map markers where they change nothing
+            subsections = previews.parse_subsections(
+                text, section, preview, lambda marked: _inject_requirements(marked, section.get("number"))
+            )
         subsections = previews.mark_changed_subsections(subsections, section, preview)
     except Http404 as e:
         url = section.get("local_path") or section.get("path", "")

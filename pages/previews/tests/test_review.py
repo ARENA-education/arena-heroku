@@ -160,6 +160,55 @@ class ParseDraftTests(SimpleTestCase):
             review.parse_draft(json.dumps({"items": [item] * (review.MAX_ITEMS + 1)}))
 
 
+class SourceMapTests(SimpleTestCase):
+    """The page a preview shows is the PR's page; its marked copy is used only where it renders the same."""
+
+    PAGE = "# Title\n\nFirst paragraph.\n\n```python\nx = 1\n```\n\n=== NEW CHAPTER ===\n\n# Second\n\nMore text.\n"
+    SECTION = {"path": "ch0/instructions/pages/01_Rays.md", "number": "0.1"}
+    PREVIEW = {"pr": 7, "pages": [SECTION["path"]], "notebooks": [], "source_maps": [SECTION["path"]], "head_sha": ""}
+
+    def render(self, marked, preview=None):
+        fetched = []
+
+        def fetch(url):
+            fetched.append(url)
+            if marked is None:
+                raise views.Http404("no such file")
+            return marked
+
+        with mock.patch.object(views, "_fetch_text", side_effect=fetch):
+            previews._checked.clear()
+            subsections = previews.parse_subsections(self.PAGE, self.SECTION, preview or self.PREVIEW)
+        return subsections, fetched
+
+    def test_markers_are_used_where_the_page_renders_the_same(self):
+        marker = f"<!-- arena-src: {MASTER}#L5-L5 h=0123abcd -->"
+        marked = self.PAGE.replace("First paragraph.", marker + "\n\nFirst paragraph.").replace("More text.", marker + "\n\nMore text.")
+        subsections, fetched = self.render(marked)
+        self.assertEqual([marker in s["html"] for s in subsections], [True, True])
+        self.assertTrue(fetched[0].endswith("/pr-7/ch0/instructions/pages/01_Rays.srcmap.md"))
+        self.assertEqual([s["id"] for s in subsections], [s["id"] for s in views._parse_subsections(self.PAGE)])
+
+    def test_a_marker_that_changes_the_rendering_is_not_shown(self):
+        marker = f"<!-- arena-src: {MASTER}#L5-L5 h=0123abcd -->"
+        inside_code = self.PAGE.replace("x = 1", "x = 1\n\n" + marker + "\n").replace("More text.", marker + "\n\nMore text.")
+        subsections, _ = self.render(inside_code)
+        plain = views._parse_subsections(self.PAGE)
+        self.assertEqual(subsections[0]["html"], plain[0]["html"], "the page's own rendering: no marker in its code block")
+        self.assertIn(marker, subsections[1]["html"], "the other subsection is not affected")
+
+    def test_a_marked_copy_with_other_text_is_not_shown(self):
+        subsections, _ = self.render(self.PAGE.replace("First paragraph.", "Something else entirely."))
+        self.assertIn("First paragraph.", subsections[0]["html"])
+        self.assertNotIn("Something else", subsections[0]["html"])
+
+    def test_no_marked_copy(self):
+        plain = views._parse_subsections(self.PAGE)
+        self.assertEqual(self.render(None)[0], plain, "listed, but missing: the page as it is")
+        subsections, fetched = self.render("x", preview={**self.PREVIEW, "source_maps": []})
+        self.assertEqual((subsections, fetched), (plain, []), "not listed: not asked for")
+
+
 class SourceMarkerTests(SimpleTestCase):
     def test_markers_do_not_count_as_changes(self):
         for marker in (

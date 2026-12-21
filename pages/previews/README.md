@@ -137,9 +137,9 @@ the paragraphs they are about.
 On a preview page (`static/previews/js/review.js`):
 
 - **Hover** any paragraph, list, heading or code block: it is tinted, and
-  **Comment** / **Suggest edit** appear at its top right. **Select text** to
+  **Comment** / **Edit** appear at its top right. **Select text** to
   comment on just that (the selection goes in as a quote).
-- **Suggest edit** opens the *master file's* text for that block (markdown, or
+- **Edit** opens the *master file's* text for that block (markdown, or
   Python for a code block), not the rendered HTML. A chip says, as you type,
   whether the edit can be a one-click suggestion: GitHub only allows those (and
   line comments) on lines in the PR's diff. Code blocks show the file's line
@@ -149,16 +149,32 @@ On a preview page (`static/previews/js/review.js`):
   bottom: that opens a confirmation page on the main site, then GitHub sign-in,
   then posts. The PR's comments are shown under the blocks they're on.
 
-How a block finds its lines: the content repo builds each preview page with a
-marker before every block (a paragraph, a list, a code block, a dropdown),
-`<!-- arena-src: <master>#L<a>-L<b> h=<hash> -->`, giving the exact master lines
-that block came from, or `<!-- arena-src: generated -->` before a block the
-converter made (page links, learning objectives, a solution dropdown). The
-markers are HTML comments, so they survive rendering. It publishes the master
-files next to the pages (`preview.json`'s `masters`). review.js takes each
-marker and the elements up to the next one as one block: no text matching. A
-drafted edit keeps its block's hash, which finds the block again after the PR
-moves it. Those are the lines of the
+How a block finds its lines: next to each preview page the content repo
+publishes the same page with a marker before every block (a paragraph, a list,
+a code block, a dropdown), as `<page>.srcmap.md`. A marker is
+`<!-- arena-src: <master>#L<a>-L<b> h=<hash> -->`, the exact master lines that
+block came from and a hash of them, or `<!-- arena-src: generated -->` before a
+block the converter made (page links, learning objectives, a solution
+dropdown). It also publishes the master files (`preview.json`'s `source_maps`
+and `masters`). The markers are HTML comments, so they survive rendering, and
+review.js takes each marker and the elements up to the next one as one block:
+no text matching.
+
+Two checks keep that honest:
+
+- **A preview shows the page, whatever the markers do.** `parse_subsections()`
+  in `preview.py` renders the page as the PR makes it, and uses the marked
+  copy's rendering of a subsection only if it is identical, markers aside. A
+  marker that would change the rendering (the converter reads markdown with
+  another parser than this site's) costs that subsection its comment tools,
+  never its content.
+- **A comment or edit goes on its block, not on line numbers.** A draft waits
+  in the reviewer's browser, and the PR can be pushed to meanwhile. Each item
+  carries its block's hash and text; `ReviewContext.anchor()` in `review.py`
+  puts it where that block is now, and refuses to post if the block is gone
+  (the preview shows it in red, to redo).
+
+Those are the lines of the
 PR *merged into main*; GitHub wants the PR head's, so `review.py` maps the two
 by content (`_LineMap`). A comment goes on as few lines as it is about: a
 suggestion on the lines its edit changes, a quote on the quoted lines. Lines
@@ -184,14 +200,27 @@ and nothing keeps that token:
    tied to a cookie set by the confirm page.
 2. The callback checks `state` and the cookie, exchanges the code for a token
    (the only use of the client secret), posts **one** review with `event:
-   COMMENT` (it can't approve), then **revokes the token** straight away
-   (`DELETE /applications/{client_id}/token`) and drops it. Nothing goes in a
-   database, a log or a browser.
+   COMMENT` (it can't approve), then **removes the reviewer's authorization of
+   the App** straight away (`DELETE /applications/{client_id}/grant`, which
+   revokes the token and its refresh token; if that fails, the token alone)
+   and drops it. Nothing goes in a database, a log or a browser. It then sends
+   the browser on to `/review/done/<id>/`, so the address with GitHub's code in
+   it is not the page that stays open.
+
+Because the authorization is removed each time, **GitHub asks the reviewer
+again for every review**. That is on purpose: a page that sends a reviewer's
+browser to the confirm page (a hostile preview can; so could a script from
+another site, if one ever ran on the main site) gets no further than GitHub's
+own consent screen, which only the reviewer can click.
 
 The App needs only **Pull requests: Read and write**, installed on the
 content repo only: no other permission, no webhook, no private key. A token
 can do only what both the App and the reviewer may, so an outside reviewer
-can still only comment.
+can still only comment. The most a token could ever do, if this site were
+taken over while a reviewer signed in, is what that permission covers on that
+one repo in that reviewer's name (comment, review, open or edit a pull
+request) until it expires in 8 hours: not push or merge, and nothing in any
+other repo.
 
 ### The preview gets its own origin
 
@@ -300,13 +329,36 @@ their own Colab session. It is published under the same gate as the pages,
 and the Colab links are only ever rewritten to the `pr-preview` branch of the
 content repo, never to a fork.
 
+### What was attacked, and what holds
+
+From an audit of the review tool (`tests/test_hardening.py` keeps each of these
+shut):
+
+| Attack | What stops it |
+|---|---|
+| A preview page's script posts as the reviewer | Previews are another origin: it can't read or frame the confirm page, and the sign-in form needs the main site's CSRF token and a same-origin request. It can send the browser to the confirm page; nothing is posted without the reviewer clicking there and then on GitHub's consent screen |
+| Someone else's review id, or their callback link | A review is tied to the browser that started it by a `__Host-` cookie; `state` and PKCE tie the callback to it; each is used once |
+| A draft with script, a `javascript:` back link | Everything on the confirm page is escaped; the back link must be a preview address |
+| An edit with invisible or text-reordering characters | Written out on the confirm page (`⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧`), with a warning |
+| A draft from before the PR's last push | Placed by its block's hash and text, or refused (above) |
+| A path like `infrastructure/chapters/../../…` | A master's path can't contain `.` or `..` folders, and must be one the preview lists |
+| A PR branch named `main#x` (with **Commit** on) | The branch's name is quoted in every URL |
+| Flooding "Submit", or slow markdown to the render API | Each address gets 60 submits in 10 minutes and 10 seconds of rendering a minute (in each worker) |
+| A GitHub comment whose code block the site would draw as a diagram and run | Comments' code blocks are never given to the diagram renderer |
+| Scripts from other sites on the sign-in pages | The confirm and result pages load none (no analytics, no diagram renderer) |
+
+What is left, knowingly: a preview page can change the draft kept in the
+reviewer's browser (it is the same origin), so the confirm page is where a
+reviewer sees what they are about to post; previews are only published for
+authors the content repo trusts. The limits are per worker and in memory. The
+main site's other pages still load scripts from other sites.
+
 ## Known limitations
 
-- **Comments find their lines by matching text.** A block whose text can't be
-  found in its master cell (mostly display maths) joins the block before it;
-  a solution dropdown, whose source is another cell, gets no tools. A PR that
-  is pushed between opening the confirm page and posting can make GitHub
-  refuse a comment whose lines moved: the result page says which.
+- **One element, one block.** A dropdown or a table is a single block however
+  long it is; a solution dropdown, whose source is a code cell, gets no tools.
+  A PR that is pushed between opening the confirm page and posting can make
+  GitHub refuse a comment whose lines moved: the result page says which.
 - **Pending reviews live in one web dyno's file cache**, so with more than one
   dyno the GitHub redirect can land on another and find nothing ("expired").
   Move `CACHES` to Redis or Postgres before scaling out.
