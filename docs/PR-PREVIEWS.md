@@ -208,6 +208,17 @@ address, which is on the public suffix list.
 
 ### Setting it up
 
+As an owner of ARENA-education, with `gh` signed in and the Heroku CLI:
+
+```sh
+scripts/setup-review-app.sh <heroku-app>
+```
+
+It creates the App from a manifest (you click *Create GitHub App* on GitHub, with
+the settings filled in), sets the four config vars below on the Heroku app, has
+you install the App on `ARENA_materials`, and checks the installation's
+permissions. By hand, it is:
+
 1. **Create the GitHub App** (an org owner: ARENA-education → Settings →
    Developer settings → GitHub Apps → New):
    - name e.g. *ARENA preview reviews*; homepage the site;
