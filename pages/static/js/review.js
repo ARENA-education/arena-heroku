@@ -637,7 +637,7 @@
   // Longest common subsequence over tokens -> list of ["=", a, b] | ["-", a] | ["+", b]
   function diffTokens(a, b) {
     var n = a.length, m = b.length;
-    if (n * m > 4e6) return null;  // too big to be worth it
+    if (n * m > 1e6) return null;  // a very long block: show the edit without highlights rather than stall
     var dp = new Array(n + 1);
     for (var i = 0; i <= n; i++) { dp[i] = new Int32Array(m + 1); }
     for (i = n - 1; i >= 0; i--) {
@@ -755,22 +755,37 @@
       });
     }
     draft.items.forEach(function (item) {
+      try { renderItem(item); } catch (err) {
+        // One edit that can't be shown must not stop the page, or the others: it stays in the draft
+        if (window.console) console.error("review: couldn't show edit", item.id, err);
+      }
+    });
+    renderBar();
+  }
+
+  var highlighted = {};  // item id -> {key, html}: the edit with its changes marked, worked out once
+  function renderItem(item) {
       var cell = placeItem(item);
       if (!cell) return;
       if (item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict && !item.showOriginal) {
         var html = renderEdit(item.replacement);
         if (html != null) {
           var block = el("div", "rv-card rv-edited");
-          block.innerHTML = html;
+          var key = (highlight ? "h:" : "p:") + item.start + ":" + item.replacement;
+          var cached = highlighted[item.id];
+          if (cached && cached.key === key) {
+            block.innerHTML = cached.html;
+          } else {
+            block.innerHTML = html;
+            if (window.renderMath) window.renderMath(block);
+            if (highlight) markChanges(block, cell.els);
+            highlighted[item.id] = { key: key, html: block.innerHTML };
+          }
           cell.els.forEach(function (e) { e.classList.add("rv-replaced"); });
           insertAfterCell(cell, block);
-          if (window.renderMath) window.renderMath(block);
-          if (highlight) markChanges(block, cell.els);
         }
       }
       insertAfterCell(cell, pendingCard(item, cell));
-    });
-    renderBar();
   }
 
   function fetchThreads() {
@@ -896,6 +911,34 @@
     summary.addEventListener("input", function () { draft.summary = summary.value; try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)); } catch (e) { /* ignore */ } });
     panel.appendChild(summaryLabel);
     panel.appendChild(summary);
+
+    var backup = el("div", "rv-panel-backup");
+    var copyBtn = el("button", "rv-link", "Copy my edits");
+    copyBtn.type = "button";
+    copyBtn.title = "Copies everything in this draft as text: keep it as a backup, or paste it into another browser";
+    copyBtn.addEventListener("click", function () {
+      var text = JSON.stringify(draft);
+      var done = function () { copyBtn.textContent = "Copied"; setTimeout(function () { copyBtn.textContent = "Copy my edits"; }, 1500); };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { prompt("Copy this:", text); });
+      else prompt("Copy this:", text);
+    });
+    var restoreBtn = el("button", "rv-link", "Restore…");
+    restoreBtn.type = "button";
+    restoreBtn.title = "Paste a draft copied with \u201cCopy my edits\u201d: its edits are added to this one";
+    restoreBtn.addEventListener("click", function () {
+      var text = prompt("Paste a draft copied with \u201cCopy my edits\u201d:");
+      if (!text) return;
+      try {
+        var d = JSON.parse(text);
+        if (!d || !Array.isArray(d.items)) throw new Error("not a draft");
+        var have = {}; draft.items.forEach(function (i) { have[i.id] = true; });
+        d.items.forEach(function (i) { if (i && i.id && i.path && !have[i.id]) draft.items.push(i); });
+        saveDraft(); renderCards();
+      } catch (e) { alert("That isn't a copied draft."); }
+    });
+    backup.appendChild(copyBtn);
+    backup.appendChild(restoreBtn);
+    panel.appendChild(backup);
 
     var actions = el("div", "rv-actions");
     if (n) {

@@ -3918,3 +3918,5 @@ details.sysreq-card[open] .sysreq-card-title::before {
 [data-theme="dark"] .markdown-content ins.rv-ins { background: rgba(74, 222, 128, 0.25); }
 [data-theme="dark"] .markdown-content del.rv-del { background: rgba(248, 113, 113, 0.2); }
 .rv-card-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--color-text-secondary); font-size: 0.8125rem; cursor: pointer; }
+
+.rv-panel-backup { display: flex; gap: 14px; margin: 2px 0 6px; font-size: 0.8125rem; }
