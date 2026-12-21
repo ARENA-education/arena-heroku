@@ -524,6 +524,16 @@
       flip.type = "button";
       flip.addEventListener("click", function () { item.showOriginal = !item.showOriginal; renderCards(); });
       head.appendChild(flip);
+      if (!item.showOriginal) {
+        var hl = el("label", "rv-card-toggle");
+        var box = el("input");
+        box.type = "checkbox";
+        box.checked = highlight;
+        box.addEventListener("change", function () { setHighlight(box.checked); });
+        hl.appendChild(box);
+        hl.appendChild(document.createTextNode(" Highlight changes"));
+        head.appendChild(hl);
+      }
     }
     var edit = el("button", "rv-link", "Edit");
     edit.type = "button";
@@ -591,8 +601,99 @@
   }
 
   // Your edits shown in place: the site renders the edited markdown, and it stands in for the block it replaces.
-  var showEdits = true;
-  try { showEdits = localStorage.getItem("arena-review-show-edits") !== "0"; } catch (e) { /* default on */ }
+  var showEdits = true, highlight = true;
+  try {
+    showEdits = localStorage.getItem("arena-review-show-edits") !== "0";
+    highlight = localStorage.getItem("arena-review-highlight") !== "0";
+  } catch (e) { /* defaults: on */ }
+  function setHighlight(on) {
+    highlight = on;
+    try { localStorage.setItem("arena-review-highlight", on ? "1" : "0"); } catch (e) { /* ignore */ }
+    renderCards();
+  }
+
+  // ---- what changed, marked in the rendered edit: added words in <ins>, removed ones in <del> at their place.
+  // A word-level diff of the rendered text (not the markdown), so syntax and link targets don't show as changes;
+  // maths and code copy buttons are left out of it.
+  var SKIP = ".katex, .rv-copy, button";
+  function textNodes(root) {
+    var out = [];
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (n) {
+        return n.parentElement && n.parentElement.closest(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    for (var n = walker.nextNode(); n; n = walker.nextNode()) out.push(n);
+    return out;
+  }
+  function tokens(text) { return text.match(/\s+|[\w'’-]+|[^\s\w]/g) || []; }
+  // Longest common subsequence over tokens -> list of ["=", a, b] | ["-", a] | ["+", b]
+  function diffTokens(a, b) {
+    var n = a.length, m = b.length;
+    if (n * m > 4e6) return null;  // too big to be worth it
+    var dp = new Array(n + 1);
+    for (var i = 0; i <= n; i++) { dp[i] = new Int32Array(m + 1); }
+    for (i = n - 1; i >= 0; i--) {
+      for (var j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    var ops = []; i = 0; j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) { ops.push(["=", i++, j++]); }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) { ops.push(["-", i++]); }
+      else { ops.push(["+", j++]); }
+    }
+    while (i < n) ops.push(["-", i++]);
+    while (j < m) ops.push(["+", j++]);
+    return ops;
+  }
+  function markChanges(block, originals) {
+    var oldText = originals.map(function (e) { return textNodes(e).map(function (t) { return t.nodeValue; }).join(""); }).join(" ");
+    var nodes = textNodes(block);
+    var newTok = [], owner = [];  // each token of the edit, and which text node it's in
+    nodes.forEach(function (node, k) { tokens(node.nodeValue).forEach(function (t) { newTok.push(t); owner.push(k); }); });
+    var oldTok = tokens(oldText);
+    var ops = diffTokens(oldTok, newTok);
+    if (!ops) return;
+    // Per text node: its pieces in order, each kept, added, or removed (removed words go before the next token)
+    var pieces = nodes.map(function () { return []; });
+    var pendingDel = [];
+    function flushDel(k) {
+      if (!pendingDel.length) return;
+      var text = pendingDel.join("");
+      if (text.trim()) pieces[k].push(["-", text]);
+      pendingDel = [];
+    }
+    ops.forEach(function (op) {
+      if (op[0] === "-") { pendingDel.push(oldTok[op[1]]); return; }
+      var j = op[op[0] === "=" ? 2 : 1], k = owner[j];
+      flushDel(k);
+      var last = pieces[k][pieces[k].length - 1];
+      // Added spaces only count as added between added words, so "warmup and" is one run
+      var kind = op[0] === "+" && (newTok[j].trim() || (last && last[0] === "+")) ? "+" : "=";
+      if (last && last[0] === kind) last[1] += newTok[j]; else pieces[k].push([kind, newTok[j]]);
+    });
+    if (nodes.length) flushDel(nodes.length - 1);
+    pieces.forEach(function (list) {  // ...but not trailing ones
+      for (var i = 0; i < list.length; i++) {
+        var m = list[i][0] === "+" && /\s+$/.exec(list[i][1]);
+        if (m) { list[i][1] = list[i][1].slice(0, m.index); list.splice(i + 1, 0, ["=", m[0]]); }
+      }
+    });
+    nodes.forEach(function (node, k) {
+      if (!pieces[k].some(function (p) { return p[0] !== "="; })) return;
+      var frag = document.createDocumentFragment();
+      pieces[k].forEach(function (p) {
+        if (p[0] === "=") { frag.appendChild(document.createTextNode(p[1])); return; }
+        var mark = document.createElement(p[0] === "+" ? "ins" : "del");
+        mark.className = p[0] === "+" ? "rv-ins" : "rv-del";
+        mark.textContent = p[1];
+        frag.appendChild(mark);
+      });
+      node.parentNode.replaceChild(frag, node);
+    });
+  }
   var rendered = {};  // markdown -> rendered HTML (or a pending fetch)
   function renderEdit(text) {
     if (rendered[text] === undefined) {
@@ -657,6 +758,7 @@
           cell.els.forEach(function (e) { e.classList.add("rv-replaced"); });
           insertAfterCell(cell, block);
           if (window.renderMath) window.renderMath(block);
+          if (highlight) markChanges(block, cell.els);
         }
       }
       insertAfterCell(cell, pendingCard(item, cell));
@@ -764,6 +866,15 @@
         toggleLabel.appendChild(toggle);
         toggleLabel.appendChild(document.createTextNode(" Show my edits on the page"));
         panel.appendChild(toggleLabel);
+        var hlLabel = el("label", "rv-panel-toggle");
+        var hlBox = el("input");
+        hlBox.type = "checkbox";
+        hlBox.checked = highlight;
+        hlBox.disabled = !showEdits;
+        hlBox.addEventListener("change", function () { setHighlight(hlBox.checked); });
+        hlLabel.appendChild(hlBox);
+        hlLabel.appendChild(document.createTextNode(" Highlight what I changed"));
+        panel.appendChild(hlLabel);
       }
       if (draft.items.some(function (i) { return !onThisPage(i); })) {
         panel.appendChild(el("p", "rv-panel-small", "Some are on other pages of this preview; they're submitted together."));
