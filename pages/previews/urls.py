@@ -17,6 +17,7 @@ urlpatterns = [
     path("review/pr-<int:pr>/commit/", review.commit_start, name="review_commit"),
     path("review/<str:review_id>/authorize/", review.authorize, name="review_authorize"),
     path("review/github/callback/", review.github_callback, name="review_callback"),
+    path("review/done/<str:result_id>/", review.result, name="review_result"),
     # The preview itself: the same chapter pages, rendered from the content repo's `pr-preview` branch
     path("pr-preview/pr-<int:pr>/", preview.preview_index, name="preview_index"),
     path("pr-preview/pr-<int:pr>/api/<str:chapter_id>/<str:section_id>/", site.section_api, name="preview_section_api"),

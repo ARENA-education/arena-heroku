@@ -14,10 +14,12 @@ the master files of the PR *merged into main*; GitHub wants lines of the PR's he
 up by content (`_LineMap`).
 
 Who can post: the reviewer signs in with GitHub (a GitHub App's user-to-server token, "Pull requests: write" on the
-content repo only), and the review is posted as them. The token is used for one request and revoked straight
-after; nothing stores it. The page that collects the comments is the preview, which renders a PR author's HTML, so
-everything that touches GitHub sign-in happens on the main site instead (PREVIEW_SITE_URL / MAIN_SITE_URL), behind
-a confirmation page that shows exactly what will be posted.
+content repo only), and the review is posted as them. The token is used for that one review, then the reviewer's
+authorization of the App is removed (which revokes the token): nothing stores it, and GitHub asks them again for
+the next review, so nothing can be posted in their name without their seeing GitHub's own screen. The page that
+collects the comments is the preview, which renders a PR author's HTML, so everything that touches GitHub sign-in
+happens on the main site instead (PREVIEW_SITE_URL / MAIN_SITE_URL), behind a confirmation page that shows exactly
+what will be posted.
 
 Environment:
   GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET   the GitHub App's OAuth credentials (posting is off without them)
@@ -29,6 +31,7 @@ Environment:
 """
 
 import base64
+import collections
 import difflib
 import hashlib
 import json
@@ -38,7 +41,8 @@ import re
 import secrets
 import threading
 import time
-from urllib.parse import urlencode
+import unicodedata
+from urllib.parse import quote, urlencode
 
 import requests
 from django.core.cache import cache
@@ -52,7 +56,9 @@ from . import preview as previews
 
 logger = logging.getLogger(__name__)
 
-MASTER_PATH_RE = re.compile(r"^infrastructure/chapters/([A-Za-z0-9_.-]+/)*master_[A-Za-z0-9_.-]+\.py$")
+# A master file's path. No folder may start with a dot, so "." and ".." can't appear: the path goes into URLs that
+# are fetched with the site's GitHub token, and an HTTP client folds "x/../" away.
+MASTER_PATH_RE = re.compile(r"\Ainfrastructure/chapters/([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*master_[A-Za-z0-9_.-]+\.py\Z")
 # The edges of a master cell that aren't its content: a markdown cell's r''' ... ''' and blank lines.
 _WRAPPER_LINES = {"r'''", "'''", 'r"""', '"""'}
 # Hidden in the bodies of the comments this posts, so the preview can place a file-level one (which GitHub doesn't
@@ -60,9 +66,13 @@ _WRAPPER_LINES = {"r'''", "'''", 'r"""', '"""'}
 LINES_TAG_RE = re.compile(r"<!-- arena-preview: L(\d+)-L(\d+) -->")
 
 MAX_ITEMS = 50
-MAX_TEXT = 20_000
+MAX_TEXT = 20_000  # a comment, a quote, the summary
+MAX_EDIT = 60_000  # an edit: the whole text of the block it replaces (the course's longest block is 54,000)
+MAX_DRAFT = 300_000  # all the text of one review
+MAX_COMMENT = 65_000  # one comment as posted (GitHub's own limit is 65,536)
 REVIEW_TTL = 15 * 60  # seconds from "Submit" to "Post"
 _API_CACHE_SECONDS = 15
+_API_CACHE_ENTRIES = 100
 
 
 # --------------------------------------------------------------------------------------------------- configuration
@@ -105,12 +115,12 @@ _api_cache: dict[str, tuple[float, object]] = {}
 _api_lock = threading.Lock()
 
 
-def _github_get(path: str, accept: str | None = None, paginate: bool = False):
-    """GET from the GitHub API with the site's own read token, cached for a few seconds."""
+def _github_get(path: str, accept: str | None = None, paginate: bool = False, keep: float = _API_CACHE_SECONDS):
+    """GET from the GitHub API with the site's own read token, cached for a few seconds (or `keep`)."""
     key = f"{accept}:{path}"
     with _api_lock:
         hit = _api_cache.get(key)
-    if hit and time.time() - hit[0] < _API_CACHE_SECONDS:
+    if hit and time.time() - hit[0] < keep:
         return hit[1]
     headers = _read_headers()
     if accept:
@@ -128,9 +138,52 @@ def _github_get(path: str, accept: str | None = None, paginate: bool = False):
         url = resp.links.get("next", {}).get("url")
     with _api_lock:
         _api_cache[key] = (time.time(), result)
-        if len(_api_cache) > 500:
+        while len(_api_cache) > _API_CACHE_ENTRIES:
             _api_cache.pop(next(iter(_api_cache)))
     return result
+
+
+class _Budget:
+    """What one address may ask of this worker process in a period: so many requests, or so many seconds of work.
+
+    Starting a review and rendering an edit need no sign-in, so without a limit anyone could fill the store of
+    reviews waiting to be posted (pushing other people's out), or keep the workers busy rendering markdown. Kept
+    in memory, for each worker: a restart forgets it, which is fine for a limit like this.
+    """
+
+    def __init__(self, limit: float, period: float):
+        self.limit, self.period = limit, period
+        self._spent: dict[str, collections.deque] = {}
+        self._lock = threading.Lock()
+
+    def left(self, who: str) -> float:
+        now = time.monotonic()
+        with self._lock:
+            spent = self._spent.get(who)
+            if not spent:
+                return self.limit
+            while spent and now - spent[0][0] > self.period:
+                spent.popleft()
+            return self.limit - sum(amount for _, amount in spent)
+
+    def spend(self, who: str, amount: float = 1.0) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if len(self._spent) > 5000:  # forget the addresses with nothing recent
+                for key in [k for k, v in self._spent.items() if not v or now - v[-1][0] > self.period]:
+                    del self._spent[key]
+            self._spent.setdefault(who, collections.deque()).append((now, amount))
+
+
+_STARTS = _Budget(60, 10 * 60)  # reviews (or commits) one address can bring to the confirmation page in 10 minutes
+_RENDERING = _Budget(10, 60)  # seconds of markdown rendering for one address in a minute
+
+
+def _client(request) -> str:
+    """The address a request came from. Behind Heroku's router that is the last entry of X-Forwarded-For (the
+    router adds it; anything before it is whatever the client sent)."""
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    return forwarded.rsplit(",", 1)[-1].strip() or request.META.get("REMOTE_ADDR", "")
 
 
 # ------------------------------------------------------------------------------------------------- lines and diffs
@@ -234,6 +287,15 @@ def quote_lines(lines: list[str], quote: str) -> tuple[int, int] | None:
 # ------------------------------------------------------------------------------------------------ the PR's sources
 
 
+class Moved(Exception):
+    """The block a comment or edit was made on isn't in the preview any more: the pull request changed its text."""
+
+
+def block_hash(lines: list[str]) -> str:
+    """The hash a page's marker gives for a block's master lines (the content repo's converter computes the same)."""
+    return hashlib.sha1("\n".join(lines).encode()).hexdigest()[:8]
+
+
 class ReviewContext:
     """What's needed to place comments on one PR preview: its master files, merged and at the head, and its diff."""
 
@@ -262,13 +324,46 @@ class ReviewContext:
         if path not in self._maps:
             merged = self._fetch_preview_text(path).splitlines()
             if re.fullmatch(r"[0-9a-f]{40}", self.head_sha):
-                head = _github_get(
-                    f"/repos/{repo()}/contents/{path}?ref={self.head_sha}", accept="application/vnd.github.raw"
+                head = _github_get(  # a file at a commit never changes: kept for an hour
+                    f"/repos/{repo()}/contents/{path}?ref={self.head_sha}", accept="application/vnd.github.raw",
+                    keep=3600,
                 ).splitlines()
             else:
                 head = merged
             self._maps[path] = (merged, head, _LineMap(merged, head))
         return self._maps[path]
+
+    def anchor(self, item: dict) -> tuple[int, int]:
+        """The lines of the block a draft item was made on, as they are in the preview now.
+
+        A draft is kept in the reviewer's browser, with the line numbers its block had when it was written. If the
+        pull request has been pushed to since, those numbers can be other text now: posting to them would put the
+        comment, or worse the edit, on the wrong lines. So an item carries what its block was (the hash from the
+        page's marker, and for an edit the text itself) and is placed by that: where it says if the block is still
+        there, wherever the block has moved to if it is found once elsewhere, and otherwise not at all (Moved).
+        An item with neither (from an older draft) is taken at its word.
+        """
+        merged = self.sources(item["path"])[0]
+        start, end = item["start"], min(item["end"], len(merged))
+        digest, original = item.get("hash"), item.get("original")
+        if digest:
+            if block_hash(merged[start - 1 : end]) == digest:
+                return start, end
+            size = item["end"] - item["start"] + 1
+            found = [i for i in range(len(merged) - size + 1) if block_hash(merged[i : i + size]) == digest]
+            if len(found) == 1:
+                return found[0] + 1, found[0] + size
+        if original is not None:
+            text = original.split("\n")
+            content = cell_content_range(merged, start, end)
+            if content and merged[content[0] - 1 : content[1]] == text:
+                return start, end
+            found = _find(merged, text)
+            if len(found) == 1:
+                return found[0] + 1, found[0] + len(text)
+        if digest or original is not None:
+            raise Moved(item["path"])
+        return start, end
 
     def locate(self, path: str, start: int, end: int) -> dict:
         """Where a cell (merged lines from its marker) is in the PR's head, and how a comment on it can be posted."""
@@ -415,6 +510,25 @@ def build_comment(item: dict, where: dict) -> dict:
     }
 
 
+# Characters that change how text reads without showing: the ones that reorder it (a line can then show one thing
+# and say another), zero-width ones, and control characters. Shown by name on the confirmation pages. (Not the
+# zero-width joiner or the variation selectors: emoji such as 1️⃣ are made with them.)
+_HIDDEN_RE = re.compile(
+    "[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\u200b\u200c\u2060-\u2064\ufeff\u00ad\u180e\ufff9-\ufffb"
+    "\U000e0000-\U000e007f\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]"
+)
+
+
+def reveal(text: str) -> str:
+    """Text with its invisible characters written out, like ⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧."""
+
+    def name(match: re.Match) -> str:
+        char = match.group(0)
+        return f"⟦U+{ord(char):04X} {unicodedata.name(char, 'CONTROL CHARACTER')}⟧"
+
+    return _HIDDEN_RE.sub(name, text)
+
+
 def display(item: dict, planned: dict) -> dict:
     """How the confirmation page shows one comment: its lines, what it says, and the change it suggests."""
     where = planned["where"]
@@ -431,20 +545,33 @@ def display(item: dict, planned: dict) -> dict:
         "lines": lines,
         "mode": planned["mode"],
         "is_suggestion": planned["is_suggestion"],
-        "quote": item.get("quote", "").strip(),
-        "body": item.get("body", "").strip(),
-        "diff": diff,
+        "quote": reveal(item.get("quote", "").strip()),
+        "body": reveal(item.get("body", "").strip()),
+        "diff": [(sign, reveal(line)) for sign, line in diff],
     }
+
+
+def _text(value, limit: int, what: str) -> str:
+    """A string of the draft, checked: not too long, and text that can be sent (JSON can hold half of a surrogate
+    pair, which can't be written as UTF-8)."""
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValueError(f"bad {what}")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"bad {what}") from None
+    return value.replace("\r\n", "\n")
 
 
 def parse_draft(raw: str) -> dict:
     """The draft the preview page sends, checked field by field (it comes from a page that renders PR content)."""
-    draft = json.loads(raw)
+    try:
+        draft = json.loads(raw)
+    except RecursionError:  # thousands of nested brackets
+        raise ValueError("too deeply nested") from None
     if not isinstance(draft, dict) or not isinstance(draft.get("items"), list):
         raise ValueError("draft must be an object with an items list")
-    summary = draft.get("summary", "")
-    if not isinstance(summary, str) or len(summary) > MAX_TEXT:
-        raise ValueError("bad summary")
+    summary = _text(draft.get("summary", ""), MAX_TEXT, "summary")
     items = []
     for item in draft["items"][: MAX_ITEMS + 1]:
         if not isinstance(item, dict) or item.get("kind") not in ("comment", "suggestion"):
@@ -458,20 +585,22 @@ def parse_draft(raw: str) -> dict:
         clean = {"kind": item["kind"], "path": path, "start": start, "end": end}
         if isinstance(item.get("id"), str) and re.fullmatch(r"[a-z0-9]{1,24}", item["id"]):
             clean["id"] = item["id"]  # the preview's own id for it, handed back once it's committed
-        for key in ("body", "quote", "replacement"):
-            value = item.get(key)
-            if value is None:
-                continue
-            if not isinstance(value, str) or len(value) > MAX_TEXT:
-                raise ValueError(f"bad {key}")
-            clean[key] = value.replace("\r\n", "\n")
-        if not (clean.get("body", "").strip() or clean["kind"] == "suggestion"):
+        for key in ("body", "quote", "replacement", "original"):
+            if item.get(key) is not None:
+                clean[key] = _text(item[key], MAX_EDIT if key in ("replacement", "original") else MAX_TEXT, key)
+        if isinstance(item.get("hash"), str) and re.fullmatch(r"[0-9a-f]{8,40}", item["hash"]):
+            clean["hash"] = item["hash"]  # of the block's lines, from the page's marker: see ReviewContext.anchor
+        if clean["kind"] == "comment" and not clean.get("body", "").strip():
             raise ValueError("a comment needs some text")
+        if clean["kind"] == "suggestion" and clean.get("replacement") is None and not clean.get("body", "").strip():
+            raise ValueError("an edit needs a change")
         items.append(clean)
     if not items and not summary.strip():
         raise ValueError("nothing to post")
     if len(items) > MAX_ITEMS:
         raise ValueError(f"at most {MAX_ITEMS} comments in one review")
+    if len(summary) + sum(len(i.get(k, "")) for i in items for k in ("body", "quote", "replacement", "original")) > MAX_DRAFT:
+        raise ValueError("too much text for one review: submit it in two parts")
     return {"items": items, "summary": summary.strip()}
 
 
@@ -618,13 +747,26 @@ def render_api(request, pr: int):
         text = _json_body(request).get("text")
     except ValueError:
         return HttpResponseBadRequest("expected a JSON object")
-    if not isinstance(text, str) or len(text) > MAX_TEXT:
-        return HttpResponseBadRequest("text must be a string of at most 20000 characters")
-    return JsonResponse({"html": _site()._render_markdown(text)})
+    if not isinstance(text, str) or len(text) > MAX_EDIT:
+        return HttpResponseBadRequest(f"text must be a string of at most {MAX_EDIT} characters")
+    # Anyone can call this, and some markdown is slow to render (thousands of code blocks): each address gets so
+    # many seconds of it a minute
+    who = _client(request)
+    if _RENDERING.left(who) <= 0:
+        return JsonResponse({"error": "Too much to render at once. Try again in a minute."}, status=429)
+    began = time.monotonic()
+    try:
+        html = _site()._render_markdown(text)
+    finally:
+        _RENDERING.spend(who, time.monotonic() - began)
+    return JsonResponse({"html": html})
 
 
 def _json_body(request) -> dict:
-    data = json.loads(request.body or b"{}")
+    try:
+        data = json.loads(request.body or b"{}")
+    except RecursionError:  # thousands of nested brackets
+        raise ValueError("too deeply nested") from None
     if not isinstance(data, dict):
         raise ValueError("not an object")
     return data
@@ -653,17 +795,54 @@ def _pending_key(review_id: str) -> str:
     return f"arena-review:{review_id}"
 
 
+def _moved(context: ReviewContext, items: list[dict]) -> list[str]:
+    """Put each draft item on the lines its block has now (ReviewContext.anchor), in place. Returns a description
+    of each item whose block is gone: nothing should be posted then."""
+    gone = []
+    for item in items:
+        try:
+            item["start"], item["end"] = context.anchor(item)
+        except Moved:
+            said = (item.get("body") or item.get("replacement") or "").strip().split("\n")[0][:60]
+            what = "edit" if item["kind"] == "suggestion" else "comment"
+            gone.append(f"the {what} on {item['path'].rsplit('/', 1)[-1]} near line {item['start']}" + (f" (“{said}”)" if said else ""))
+    return gone
+
+
+def _moved_page(request, pr: int, gone: list[str]):
+    return render(request, "previews/review_result.html", {
+        "error": "The pull request has changed the text under " + ("one of your comments" if len(gone) == 1 else
+                 f"{len(gone)} of your comments") + ", so nothing was posted. Open the preview again: it shows "
+                 "them in red, to redo or delete. It was " + "; ".join(reveal(g) for g in gone) + ".",
+        "pr": pr, "back_url": _safe_back_url(request, request.POST.get("back", ""))}, status=409)
+
+
+def _too_many_starts(request, pr: int):
+    """A response that says so, if this address has started more reviews than one person would (see _Budget)."""
+    who = _client(request)
+    if _STARTS.left(who) <= 0:
+        return render(request, "previews/review_result.html", {
+            "error": "Too many reviews were started from your network in the last few minutes. Wait a little, then "
+                     "submit yours again from the preview.", "pr": pr}, status=429)
+    _STARTS.spend(who)
+    return None
+
+
 @csrf_exempt  # the preview is another origin, by design; nothing happens here until "Post" on the page it returns
 @require_POST
 @never_cache
 def start(request, pr: int):
     """The preview's "Submit review": resolve the draft against the PR, and show what would be posted."""
+    if (busy := _too_many_starts(request, pr)) is not None:
+        return busy
     try:
         draft = parse_draft(request.POST.get("draft", ""))
     except (ValueError, json.JSONDecodeError) as e:
         return render(request, "previews/review_result.html", {"error": f"That review couldn't be read: {e}", "pr": pr}, status=400)
     context = _context_for(pr)
     try:
+        if (moved := _moved(context, draft["items"])):
+            return _moved_page(request, pr, moved)
         planned = [build_comment(item, context.locate(item["path"], item["start"], item["end"])) for item in draft["items"]]
     except Http404:
         return render(request, "previews/review_result.html",
@@ -683,6 +862,19 @@ def start(request, pr: int):
         return render(request, "previews/review_result.html", {
             "error": "Some edits would break the page, so nothing was posted. Open each one in the preview and redo "
                      "it (Edit), or delete it: " + "; ".join(broken), "pr": pr}, status=400)
+    # An edit that changes nothing and says nothing would be an empty comment; one that changes a very long block
+    # all over can be more than GitHub takes in one comment
+    for item, p in zip(draft["items"], planned):
+        where = f"{p['where']['path'].rsplit('/', 1)[-1]} line {p['lines'][0]}"
+        if item["kind"] == "suggestion" and not p["is_suggestion"] and not item.get("body", "").strip():
+            return render(request, "previews/review_result.html", {
+                "error": f"The edit at {where} doesn't change anything. Delete it in the preview, or change the text.",
+                "pr": pr, "back_url": _safe_back_url(request, request.POST.get("back", ""))}, status=400)
+        if len(p["comment"]["body"]) > MAX_COMMENT:
+            return render(request, "previews/review_result.html", {
+                "error": f"The edit at {where} changes too much to post as one comment. Make it as two or more "
+                         "smaller edits.",
+                "pr": pr, "back_url": _safe_back_url(request, request.POST.get("back", ""))}, status=400)
     review_id = secrets.token_urlsafe(16)
     nonce = secrets.token_urlsafe(24)
     cache.set(_pending_key(review_id), {
@@ -694,7 +886,11 @@ def start(request, pr: int):
         "pr_url": f"{web_url()}/{repo()}/pull/{pr}",
         "head_sha": context.head_sha,
         "review_id": review_id,
-        "summary": draft["summary"],
+        "summary": reveal(draft["summary"]),
+        "hidden_characters": any(
+            _HIDDEN_RE.search(text) for item in draft["items"] + [{"body": draft["summary"]}]
+            for text in (item.get("body", ""), item.get("quote", ""), item.get("replacement") or "")
+        ),
         "planned": [display(item, p) for item, p in zip(draft["items"], planned)],
         "n_suggestions": sum(p["is_suggestion"] and p["mode"] == "line" for p in planned),
         "posting_enabled": posting_enabled(),
@@ -714,6 +910,8 @@ def commit_start(request, pr: int):
         return render(request, "previews/review_result.html", {
             "error": "Committing from the preview is off on this site. Go back and submit your edits as a review: "
                      "they become suggestions the PR's author can commit on GitHub.", "pr": pr}, status=403)
+    if (busy := _too_many_starts(request, pr)) is not None:
+        return busy
     try:
         draft = parse_draft(request.POST.get("draft", ""))
     except (ValueError, json.JSONDecodeError) as e:
@@ -723,6 +921,8 @@ def commit_start(request, pr: int):
         return render(request, "previews/review_result.html", {"error": "There are no edits to commit.", "pr": pr}, status=400)
     context = _context_for(pr)
     try:
+        if (moved := _moved(context, items)):
+            return _moved_page(request, pr, moved)
         head = _github_get(f"/repos/{repo()}/pulls/{pr}")["head"]
         located = [(i, context.locate(i["path"], i["start"], i["end"])) for i in items]
         edits = [plan_edit(i, w) for i, w in located]
@@ -733,7 +933,7 @@ def commit_start(request, pr: int):
             old = "\n".join(context.sources(path)[1])
             new, problems = apply_edits(old, [e for e in edits if e["path"] == path])
             files.append({"path": path, "file": path.rsplit("/", 1)[-1], "problems": problems,
-                          "diff": file_diff(path, old, new)})
+                          "diff": [(sign, reveal(line)) for sign, line in file_diff(path, old, new)]})
     except Http404:
         return render(request, "previews/review_result.html",
                       {"error": "An edit is on a file this preview doesn't have.", "pr": pr}, status=400)
@@ -754,6 +954,7 @@ def commit_start(request, pr: int):
             "head_repo": (head.get("repo") or {}).get("full_name", ""), "head_ref": head.get("ref", ""),
         }, REVIEW_TTL)
     response = render(request, "previews/review_commit_confirm.html", {
+        "hidden_characters": any(_HIDDEN_RE.search(i["replacement"]) for i in items),
         "pr": pr, "pr_url": f"{web_url()}/{repo()}/pull/{pr}", "review_id": review_id, "files": files,
         "problems": problems, "n_edits": len(edits), "message": message, "head_ref": head.get("ref", ""),
         "posting_enabled": posting_enabled(), "back_url": back,
@@ -850,6 +1051,9 @@ def _commit(token: str, pending: dict) -> dict:
     head_repo, ref = pending["head_repo"], pending["head_ref"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", head_repo) or not ref or ".." in ref:
         return {"sha": None, "url": None, "errors": ["The pull request's branch couldn't be read."]}
+    # The branch's name is the PR author's choice, and git allows "#" and "%" in one: unquoted, "main#x" in a URL
+    # would name the branch "main"
+    ref = quote(ref, safe="/")
     api = f"{api_url()}/repos/{head_repo}"
     no_access = ("You don't have permission to push to this pull request's branch, so nothing was committed. "
                  "Go back to the preview and submit your edits as a review instead.")
@@ -914,17 +1118,24 @@ def _forget_comments(pr: int) -> None:
 
 
 def _revoke(token: str) -> None:
-    """Revoke the reviewer's token: it was for this one review."""
-    try:
-        resp = requests.delete(
-            f"{api_url()}/applications/{os.environ['GITHUB_APP_CLIENT_ID']}/token",
-            auth=(os.environ["GITHUB_APP_CLIENT_ID"], os.environ["GITHUB_APP_CLIENT_SECRET"]),
-            headers={"Accept": "application/vnd.github+json"}, json={"access_token": token}, timeout=10,
-        )
-        if resp.status_code not in (204, 404):
-            logger.warning("revoking a review token: GitHub answered %s", resp.status_code)
-    except requests.RequestException as e:
-        logger.warning("revoking a review token failed (it expires by itself in 8 hours): %s", type(e).__name__)
+    """Take back what the reviewer gave for this one review: their authorization of the App, which revokes this
+    token and any other the App holds for them. GitHub then asks them again for the next review, so a review can
+    never be posted in their name by a page that sends their browser here without their seeing GitHub's own
+    screen. If the authorization can't be removed, the token alone is revoked."""
+    client_id = os.environ["GITHUB_APP_CLIENT_ID"]
+    for what in ("grant", "token"):
+        try:
+            resp = requests.delete(
+                f"{api_url()}/applications/{client_id}/{what}",
+                auth=(client_id, os.environ["GITHUB_APP_CLIENT_SECRET"]),
+                headers={"Accept": "application/vnd.github+json"}, json={"access_token": token}, timeout=10,
+            )
+            if resp.status_code == 204:
+                return
+            logger.warning("revoking a review %s: GitHub answered %s", what, resp.status_code)
+        except requests.RequestException as e:
+            logger.warning("revoking a review %s failed: %s", what, type(e).__name__)
+    logger.warning("a review token could not be revoked (it expires by itself in 8 hours)")
 
 
 @require_GET
@@ -973,7 +1184,7 @@ def github_callback(request):
         if back and result["sha"]:
             # The preview drops the committed edits from its draft when it sees this
             back = back.split("#", 1)[0] + "#rv-committed=" + ".".join(ids) + "-" + result["sha"][:7]
-        return render(request, "previews/review_result.html", {
+        return _show_result(pending, {
             "pr": pending["pr"], "pr_url": pr_url, "commit": result, "n_edits": len(pending["edits"]),
             "errors": result["errors"], "back_url": back, "done": True,
         })
@@ -985,7 +1196,27 @@ def github_callback(request):
         _revoke(token)
         del token
     _forget_comments(pending["pr"])
-    return render(request, "previews/review_result.html", {
+    return _show_result(pending, {
         "pr": pending["pr"], "pr_url": pr_url, "review_url": result["url"], "posted": result["posted"],
         "errors": result["errors"], "total": len(pending["comments"]), "done": True,
     })
+
+
+def _show_result(pending: dict, context: dict):
+    """Send the browser on to a page that says how it went. GitHub's redirect has its one-time code in the address;
+    this page's doesn't, and reloading it shows the same thing rather than "this sign-in doesn't match"."""
+    result_id = secrets.token_urlsafe(16)
+    cache.set(f"arena-review-result:{result_id}", {"nonce": pending["nonce"], "context": context}, REVIEW_TTL)
+    return redirect(f"/review/done/{result_id}/")
+
+
+@require_GET
+@never_cache
+def result(request, result_id: str):
+    """How a review or a commit went, for the browser that made it."""
+    stored = cache.get(f"arena-review-result:{result_id}")
+    if not stored or not secrets.compare_digest(stored["nonce"], request.COOKIES.get(_cookie_name(request), "")):
+        return render(request, "previews/review_result.html",
+                      {"error": "This page has expired. Your review is on the pull request if it was posted."},
+                      status=404)
+    return render(request, "previews/review_result.html", stored["context"])

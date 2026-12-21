@@ -4,6 +4,9 @@
 
 {% block extra_css %}{% include "previews/styles.html" %}{% endblock %}
 
+{# No analytics or other scripts from elsewhere on the pages that sign in to GitHub #}
+{% block third_party_scripts %}{% endblock %}
+
 {% block content %}
 <div class="review-page">
     <p class="review-eyebrow">Review from the website preview</p>
@@ -14,6 +17,12 @@
         {% if n_suggestions %}The author can apply the {{ n_suggestions }} suggestion{{ n_suggestions|pluralize }} with one click.{% endif %}
     </p>
 
+    {% if hidden_characters %}
+    <p class="review-note review-note-warn">
+        This contains invisible characters, which can make text read differently from what it says. They are
+        written out below, like ⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧. If you didn't put them there, go back and remove them.
+    </p>
+    {% endif %}
     {% if summary %}
     <section class="review-card">
         <header class="review-card-head"><span class="review-badge review-badge-summary">Review summary</span></header>
@@ -59,8 +68,8 @@
         {% if back_url %}<a class="review-button" href="{{ back_url }}">Back to the preview</a>{% endif %}
     </form>
     <p class="review-note">
-        GitHub will ask you once to let “ARENA preview reviews” post pull-request comments for you. That permission is used
-        for this one review and revoked straight after; this site never keeps it.
+        GitHub will ask you to let “ARENA preview reviews” post pull-request comments for you. That permission is used
+        for this one review and removed straight after, so GitHub asks again each time; this site never keeps it.
     </p>
 </div>
 {% endblock %}

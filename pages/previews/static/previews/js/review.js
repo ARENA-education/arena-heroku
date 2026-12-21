@@ -27,6 +27,7 @@
 
   var basePath = window.ARENA_BASE_PATH || "";
   var MARKER = /^\s*arena-src: (?:(generated)|(infrastructure\/chapters\/[A-Za-z0-9_.\/-]+\.py)#L(\d+)-L(\d+)(?: h=([0-9a-f]+))?)\s*$/;
+  var MASTER_PATH = /^infrastructure\/chapters\/([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*master_[A-Za-z0-9_.-]+\.py$/;  // as review.py's
   var DRAFT_KEY = "arena-review-draft:pr-" + config.pr;
   var root = document.documentElement;
 
@@ -58,12 +59,34 @@
   };
 
   // ------------------------------------------------------------------ the draft (this browser only)
+  // The draft is whatever is in this browser's storage, which any page of the preview origin can write (and
+  // "Restore" takes pasted text): only items that look like ours are kept, so that a broken one can't stop the page.
+  function cleanDraft(d) {
+    var out = { items: [], summary: "", submittedAt: null };
+    if (!d || typeof d !== "object" || !Array.isArray(d.items)) return out;
+    if (typeof d.summary === "string") out.summary = d.summary;
+    if (typeof d.submittedAt === "string" || typeof d.submittedAt === "number") out.submittedAt = d.submittedAt;
+    var seen = {};
+    d.items.forEach(function (i) {
+      if (!i || typeof i !== "object" || (i.kind !== "comment" && i.kind !== "suggestion")) return;
+      if (typeof i.path !== "string" || !MASTER_PATH.test(i.path)) return;
+      if (!(Number.isInteger(i.start) && Number.isInteger(i.end) && 1 <= i.start && i.start <= i.end)) return;
+      var ok = ["body", "quote", "replacement", "original", "hash", "cellType"].every(function (k) {
+        return i[k] == null || typeof i[k] === "string";
+      });
+      if (!ok) return;
+      if (typeof i.id !== "string" || !/^[a-z0-9]{1,24}$/.test(i.id) || seen[i.id]) i.id = newId();
+      seen[i.id] = 1;
+      out.items.push(i);
+    });
+    return out;
+  }
+  function newId() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
   function loadDraft() {
     try {
-      var d = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
-      if (d && Array.isArray(d.items)) return d;
+      return cleanDraft(JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"));
     } catch (e) { /* corrupt: start again */ }
-    return { items: [], summary: "", submittedAt: null };
+    return cleanDraft(null);
   }
   var lastSaved = null;  // the draft as this tab last wrote (or read) it
   var draft = loadDraft();
@@ -403,8 +426,8 @@
       source = src;
       where.textContent = linesLabel(src.head_start || src.merged_start, src.head_end || src.merged_end);
       where.title = cell.path;
+      original = src.lines.join("\n");
       if (editor) {
-        original = src.lines.join("\n");
         // A conflict starts from the PR's current text (saving re-anchors the edit to it), with the earlier version
         // above to copy from
         var fromCurrent = existing && existing.conflict;
@@ -449,6 +472,8 @@
       var item = { kind: kind, path: cell.path, start: cell.start, end: cell.end, body: body.value.trim() };
       if (cell.hash) item.hash = cell.hash;
       if (quote) item.quote = quote;
+      // The text of the block it is on: to find the block again, or see that it is gone, after the PR moves
+      if (!editor && original != null) item.original = original;
       if (editor) {
         if (editor.disabled) return;
         item.replacement = editor.value.replace(/\s+$/, "");
@@ -564,6 +589,9 @@
       row.appendChild(head);
       var body = el("div", "rv-comment-body markdown-content");
       body.innerHTML = c.html; // GitHub's sanitised rendering
+      // The site turns code that starts like a mermaid diagram into a diagram, with mermaid's "loose" setting
+      // (which runs a diagram's click actions). That is for the course's own pages: a comment can be from anyone.
+      body.querySelectorAll("pre code").forEach(function (code) { code.dataset.mmDone = "1"; });
       row.appendChild(body);
       card.appendChild(row);
     });
@@ -684,11 +712,15 @@
       fetch(basePath + "/api/review/render/", {
         method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: text }),
-      }).then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-        .then(function (d) { rendered[text] = d.html; renderCards(); })
-        .catch(function () { delete rendered[text]; });
+      }).then(function (r) {
+        // Refused (too long, or too many at once): this text isn't asked for again; the edit shows as a card
+        if (r.status >= 400 && r.status < 500) { rendered[text] = false; return null; }
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      }).then(function (d) { if (d) { rendered[text] = d.html; renderCards(); } })
+        .catch(function () { rendered[text] = false; setTimeout(function () { delete rendered[text]; }, 30000); });
     }
-    return rendered[text];
+    return rendered[text] || null;
   }
 
   // Where an edit belongs on the page now. It's kept by the line it started on; if the PR has moved on since, its
@@ -967,10 +999,10 @@
       var text = prompt("Paste a draft copied with \u201cCopy my edits\u201d:");
       if (!text) return;
       try {
-        var d = JSON.parse(text);
-        if (!d || !Array.isArray(d.items)) throw new Error("not a draft");
+        var d = cleanDraft(JSON.parse(text));
+        if (!d.items.length) throw new Error("not a draft");
         var have = {}; draft.items.forEach(function (i) { have[i.id] = true; });
-        d.items.forEach(function (i) { if (i && i.id && i.path && !have[i.id]) draft.items.push(i); });
+        d.items.forEach(function (i) { if (!have[i.id]) draft.items.push(i); });
         saveDraft(); renderCards();
       } catch (e) { alert("That isn't a copied draft."); }
     });
@@ -1037,7 +1069,9 @@
   function commitEdits() {
     postForm(config.commitUrl, {
       items: draft.items.filter(function (i) { return i.kind === "suggestion"; }).map(function (i) {
-        return { id: i.id, kind: "suggestion", path: i.path, start: i.start, end: i.end, replacement: i.replacement };
+        var o = { id: i.id, kind: "suggestion", path: i.path, start: i.start, end: i.end, replacement: i.replacement };
+        ["hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
+        return o;
       }),
     });
   }
@@ -1071,8 +1105,10 @@
     var payload = {
       summary: draft.summary || "",
       items: draft.items.map(function (i) {
+        // With what its block was (hash, original): the site places it by that, not by line numbers that may be
+        // from before the pull request's last push
         var o = { kind: i.kind, path: i.path, start: i.start, end: i.end };
-        ["body", "quote", "replacement"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
+        ["body", "quote", "replacement", "hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
         return o;
       }),
     };

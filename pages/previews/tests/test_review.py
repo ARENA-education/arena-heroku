@@ -188,6 +188,7 @@ class PostingFlowTests(SimpleTestCase):
 
     def setUp(self):
         cache.clear()
+        review._STARTS._spent.clear()
         patcher = mock.patch.dict(os.environ, self.ENV)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -260,7 +261,7 @@ class PostingFlowTests(SimpleTestCase):
         calls, patcher, post, delete = self.github()
         with patcher as mocks:
             mocks["post"].side_effect, mocks["delete"].side_effect = post, delete
-            resp = self.client.get("/review/github/callback/", {"code": "c0de", "state": state})
+            resp = self.client.get("/review/github/callback/", {"code": "c0de", "state": state}, follow=True)
         self.assertContains(resp, "Posted 1 comment to pull request #7")
         exchange = calls[0][2]["data"]
         self.assertEqual((exchange["code"], exchange["client_secret"]), ("c0de", "s3cret"))
@@ -270,6 +271,7 @@ class PostingFlowTests(SimpleTestCase):
         self.assertEqual(posted["comments"][0]["line"], 6)
         self.assertEqual(calls[1][2]["headers"]["Authorization"], "Bearer ghu_token")
         self.assertEqual(calls[-1][0], "DELETE")
+        self.assertTrue(calls[-1][1].endswith("/applications/Iv1.test/grant"), "the authorization goes, not just the token")
         self.assertEqual(calls[-1][2]["json"], {"access_token": "ghu_token"})
 
     def test_token_is_revoked_even_when_posting_fails(self):
@@ -277,7 +279,7 @@ class PostingFlowTests(SimpleTestCase):
         calls, patcher, post, delete = self.github(review_status=422)
         with patcher as mocks:
             mocks["post"].side_effect, mocks["delete"].side_effect = post, delete
-            resp = self.client.get("/review/github/callback/", {"code": "c0de", "state": state})
+            resp = self.client.get("/review/github/callback/", {"code": "c0de", "state": state}, follow=True)
         self.assertContains(resp, "refused by GitHub (422)")
         self.assertEqual(calls[-1][0], "DELETE")
 
@@ -373,6 +375,7 @@ class CommitFlowTests(SimpleTestCase):
 
     def setUp(self):
         cache.clear()
+        review._STARTS._spent.clear()
         for patcher in (mock.patch.dict(os.environ, self.ENV),
                         mock.patch.object(review, "_context_for", return_value=context()),
                         mock.patch.object(review, "_github_get", return_value={
@@ -448,7 +451,7 @@ class CommitFlowTests(SimpleTestCase):
         with mocks as m:
             for name, fn in fakes.items():
                 m[name].side_effect = fn
-            result = self.client.get("/review/github/callback/", {"code": "c0de", "state": state})
+            result = self.client.get("/review/github/callback/", {"code": "c0de", "state": state}, follow=True)
         return result, calls
 
     def test_commits_once_on_the_branch_and_revokes(self):
@@ -484,7 +487,7 @@ class RenderApiTests(SimpleTestCase):
         self.assertIn("<strong>bold</strong>", resp.json()["html"])
 
     def test_rejects_bad_input(self):
-        for body in ("[]", json.dumps({"text": 3}), json.dumps({"text": "x" * (review.MAX_TEXT + 1)})):
+        for body in ("[]", json.dumps({"text": 3}), json.dumps({"text": "x" * (review.MAX_EDIT + 1)}), "[" * 100_000):
             resp = self.client.post("/pr-preview/pr-7/api/review/render/", body, content_type="application/json")
             self.assertEqual(resp.status_code, 400, body[:20])
 

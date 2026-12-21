@@ -4,6 +4,9 @@
 
 {% block extra_css %}{% include "previews/styles.html" %}{% endblock %}
 
+{# No analytics or other scripts from elsewhere on the pages that sign in to GitHub #}
+{% block third_party_scripts %}{% endblock %}
+
 {% block content %}
 <div class="review-page">
     <p class="review-eyebrow">Edits from the website preview</p>
@@ -18,6 +21,12 @@
     <p class="review-lede">This is the change that will be committed to its branch, <code>{{ head_ref }}</code>, as you.</p>
     {% endif %}
 
+    {% if hidden_characters %}
+    <p class="review-note review-note-warn">
+        This contains invisible characters, which can make text read differently from what it says. They are
+        written out below, like ⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧. If you didn't put them there, go back and remove them.
+    </p>
+    {% endif %}
     {% for f in files %}
     <section class="review-card">
         <header class="review-card-head"><span class="review-card-where" title="{{ f.path }}">{{ f.file }}</span></header>
@@ -41,7 +50,8 @@
     </form>
     <p class="review-note">
         You need push access to the pull request's branch. Without it, nothing is committed, and you can submit your
-        edits as a review from the preview instead. GitHub's permission is used for this one commit and revoked straight after.
+        edits as a review from the preview instead. GitHub's permission is used for this one commit and removed straight
+        after, so GitHub asks again each time.
     </p>
     {% elif back_url %}
     <div class="review-actions"><a class="review-button review-button-primary" href="{{ back_url }}">Back to the preview</a></div>

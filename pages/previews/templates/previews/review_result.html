@@ -4,6 +4,9 @@
 
 {% block extra_css %}{% include "previews/styles.html" %}{% endblock %}
 
+{# No analytics or other scripts from elsewhere on the pages that sign in to GitHub #}
+{% block third_party_scripts %}{% endblock %}
+
 {% block content %}
 <div class="review-page">
     {% if commit and commit.sha %}
