@@ -67,13 +67,28 @@ echo
 echo "1. Opening a page in your browser: click 'Continue to GitHub', then 'Create GitHub App'."
 open_url "file://$PAGE"
 echo "   GitHub then sends you to $SITE/?code=…"
-read -r -p "   Paste that address here: " BACK
-CODE=$(python3 -c 'import sys, urllib.parse as u; q = u.parse_qs(u.urlsplit(sys.argv[1]).query); print(q.get("code", [sys.argv[1]])[0] if q.get("state", [sys.argv[2]])[0] == sys.argv[2] else "")' "$BACK" "$STATE")
-[[ "$CODE" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "That isn't the address GitHub sent you to (or it's from another run)." >&2; exit 1; }
+# The App exists on GitHub from here on, so a wrong paste is asked for again rather than giving up
+CODE=""
+for attempt in 1 2 3 4 5; do
+  read -r -p "   Paste that address here: " BACK || break
+  CODE=$(python3 -c 'import sys, urllib.parse as u; q = u.parse_qs(u.urlsplit(sys.argv[1]).query); print(q.get("code", [sys.argv[1]])[0] if q.get("state", [sys.argv[2]])[0] == sys.argv[2] else "")' "$BACK" "$STATE")
+  [[ "$CODE" =~ ^[A-Za-z0-9_-]+$ ]] && break
+  CODE=""
+  echo "   That isn't the address GitHub sent you to after 'Create GitHub App' (it has ?code=... in it). Try again."
+done
+if [ -z "$CODE" ]; then
+  echo "No code, so the site has no credentials for the App. If you created it, delete it (its page on GitHub ->" >&2
+  echo "Advanced -> Delete GitHub App) and run this again." >&2
+  exit 1
+fi
 
 # 2. Exchange the code for the App's credentials (once, within an hour). GitHub also makes a private key for every
 # App made this way; nothing here uses one, so it is never written anywhere.
-CREDS=$(gh api -X POST "app-manifests/$CODE/conversions")
+if ! CREDS=$(gh api -X POST "app-manifests/$CODE/conversions"); then
+  echo "GitHub didn't accept that code (it works once, for an hour). Delete the App (its page on GitHub -> Advanced ->" >&2
+  echo "Delete GitHub App) and run this again." >&2
+  exit 1
+fi
 field() { python3 -c 'import json, sys; print(json.loads(sys.stdin.read())[sys.argv[1]])' "$1" <<< "$CREDS"; }
 SLUG=$(field slug)
 CLIENT_ID=$(field client_id)
