@@ -208,7 +208,5 @@
 
 {% block extra_js %}
 <script src="{% static 'js/chapter-nav.js' %}"></script>
-{% if preview %}<script src="{% static 'js/diff.js' %}"></script>
-<script type="application/json" id="review-config">{{ review_config|safe }}</script>
-<script src="{% static 'js/review.js' %}"></script>{% endif %}
+{% if preview %}{% include "previews/scripts.html" %}{% endif %}
 {% endblock %}

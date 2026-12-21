@@ -52,7 +52,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
-    "pages.hosts.SplitPreviewOriginMiddleware",
+    "pages.previews.hosts.SplitPreviewOriginMiddleware",
     # Pages are ~1 MB of HTML and Heroku doesn't compress; gzip cuts that ~8x
     "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -68,7 +68,7 @@ ROOT_URLCONF = "config.urls"
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [BASE_DIR / "pages" / "templates"],
+        "DIRS": [BASE_DIR / "pages" / "templates", BASE_DIR / "pages" / "previews" / "templates"],
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [
@@ -126,7 +126,7 @@ USE_I18N = True
 USE_TZ = True
 
 
-# Reviews in progress from PR previews (pages/review.py): kept between "Submit" and GitHub's redirect back,
+# Reviews in progress from PR previews (pages/previews/review.py): kept between "Submit" and GitHub's redirect back,
 # which can land on another worker process, so in files rather than per-process memory.
 CACHES = {
     "default": {
@@ -142,6 +142,7 @@ STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS = [
     BASE_DIR / "pages" / "static",
+    BASE_DIR / "pages" / "previews" / "static",  # PR previews: everything of theirs is under static/previews/
 ]
 
 # WhiteNoise compressed & content-hashed static storage

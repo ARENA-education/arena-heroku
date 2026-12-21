@@ -1,4 +1,4 @@
-"""Tests for PR-preview review comments (pages/review.py) and the split preview origin (pages/hosts.py)."""
+"""Tests for PR-preview review comments (review.py) and the split preview origin (hosts.py)."""
 
 import json
 import os
@@ -8,7 +8,9 @@ from urllib.parse import parse_qs, urlsplit
 from django.core.cache import cache
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
-from . import review, views
+from pages import views
+from pages.previews import preview as previews
+from pages.previews import review
 
 MASTER = "infrastructure/chapters/chapter0_fundamentals/master_0_1.py"
 HEAD_SHA = "a" * 40
@@ -166,12 +168,12 @@ class SourceMarkerTests(SimpleTestCase):
             "<!-- arena-src: generated -->",  # a block the converter made
         ):
             marked = f"<p>A</p>\n\n{marker}\n\n<p>Same</p>"
-            self.assertEqual(views._comparable(marked), views._comparable("<p>A</p>\n<p>Same</p>"))
-            self.assertNotEqual(views._comparable(marked), views._comparable("<p>A</p>\n<p>Other</p>"))
+            self.assertEqual(previews.comparable(marked), previews.comparable("<p>A</p>\n<p>Same</p>"))
+            self.assertNotEqual(previews.comparable(marked), previews.comparable("<p>A</p>\n<p>Other</p>"))
 
     def test_other_comments_are_kept(self):
         page = "<p>A</p>\n<!-- an author's comment -->\n<p>B</p>"
-        self.assertNotEqual(views._comparable(page), views._comparable("<p>A</p>\n<p>B</p>"))
+        self.assertNotEqual(previews.comparable(page), previews.comparable("<p>A</p>\n<p>B</p>"))
 
 
 # The manifest storage needs `collectstatic` output; tests render without it.
@@ -316,7 +318,7 @@ class SplitOriginTests(SimpleTestCase):
 
     def test_one_origin_when_unset(self):
         with mock.patch.dict(os.environ, {"MAIN_SITE_URL": "", "PREVIEW_SITE_URL": ""}), \
-                mock.patch.object(views, "_get_preview", side_effect=views.Http404):
+                mock.patch.object(previews, "get_preview", side_effect=views.Http404):
             self.assertEqual(self.client.get("/pr-preview/pr-7/").status_code, 404)
 
 

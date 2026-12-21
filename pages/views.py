@@ -10,7 +10,6 @@ import time
 import uuid
 import zipfile
 from pathlib import Path
-from urllib.parse import unquote
 
 import markdown as md
 import requests
@@ -27,7 +26,8 @@ from openai import OpenAI
 from .build_info import get_build_info
 from .chapters import get_all_chapters, get_chapter, get_section
 from .github_cache import fetch_github_text
-from . import review
+from .previews import preview as previews
+from .previews import review
 
 logger = logging.getLogger(__name__)
 
@@ -103,136 +103,17 @@ def _fetch_text(url: str) -> str:
         raise
 
 
-def _preview_raw_url(pr: int, path: str) -> str:
-    """
-    Construct the raw URL of a file in a PR preview.
-
-    Previews live on the content repo's `pr-preview` branch, one `pr-<N>/`
-    directory per open PR, written only by that repo's pr-preview workflow
-    (which gates on the PR author). Never read a PR's own ref here: that would
-    render markdown from anyone who opens a PR, on this site's origin.
-    """
-    base = os.environ.get("PR_PREVIEW_RAW_BASE")
-    if not base:
-        owner = os.environ.get("GH_OWNER", "ARENA-education")
-        repo = os.environ.get("GH_REPO", "ARENA_materials")
-        branch = os.environ.get("PR_PREVIEW_BRANCH", "pr-preview")
-        base = f"https://raw.githubusercontent.com/{owner}/{repo}/refs/heads/{branch}"
-    return f"{base.rstrip('/')}/pr-{pr}/{path}"
-
-
-def _get_preview(pr: int) -> dict:
-    """
-    Load a PR preview's manifest (pr-<N>/preview.json) and return the template
-    context describing it. Raises Http404 if there is no preview for this PR.
-    """
-    try:
-        manifest = json.loads(_fetch_text(_preview_raw_url(pr, "preview.json")))
-    except (requests.RequestException, ValueError) as exc:
-        raise Http404(f"No preview for PR #{pr}") from exc
-    if not isinstance(manifest, dict):
-        raise Http404(f"Malformed preview manifest for PR #{pr}")
-
-    def str_list(key: str) -> list[str]:
-        value = manifest.get(key)
-        return [str(p) for p in value] if isinstance(value, list) else []
-
-    owner = os.environ.get("GH_OWNER", "ARENA-education")
-    repo = os.environ.get("GH_REPO", "ARENA_materials")
-    return {
-        "pr": pr,
-        "title": str(manifest.get("title", "")),
-        "head_sha": str(manifest.get("head_sha", "")),
-        "pages": str_list("pages"),
-        "notebooks": str_list("notebooks"),
-        # Master files the pages' source-map markers point into: comments and suggested edits (review.py)
-        "masters": str_list("masters"),
-        "base_path": f"/pr-preview/pr-{pr}",
-        "pr_url": f"https://github.com/{owner}/{repo}/pull/{pr}",
-    }
-
-
-# A link that opens one of the content repo's notebooks in Colab:
-# .../github/<owner>/<repo>/blob/<branch>/<path>.ipynb, with an optional ?t=
-# cache-buster. Group 1 is the notebook's path in the repo.
-_COLAB_LINK_RE = re.compile(
-    r"https://colab\.research\.google\.com/github/[^/\s]+/[^/\s]+/blob/[^/\s]+/"
-    r"([^\s()?#\"'<>]+\.ipynb)(?:\?t=\w+)?"
-)
-
-
-def _preview_colab_links(text: str, preview: dict) -> str:
-    """
-    Point a page's Colab links at the PR's copy of each notebook the PR
-    regenerated (the manifest's `notebooks`), which lives next to the pages on
-    the `pr-preview` branch. Links to any other notebook are left alone.
-    """
-    if not preview["notebooks"]:
-        return text
-    owner = os.environ.get("GH_OWNER", "ARENA-education")
-    repo = os.environ.get("GH_REPO", "ARENA_materials")
-    branch = os.environ.get("PR_PREVIEW_BRANCH", "pr-preview")
-    # Colab caches notebooks by URL; the PR's head commit makes each push a new one.
-    suffix = f"?t={preview['head_sha'][:7]}" if re.fullmatch(r"[0-9a-f]{7,40}", preview["head_sha"]) else ""
-
-    def repoint(match: re.Match) -> str:
-        if unquote(match.group(1)) not in preview["notebooks"]:
-            return match.group(0)
-        return (
-            f"https://colab.research.google.com/github/{owner}/{repo}/blob/{branch}"
-            f"/pr-{preview['pr']}/{match.group(1)}{suffix}"
-        )
-
-    return _COLAB_LINK_RE.sub(repoint, text)
-
-
 def _fetch_content(md_path: str, preview: dict | None = None) -> str:
     """
-    Fetch content for a file path: local ARENA_materials first, then GitHub.
-
-    In a PR preview, pages the PR regenerated come from the preview; every
-    other page is the same as on main. Either way, Colab links to notebooks
-    the PR regenerated open the PR's copy.
+    Fetch content for a file path: local ARENA_materials first, then GitHub. In a PR preview (previews/preview.py),
+    the pages the PR regenerated come from the preview.
     """
     if preview is not None:
-        if md_path in preview["pages"]:
-            text = _fetch_text(_preview_raw_url(preview["pr"], md_path))
-        else:
-            text = _fetch_content(md_path)
-        return _preview_colab_links(text, preview)
+        return previews.fetch_content(md_path, preview)
     local = _try_read_local_arena(md_path)
     if local is not None:
         return local
     return _fetch_text(_raw_url(md_path))
-
-
-def _mark_changed_subsections(subsections: list[dict], section: dict, preview: dict | None) -> list[dict]:
-    """
-    In a PR preview, flag each subsection whose rendered HTML differs from
-    main's (`changed`), so the sidebar can tint it. Main's text gets the same
-    Colab-link rewrite first, so only the PR's own edits count. A section the
-    PR did not regenerate is unchanged throughout; a subsection main lacks is
-    changed. Returns copies: `subsections` may be the render cache's own list.
-    """
-    if preview is None or section.get("path") not in preview["pages"]:
-        return subsections
-    try:
-        main = _parse_subsections(_preview_colab_links(_fetch_content(section["path"]), preview))
-    except (Http404, requests.RequestException) as e:
-        logger.warning("Preview: could not load main's '%s' to compare: %s", section["path"], e)
-        main = []
-    main_html = {s["id"]: _comparable(s["html"]) for s in main}
-    return [{**s, "changed": main_html.get(s["id"]) != _comparable(s["html"])} for s in subsections]
-
-
-def _strip_source_markers(html_text: str) -> str:
-    return re.sub(r"\n*" + review.MARKER_RE.pattern + r"\n*", "\n", html_text)
-
-
-def _comparable(html_text: str) -> str:
-    """A subsection's HTML as compared with main's: without the preview's source-map markers (review.MARKER_RE),
-    and with runs of whitespace as one space, since taking a marker out can leave a different number of newlines."""
-    return re.sub(r"\s+", " ", _strip_source_markers(html_text)).strip()
 
 
 def _read_local_content(filename: str) -> str:
@@ -650,16 +531,7 @@ def _get_context_base(preview: dict | None = None, request=None) -> dict:
     }
     if preview is not None:
         context["preview"] = preview
-        context["review_config"] = _json_for_script({
-            "pr": preview["pr"],
-            "enabled": bool(preview["masters"]),
-            "startUrl": f"{review.main_site_url(request)}/review/pr-{preview['pr']}/start/" if request else "",
-            "commitUrl": (
-                f"{review.main_site_url(request)}/review/pr-{preview['pr']}/commit/"
-                if request and review.commits_enabled() else ""
-            ),
-            "prUrl": preview["pr_url"],
-        })
+        context["review_config"] = _json_for_script(review.page_config(preview, request))
         # Prefix for in-site links, so navigation stays inside the preview.
         context["base_path"] = preview["base_path"]
     return context
@@ -891,7 +763,7 @@ def chapter_view(
     With `pr` set (the /pr-preview/pr-<N>/ routes) the same page is rendered
     from that PR's preview content instead of main.
     """
-    preview = _get_preview(pr) if pr is not None else None
+    preview = previews.get_preview(pr) if pr is not None else None
     chapter = get_chapter(chapter_id)
     if not chapter:
         raise Http404("Chapter not found")
@@ -927,7 +799,7 @@ def chapter_view(
             text = _inject_requirements(_fetch_content(section["path"], preview), section.get("number"))
         logger.info("Content loaded for '%s' (%d chars)", section_id, len(text))
         subsections = _parse_subsections(text)
-        subsections = _mark_changed_subsections(subsections, section, preview)
+        subsections = previews.mark_changed_subsections(subsections, section, preview)
     except Http404 as e:
         url = section.get("local_path") or section.get("path", "")
         logger.warning("Content not found for section '%s' (%s): %s", section_id, url, e)
@@ -981,27 +853,12 @@ def chapter_view(
 
 @require_GET
 @cache_control(public=True, max_age=300)
-def preview_index(request, pr: int):
-    """Landing page of a PR preview: links to the pages the PR changes."""
-    preview = _get_preview(pr)
-    changed = []
-    for chapter in get_all_chapters():
-        for section in chapter["sections"]:
-            if section.get("path") in preview["pages"]:
-                changed.append({"chapter": chapter, "section": section})
-    context = _get_context_base(preview, request)
-    context["changed_sections"] = changed
-    return render(request, "preview_index.html", context)
-
-
-@require_GET
-@cache_control(public=True, max_age=300)
 def section_api(request, chapter_id: str, section_id: str, pr: int | None = None):
     """
     API endpoint to fetch section content as JSON.
     Used by JavaScript for client-side navigation.
     """
-    preview = _get_preview(pr) if pr is not None else None
+    preview = previews.get_preview(pr) if pr is not None else None
     chapter = get_chapter(chapter_id)
     if not chapter:
         return JsonResponse({"error": "Chapter not found"}, status=404)
@@ -1025,7 +882,7 @@ def section_api(request, chapter_id: str, section_id: str, pr: int | None = None
             text = _inject_requirements(_fetch_content(path, preview), section.get("number"))
         logger.info("API: Content loaded for '%s' (%d chars)", section_id, len(text))
         subsections = _parse_subsections(text)
-        subsections = _mark_changed_subsections(subsections, section, preview)
+        subsections = previews.mark_changed_subsections(subsections, section, preview)
     except Http404 as e:
         url = section.get("local_path") or section.get("path", "")
         logger.warning("API: Content not found for section '%s' (%s): %s", section_id, url, e)

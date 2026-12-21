@@ -12,7 +12,7 @@
  *   3. keeps what you write as a draft in this browser (localStorage, per PR) and shows it inline as "Pending";
  *   4. shows the PR's review comments from GitHub under the blocks they're about;
  *   5. on "Submit review", sends the draft to the main site (a form POST to review_config.startUrl), which shows
- *      exactly what will be posted, signs you in with GitHub, and posts it (pages/review.py).
+ *      exactly what will be posted, signs you in with GitHub, and posts it (review.py in this folder).
  *
  * A suggestion edits the master file's text (markdown or Python), not the rendered page.
  */

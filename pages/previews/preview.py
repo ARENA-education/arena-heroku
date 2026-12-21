@@ -1,0 +1,171 @@
+"""
+Reading a pull request's preview: the pages it regenerated, as the content repo's pr-preview workflow published them.
+
+Previews live on the content repo's `pr-preview` branch, one `pr-<N>/` directory per open PR, written only by that
+repo's pr-preview workflow (which gates on the PR's author). The site serves them at /pr-preview/pr-<N>/...: the same
+chapter pages as the live site (pages/views.py renders both), with the pages the PR changed taken from here.
+See README.md in this folder.
+"""
+
+import json
+import logging
+import os
+import re
+from urllib.parse import unquote
+
+import requests
+from django.http import Http404
+from django.shortcuts import render
+from django.views.decorators.cache import cache_control
+from django.views.decorators.http import require_GET
+
+logger = logging.getLogger(__name__)
+
+# A source-map marker in a preview page: `<!-- arena-src: <master path>#L<start>-L<end> h=<hash> -->` before a block
+# that came from those master-file lines, `<!-- arena-src: generated -->` before one the converter made (review.py)
+MARKER_RE = re.compile(r"<!-- arena-src: [^<>]*? -->")
+
+
+def _site():
+    from .. import views  # pages/views.py renders previews with this module, so it is imported late here
+
+    return views
+
+
+def raw_url(pr: int, path: str) -> str:
+    """
+    The raw URL of a file in a PR preview.
+
+    Never read a PR's own ref here: that would render markdown from anyone who opens a PR, on this site's origin.
+    """
+    base = os.environ.get("PR_PREVIEW_RAW_BASE")
+    if not base:
+        owner = os.environ.get("GH_OWNER", "ARENA-education")
+        repo = os.environ.get("GH_REPO", "ARENA_materials")
+        branch = os.environ.get("PR_PREVIEW_BRANCH", "pr-preview")
+        base = f"https://raw.githubusercontent.com/{owner}/{repo}/refs/heads/{branch}"
+    return f"{base.rstrip('/')}/pr-{pr}/{path}"
+
+
+def get_preview(pr: int) -> dict:
+    """
+    Load a PR preview's manifest (pr-<N>/preview.json) and return the template
+    context describing it. Raises Http404 if there is no preview for this PR.
+    """
+    try:
+        manifest = json.loads(_site()._fetch_text(raw_url(pr, "preview.json")))
+    except (requests.RequestException, ValueError) as exc:
+        raise Http404(f"No preview for PR #{pr}") from exc
+    if not isinstance(manifest, dict):
+        raise Http404(f"Malformed preview manifest for PR #{pr}")
+
+    def str_list(key: str) -> list[str]:
+        value = manifest.get(key)
+        return [str(p) for p in value] if isinstance(value, list) else []
+
+    owner = os.environ.get("GH_OWNER", "ARENA-education")
+    repo = os.environ.get("GH_REPO", "ARENA_materials")
+    return {
+        "pr": pr,
+        "title": str(manifest.get("title", "")),
+        "head_sha": str(manifest.get("head_sha", "")),
+        "pages": str_list("pages"),
+        "notebooks": str_list("notebooks"),
+        # Master files the pages' source-map markers point into: comments and suggested edits (review.py)
+        "masters": str_list("masters"),
+        "base_path": f"/pr-preview/pr-{pr}",
+        "pr_url": f"https://github.com/{owner}/{repo}/pull/{pr}",
+    }
+
+
+# A link that opens one of the content repo's notebooks in Colab:
+# .../github/<owner>/<repo>/blob/<branch>/<path>.ipynb, with an optional ?t=
+# cache-buster. Group 1 is the notebook's path in the repo.
+_COLAB_LINK_RE = re.compile(
+    r"https://colab\.research\.google\.com/github/[^/\s]+/[^/\s]+/blob/[^/\s]+/"
+    r"([^\s()?#\"'<>]+\.ipynb)(?:\?t=\w+)?"
+)
+
+
+def colab_links(text: str, preview: dict) -> str:
+    """
+    Point a page's Colab links at the PR's copy of each notebook the PR
+    regenerated (the manifest's `notebooks`), which lives next to the pages on
+    the `pr-preview` branch. Links to any other notebook are left alone.
+    """
+    if not preview["notebooks"]:
+        return text
+    owner = os.environ.get("GH_OWNER", "ARENA-education")
+    repo = os.environ.get("GH_REPO", "ARENA_materials")
+    branch = os.environ.get("PR_PREVIEW_BRANCH", "pr-preview")
+    # Colab caches notebooks by URL; the PR's head commit makes each push a new one.
+    suffix = f"?t={preview['head_sha'][:7]}" if re.fullmatch(r"[0-9a-f]{7,40}", preview["head_sha"]) else ""
+
+    def repoint(match: re.Match) -> str:
+        if unquote(match.group(1)) not in preview["notebooks"]:
+            return match.group(0)
+        return (
+            f"https://colab.research.google.com/github/{owner}/{repo}/blob/{branch}"
+            f"/pr-{preview['pr']}/{match.group(1)}{suffix}"
+        )
+
+    return _COLAB_LINK_RE.sub(repoint, text)
+
+
+def fetch_content(md_path: str, preview: dict) -> str:
+    """
+    A page's markdown in a PR preview: the preview's copy if the PR regenerated the page; every other page is the
+    same as on main. Either way, Colab links to notebooks the PR regenerated open the PR's copy.
+    """
+    site = _site()
+    if md_path in preview["pages"]:
+        text = site._fetch_text(raw_url(preview["pr"], md_path))
+    else:
+        text = site._fetch_content(md_path)
+    return colab_links(text, preview)
+
+
+def mark_changed_subsections(subsections: list[dict], section: dict, preview: dict | None) -> list[dict]:
+    """
+    In a PR preview, flag each subsection whose rendered HTML differs from
+    main's (`changed`), so the sidebar can tint it. Main's text gets the same
+    Colab-link rewrite first, so only the PR's own edits count. A section the
+    PR did not regenerate is unchanged throughout; a subsection main lacks is
+    changed. Returns copies: `subsections` may be the render cache's own list.
+    """
+    if preview is None or section.get("path") not in preview["pages"]:
+        return subsections
+    site = _site()
+    try:
+        main = site._parse_subsections(colab_links(site._fetch_content(section["path"]), preview))
+    except (Http404, requests.RequestException) as e:
+        logger.warning("Preview: could not load main's '%s' to compare: %s", section["path"], e)
+        main = []
+    main_html = {s["id"]: comparable(s["html"]) for s in main}
+    return [{**s, "changed": main_html.get(s["id"]) != comparable(s["html"])} for s in subsections]
+
+
+def strip_source_markers(html_text: str) -> str:
+    return re.sub(r"\n*" + MARKER_RE.pattern + r"\n*", "\n", html_text)
+
+
+def comparable(html_text: str) -> str:
+    """A subsection's HTML as compared with main's: without the preview's source-map markers (MARKER_RE), and with
+    runs of whitespace as one space, since taking a marker out can leave a different number of newlines."""
+    return re.sub(r"\s+", " ", strip_source_markers(html_text)).strip()
+
+
+@require_GET
+@cache_control(public=True, max_age=300)
+def preview_index(request, pr: int):
+    """Landing page of a PR preview: links to the pages the PR changes."""
+    site = _site()
+    preview = get_preview(pr)
+    changed = []
+    for chapter in site.get_all_chapters():
+        for section in chapter["sections"]:
+            if section.get("path") in preview["pages"]:
+                changed.append({"chapter": chapter, "section": section})
+    context = site._get_context_base(preview, request)
+    context["changed_sections"] = changed
+    return render(request, "previews/preview_index.html", context)

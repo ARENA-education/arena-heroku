@@ -2,6 +2,8 @@
 
 {% block title %}Review{% if pr %} of PR #{{ pr }}{% endif %} - ARENA{% endblock %}
 
+{% block extra_css %}{% include "previews/styles.html" %}{% endblock %}
+
 {% block content %}
 <div class="review-page">
     {% if commit and commit.sha %}

@@ -16,10 +16,7 @@
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{% block title %}ARENA{% endblock %}</title>
-    {% if preview %}
-    <meta name="robots" content="noindex, nofollow" />
-    <script>window.ARENA_BASE_PATH = "{{ preview.base_path|escapejs }}";</script>
-    {% endif %}
+    {% if preview %}{% include "previews/head.html" %}{% endif %}
     {% load static %}
     <link
       rel="icon"
@@ -42,46 +39,11 @@
       integrity="sha384-n8MVd4RsNIU0tAv4ct0nTaAbDJwPJzDEaqSD1odI+WdtXRGWt2kTvGFasHpSy3SV"
       crossorigin="anonymous"
     />
+    {% if preview %}{% include "previews/styles.html" %}{% endif %}
     {% block extra_css %}{% endblock %}
   </head>
   <body>
-    {% if preview %}
-    <!-- Shown only inside a PR preview (/pr-preview/pr-<N>/...). The diff
-         controls are inert markup: static/js/diff.js owns them. -->
-    <div class="preview-banner" role="alert">
-      <span class="preview-banner-title">
-        ⚠ Preview of pull request #{{ preview.pr }}{% if preview.title %} —
-        <em title="{{ preview.title }}">{{ preview.title }}</em>{% endif %} — this is not the live site.
-      </span>
-      <span class="preview-banner-links">
-        <a href="{{ preview.base_path }}/">Changed pages</a>
-        <a href="/">Go to the live site&nbsp;↗</a>
-        <a href="{{ preview.pr_url }}" target="_blank" rel="noopener noreferrer">Open PR #{{ preview.pr }}&nbsp;↗</a>
-      </span>
-      <span id="diff-controls" class="preview-banner-controls">
-        <label title="Show main's version side by side with this PR's"><input type="checkbox" id="diff-toggle" /> diff vs main</label>
-        <label id="diff-sync-label"><input type="checkbox" id="diff-sync" checked /> sync scroll</label>
-        <label id="diff-hide-label" title="Fold what this PR leaves as on main; works with or without the side-by-side view"><input type="checkbox" id="diff-hide" /> hide unchanged</label>
-        <span id="diff-status"></span>
-      </span>
-    </div>
-    <script>
-      // The banner is pinned (position: sticky) above the sticky nav. Its
-      // height varies (it wraps on narrow screens), so measure it and let the
-      // nav, sidebars and anchor jumps offset by it (--banner-height).
-      (function () {
-        var banner = document.querySelector(".preview-banner");
-        var root = document.documentElement;
-        root.classList.add("arena-preview");
-        var set = function () {
-          root.style.setProperty("--banner-height", banner.offsetHeight + "px");
-        };
-        set();
-        if (window.ResizeObserver) new ResizeObserver(set).observe(banner);
-        else window.addEventListener("resize", set);
-      })();
-    </script>
-    {% endif %}
+    {% if preview %}{% include "previews/banner.html" %}{% endif %}
     <nav class="top-nav">
       <div class="nav-container">
         <a href="/" class="nav-logo">

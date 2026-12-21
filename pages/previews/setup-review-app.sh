@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Create the GitHub App that posts PR-preview reviews (docs/PR-PREVIEWS.md), with the least it needs, and give the
+# Create the GitHub App that posts PR-preview reviews (README.md in this folder), with the least it needs, and give the
 # website its credentials. Run it once, as an owner of the GitHub org, with `gh` signed in and the Heroku CLI:
 #
-#   scripts/setup-review-app.sh <heroku-app>
+#   pages/previews/setup-review-app.sh <heroku-app>
 #
 # What the App can do: "Pull requests: read and write", on ARENA_materials only (you pick that repo when installing).
 # That covers what the site does with a reviewer's token: post one review, with its line and file comments. It has

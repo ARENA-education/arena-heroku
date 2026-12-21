@@ -1,0 +1,4 @@
+{% load static %}{# At the end of a chapter page in a PR preview (chapter.html): the diff view, and comments and edits #}
+<script src="{% static 'previews/js/diff.js' %}"></script>
+<script type="application/json" id="review-config">{{ review_config|safe }}</script>
+<script src="{% static 'previews/js/review.js' %}"></script>

@@ -4,7 +4,7 @@ Comments and suggested edits from a PR preview, posted to the pull request on Gi
 A reviewer reading /pr-preview/pr-<N>/... can comment on any part of a page, or suggest an edit to it. Both are
 attached to the lines of the master file that part came from, and land on the pull request as review comments:
 a suggestion becomes a ```suggestion block, which the PR's author applies with "Commit suggestion". The PR's
-existing review comments are shown on the preview next to the parts they're about. See docs/PR-PREVIEWS.md.
+existing review comments are shown on the preview next to the parts they're about. See README.md in this folder.
 
 Where the lines come from: the content repo builds each preview page with a marker before every block (a paragraph,
 a list, a code block, a dropdown), `<!-- arena-src: <master path>#L<start>-L<end> h=<hash> -->`, giving the master
@@ -48,10 +48,10 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
+from . import preview as previews
+
 logger = logging.getLogger(__name__)
 
-# A source-map marker, of either kind (see above)
-MARKER_RE = re.compile(r"<!-- arena-src: [^<>]*? -->")
 MASTER_PATH_RE = re.compile(r"^infrastructure/chapters/([A-Za-z0-9_.-]+/)*master_[A-Za-z0-9_.-]+\.py$")
 # The edges of a master cell that aren't its content: a markdown cell's r''' ... ''' and blank lines.
 _WRAPPER_LINES = {"r'''", "'''", 'r"""', '"""'}
@@ -556,11 +556,27 @@ def file_diff(path: str, old: str, new: str) -> list[tuple[str, str]]:
 # --------------------------------------------------------------------------------------------- the preview's API
 
 
-def _context_for(pr: int) -> ReviewContext:
-    from . import views  # views imports this module
+def _site():
+    from .. import views  # pages/views.py imports this module, so it is imported late here
 
-    preview = views._get_preview(pr)
-    return ReviewContext(preview, lambda path: views._fetch_text(views._preview_raw_url(pr, path)))
+    return views
+
+
+def _context_for(pr: int) -> ReviewContext:
+    preview = previews.get_preview(pr)
+    return ReviewContext(preview, lambda path: _site()._fetch_text(previews.raw_url(pr, path)))
+
+
+def page_config(preview: dict, request) -> dict:
+    """What a preview page tells review.js (as JSON in the page): where to send a review, and what is switched on."""
+    main = main_site_url(request) if request else ""
+    return {
+        "pr": preview["pr"],
+        "enabled": bool(preview["masters"]),
+        "startUrl": f"{main}/review/pr-{preview['pr']}/start/" if request else "",
+        "commitUrl": f"{main}/review/pr-{preview['pr']}/commit/" if request and commits_enabled() else "",
+        "prUrl": preview["pr_url"],
+    }
 
 
 @require_GET
@@ -598,15 +614,13 @@ def master_api(request, pr: int):
 @require_POST
 def render_api(request, pr: int):
     """POST .../api/review/render/ {"text"} : markdown rendered as the site renders a page, to show an edit in place."""
-    from . import views
-
     try:
         text = _json_body(request).get("text")
     except ValueError:
         return HttpResponseBadRequest("expected a JSON object")
     if not isinstance(text, str) or len(text) > MAX_TEXT:
         return HttpResponseBadRequest("text must be a string of at most 20000 characters")
-    return JsonResponse({"html": views._render_markdown(text)})
+    return JsonResponse({"html": _site()._render_markdown(text)})
 
 
 def _json_body(request) -> dict:
@@ -647,16 +661,16 @@ def start(request, pr: int):
     try:
         draft = parse_draft(request.POST.get("draft", ""))
     except (ValueError, json.JSONDecodeError) as e:
-        return render(request, "review_result.html", {"error": f"That review couldn't be read: {e}", "pr": pr}, status=400)
+        return render(request, "previews/review_result.html", {"error": f"That review couldn't be read: {e}", "pr": pr}, status=400)
     context = _context_for(pr)
     try:
         planned = [build_comment(item, context.locate(item["path"], item["start"], item["end"])) for item in draft["items"]]
     except Http404:
-        return render(request, "review_result.html",
+        return render(request, "previews/review_result.html",
                       {"error": "A comment is on a file this preview doesn't have.", "pr": pr}, status=400)
     except requests.RequestException as e:
         logger.warning("review start for PR #%s: %s", pr, e)
-        return render(request, "review_result.html",
+        return render(request, "previews/review_result.html",
                       {"error": "Couldn't read the pull request from GitHub. Try again in a minute.", "pr": pr},
                       status=502)
     broken = [
@@ -666,7 +680,7 @@ def start(request, pr: int):
         and (why := structure_problem(p["where"]["lines"], item["replacement"].split("\n")))
     ]
     if broken:
-        return render(request, "review_result.html", {
+        return render(request, "previews/review_result.html", {
             "error": "Some edits would break the page, so nothing was posted. Open each one in the preview and redo "
                      "it (Edit), or delete it: " + "; ".join(broken), "pr": pr}, status=400)
     review_id = secrets.token_urlsafe(16)
@@ -675,7 +689,7 @@ def start(request, pr: int):
         "pr": pr, "head_sha": context.head_sha, "summary": draft["summary"],
         "comments": [{"mode": p["mode"], "comment": p["comment"]} for p in planned], "nonce": nonce,
     }, REVIEW_TTL)
-    response = render(request, "review_confirm.html", {
+    response = render(request, "previews/review_confirm.html", {
         "pr": pr,
         "pr_url": f"{web_url()}/{repo()}/pull/{pr}",
         "head_sha": context.head_sha,
@@ -697,16 +711,16 @@ def start(request, pr: int):
 def commit_start(request, pr: int):
     """The preview's "Commit": apply the suggested edits to the PR's files, and show the diff that would be committed."""
     if not commits_enabled():
-        return render(request, "review_result.html", {
+        return render(request, "previews/review_result.html", {
             "error": "Committing from the preview is off on this site. Go back and submit your edits as a review: "
                      "they become suggestions the PR's author can commit on GitHub.", "pr": pr}, status=403)
     try:
         draft = parse_draft(request.POST.get("draft", ""))
     except (ValueError, json.JSONDecodeError) as e:
-        return render(request, "review_result.html", {"error": f"Those edits couldn't be read: {e}", "pr": pr}, status=400)
+        return render(request, "previews/review_result.html", {"error": f"Those edits couldn't be read: {e}", "pr": pr}, status=400)
     items = [i for i in draft["items"] if i["kind"] == "suggestion" and i.get("replacement") is not None]
     if not items:
-        return render(request, "review_result.html", {"error": "There are no edits to commit.", "pr": pr}, status=400)
+        return render(request, "previews/review_result.html", {"error": "There are no edits to commit.", "pr": pr}, status=400)
     context = _context_for(pr)
     try:
         head = _github_get(f"/repos/{repo()}/pulls/{pr}")["head"]
@@ -721,11 +735,11 @@ def commit_start(request, pr: int):
             files.append({"path": path, "file": path.rsplit("/", 1)[-1], "problems": problems,
                           "diff": file_diff(path, old, new)})
     except Http404:
-        return render(request, "review_result.html",
+        return render(request, "previews/review_result.html",
                       {"error": "An edit is on a file this preview doesn't have.", "pr": pr}, status=400)
     except (requests.RequestException, KeyError, TypeError) as e:
         logger.warning("commit start for PR #%s: %s", pr, e)
-        return render(request, "review_result.html",
+        return render(request, "previews/review_result.html",
                       {"error": "Couldn't read the pull request from GitHub. Try again in a minute.", "pr": pr},
                       status=502)
     problems = broken + [p for f in files for p in f["problems"]]
@@ -739,7 +753,7 @@ def commit_start(request, pr: int):
             "kind": "commit", "pr": pr, "edits": edits, "message": message, "nonce": nonce, "back": back,
             "head_repo": (head.get("repo") or {}).get("full_name", ""), "head_ref": head.get("ref", ""),
         }, REVIEW_TTL)
-    response = render(request, "review_commit_confirm.html", {
+    response = render(request, "previews/review_commit_confirm.html", {
         "pr": pr, "pr_url": f"{web_url()}/{repo()}/pull/{pr}", "review_id": review_id, "files": files,
         "problems": problems, "n_edits": len(edits), "message": message, "head_ref": head.get("ref", ""),
         "posting_enabled": posting_enabled(), "back_url": back,
@@ -774,7 +788,7 @@ def authorize(request, review_id: str):
         return HttpResponseForbidden("Posting isn't set up on this site (no GitHub App credentials).")
     pending = _pending(request, review_id)
     if pending is None:
-        return render(request, "review_result.html",
+        return render(request, "previews/review_result.html",
                       {"error": "This review has expired, or was started in another browser. Submit it again from the preview."},
                       status=400)
     if pending.get("kind") == "commit":
@@ -921,7 +935,7 @@ def github_callback(request):
     review_id = cache.get(f"arena-review-state:{state}") if state else None
     pending = _pending(request, review_id) if review_id else None
     if pending is None or not secrets.compare_digest(pending.get("state", ""), state):
-        return render(request, "review_result.html",
+        return render(request, "previews/review_result.html",
                       {"error": "This sign-in doesn't match a review in progress here. Submit it again from the preview."},
                       status=400)
     # One use only, whatever happens next
@@ -929,7 +943,7 @@ def github_callback(request):
     cache.delete(_pending_key(review_id))
     pr_url = f"{web_url()}/{repo()}/pull/{pending['pr']}"
     if request.GET.get("error") or not request.GET.get("code"):
-        return render(request, "review_result.html",
+        return render(request, "previews/review_result.html",
                       {"error": "GitHub sign-in was cancelled, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url})
     try:
         resp = requests.post(f"{web_url()}/login/oauth/access_token", headers={"Accept": "application/json"}, timeout=10,
@@ -944,7 +958,7 @@ def github_callback(request):
     except (requests.RequestException, ValueError):
         token = None
     if not token:
-        return render(request, "review_result.html",
+        return render(request, "previews/review_result.html",
                       {"error": "GitHub didn't accept the sign-in, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url})
     if pending.get("kind") == "commit":
         try:
@@ -959,7 +973,7 @@ def github_callback(request):
         if back and result["sha"]:
             # The preview drops the committed edits from its draft when it sees this
             back = back.split("#", 1)[0] + "#rv-committed=" + ".".join(ids) + "-" + result["sha"][:7]
-        return render(request, "review_result.html", {
+        return render(request, "previews/review_result.html", {
             "pr": pending["pr"], "pr_url": pr_url, "commit": result, "n_edits": len(pending["edits"]),
             "errors": result["errors"], "back_url": back, "done": True,
         })
@@ -971,7 +985,7 @@ def github_callback(request):
         _revoke(token)
         del token
     _forget_comments(pending["pr"])
-    return render(request, "review_result.html", {
+    return render(request, "previews/review_result.html", {
         "pr": pending["pr"], "pr_url": pr_url, "review_url": result["url"], "posted": result["posted"],
         "errors": result["errors"], "total": len(pending["comments"]), "done": True,
     })

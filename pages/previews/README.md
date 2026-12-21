@@ -8,7 +8,8 @@ side-by-side **diff vs main** view:
 https://learn.arena.education/pr-preview/pr-<N>/
 ```
 
-A bot comments that URL on the PR. The idea and the diff view are ported from
+A bot comments that URL on the PR. Everything of the previews' on this site is in this folder,
+`pages/previews/` (paths below are from it unless they start with `pages/`). The idea and the diff view are ported from
 [iliad-team/iliad-intensive](https://github.com/iliad-team/iliad-intensive)
 (`docs/PR-PREVIEWS.md`, `public/diff.js`); the plumbing is different because
 the two sites are built differently.
@@ -44,14 +45,14 @@ pr-preview branch
 
 | Piece | Where |
 |---|---|
-| `/pr-preview/pr-<N>/…` routes — the chapter pages and the section API again, with a `pr` argument | `pages/urls.py` |
-| `_get_preview()` reads `pr-<N>/preview.json` (404 → no such preview); `_fetch_content()` serves a page from the preview if the manifest lists it, otherwise from main as usual | `pages/views.py` |
-| `_mark_changed_subsections()` flags the subsections whose rendered HTML differs from main's (`changed`), after giving main's text the same Colab-link rewrite; the sidebar tints those, and the sections the PR changes, green | `pages/views.py`, `templates/chapter.html`, `static/js/chapter-nav.js` |
-| `_preview_colab_links()` points the Colab links of the notebooks the manifest lists at the PR's copies | `pages/views.py` |
-| `preview_index` — landing page listing the pages the PR changes | `pages/views.py`, `templates/preview_index.html` |
-| Banner, `noindex`, `window.ARENA_BASE_PATH`; `{{ base_path }}` on in-site links so navigation stays inside the preview | `templates/base.html`, `templates/chapter.html` |
-| `BASE_PATH` on the URLs chapter-nav builds, and an `arena:content-rendered` event after each client-side render | `static/js/chapter-nav.js` |
-| The diff view | `static/js/diff.js`, end of `static/css/style.css` |
+| `/pr-preview/pr-<N>/…` routes — the chapter pages and the section API again, with a `pr` argument | `urls.py` |
+| `get_preview()` reads `pr-<N>/preview.json` (404 → no such preview); `fetch_content()` serves a page from the preview if the manifest lists it, otherwise from main as usual | `preview.py` |
+| `mark_changed_subsections()` flags the subsections whose rendered HTML differs from main's (`changed`), after giving main's text the same Colab-link rewrite; the sidebar tints those, and the sections the PR changes, green | `preview.py`, `pages/templates/chapter.html`, `pages/static/js/chapter-nav.js` |
+| `colab_links()` points the Colab links of the notebooks the manifest lists at the PR's copies | `preview.py` |
+| `preview_index` — landing page listing the pages the PR changes | `preview.py`, `templates/previews/preview_index.html` |
+| Banner, `noindex`, `window.ARENA_BASE_PATH` (included by `pages/templates/base.html` when the view passes a `preview`); `{{ base_path }}` on in-site links so navigation stays inside the preview | `templates/previews/head.html`, `banner.html`, `scripts.html`; `pages/templates/chapter.html` |
+| `BASE_PATH` on the URLs chapter-nav builds, and an `arena:content-rendered` event after each client-side render | `pages/static/js/chapter-nav.js` |
+| The diff view | `static/previews/js/diff.js`, `static/previews/css/previews.css` |
 
 Outside `/pr-preview/` none of it is active: `base_path` renders as an empty
 string, and the banner, the script tag and `diff.js` itself are only emitted
@@ -133,7 +134,7 @@ and the result lands on the pull request as a GitHub review. A suggestion is a
 suggestion**; the PR's existing review comments show up on the preview, under
 the paragraphs they are about.
 
-On a preview page (`static/js/review.js`):
+On a preview page (`static/previews/js/review.js`):
 
 - **Hover** any paragraph, list, heading or code block: it is tinted, and
   **Comment** / **Suggest edit** appear at its top right. **Select text** to
@@ -167,10 +168,10 @@ change as a diff, for a suggestion).
 | Piece | Where |
 |---|---|
 | Source-map markers, master files in the preview | content repo: `master_file.py`, `check-master.yml`, `publish-pr-preview.sh` |
-| `…/api/review/master/`, `…/source/`, `…/comments/` (preview origin, read-only, the site's `GH_TOKEN`) | `pages/review.py` |
-| `/review/pr-<N>/start/` → confirm page; `/review/<id>/authorize/` → GitHub; `/review/github/callback/` → post | `pages/review.py`, `templates/review_confirm.html`, `templates/review_result.html` |
-| Markers left out when comparing with main | `_strip_source_markers()` in `pages/views.py` |
-| Split preview origin | `pages/hosts.py` |
+| `…/api/review/master/`, `…/source/`, `…/comments/` (preview origin, read-only, the site's `GH_TOKEN`) | `review.py` |
+| `/review/pr-<N>/start/` → confirm page; `/review/<id>/authorize/` → GitHub; `/review/github/callback/` → post | `review.py`, `templates/previews/review_confirm.html`, `review_result.html` |
+| Markers left out when comparing with main | `strip_source_markers()` in `preview.py` |
+| Split preview origin | `hosts.py` |
 
 ### Credentials: a GitHub App, used once per review
 
@@ -195,7 +196,7 @@ can still only comment.
 ### The preview gets its own origin
 
 A preview renders a PR author's HTML. With GitHub sign-in on the same origin,
-a script in a preview could act with it, so `pages/hosts.py` keeps them apart
+a script in a preview could act with it, so `hosts.py` keeps them apart
 when `MAIN_SITE_URL` and `PREVIEW_SITE_URL` are both set: the preview origin
 serves only `/pr-preview/…` (plus static files and the public JSON APIs) and
 redirects everything else to the main site; the main site redirects
@@ -211,7 +212,7 @@ address, which is on the public suffix list.
 As an owner of ARENA-education, with `gh` signed in and the Heroku CLI:
 
 ```sh
-scripts/setup-review-app.sh <heroku-app>
+pages/previews/setup-review-app.sh <heroku-app>
 ```
 
 It creates the App from a manifest (you click *Create GitHub App* on GitHub, with
