@@ -369,7 +369,8 @@ class SplitOriginTests(SimpleTestCase):
 
     def test_one_origin_when_unset(self):
         with mock.patch.dict(os.environ, {"MAIN_SITE_URL": "", "PREVIEW_SITE_URL": ""}), \
-                mock.patch.object(previews, "get_preview", side_effect=views.Http404):
+                mock.patch.object(previews, "get_preview", side_effect=views.Http404), \
+                mock.patch.object(views, "get_all_chapters", return_value=[]):  # (the 404 page lists the chapters)
             self.assertEqual(self.client.get("/pr-preview/pr-7/").status_code, 404)
 
 

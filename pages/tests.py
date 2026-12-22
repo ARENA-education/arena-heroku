@@ -712,7 +712,8 @@ class DevPagesTests(SimpleTestCase):
         self.assertContains(resp, 'id="opening-a-pull-request"')
 
     def test_no_subpages(self, _):
-        self.assertEqual(self.client.get("/dev/pr-previews/").status_code, 404)
+        with mock.patch.object(views, "get_chapter", return_value=None):  # (/dev/x/ is looked up as a chapter's page)
+            self.assertEqual(self.client.get("/dev/pr-previews/").status_code, 404)
 
     def test_nav_links(self, _):
         resp = self.client.get("/dev/")
@@ -747,6 +748,27 @@ class TestEnvironmentTests(SimpleTestCase):
             self.assertEqual(os.environ["UNRELATED"], "kept")
             runner.teardown_test_environment()
             self.assertEqual({name: os.environ[name] for name in env}, env)
+
+    def test_the_tests_have_no_network(self):
+        """A test that needs GitHub to answer would stop a deploy on the day it doesn't (two did: a 404 page and a
+        /dev/ sub-page both fetched the chapter list, unless a checkout of ARENA_materials sat beside this repo)."""
+        import socket
+
+        import requests
+
+        for call in (
+            lambda: socket.getaddrinfo("raw.githubusercontent.com", 443),
+            lambda: socket.create_connection(("192.0.2.1", 443), timeout=1),  # (an address that goes nowhere)
+        ):
+            with self.assertRaisesRegex(OSError, "the tests run without network access"):
+                call()
+        with self.assertRaises(requests.ConnectionError):
+            requests.get("https://raw.githubusercontent.com/ARENA-education/ARENA_materials/main/README.md", timeout=1)
+        # this machine can still be reached (a test may start a server of its own)
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            socket.create_connection(server.getsockname(), timeout=1).close()
 
     def test_every_variable_the_site_reads_is_accounted_for(self):
         """A variable the site reads from the environment is either taken out for the tests or read only at start-up:
