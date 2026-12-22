@@ -144,17 +144,30 @@ def _get_chapters_dict() -> dict:
     if _chapters_cache is not None:
         return _chapters_cache
 
-    chapters_raw = config.get("chapters", {})
+    _chapters_cache = chapters_from_config(config)
+    return _chapters_cache
 
+
+def chapters_from_config(config: dict) -> dict:
+    """The chapters of a parsed config.yaml, in app format: {chapter_id: chapter}. (Also used for a PR preview's own
+    config.yaml: pages/previews/preview.py.)"""
     result = {}
-    for chapter_id, chapter_data in chapters_raw.items():
+    for chapter_id, chapter_data in config.get("chapters", {}).items():
         # Skip entries that don't have the expected chapter structure
         # (i.e., they don't have a 'sections' key - they're from the old format)
         if "sections" not in chapter_data:
             continue
         result[chapter_id] = _transform_chapter(chapter_id, chapter_data)
+    return result
 
-    _chapters_cache = result
+
+def chapter_list(chapters: dict) -> list[dict]:
+    """Chapters as a list with their IDs and section counts included."""
+    result = []
+    for chapter_id, chapter in chapters.items():
+        # Count only actual content sections (excluding group headers)
+        section_count = sum(1 for s in chapter["sections"] if not s.get("is_group"))
+        result.append({"id": chapter_id, "section_count": section_count, **chapter})
     return result
 
 
@@ -193,13 +206,7 @@ def get_section(chapter_id: str, section_id: str) -> dict | None:
 
 def get_all_chapters() -> list[dict]:
     """Get all chapters as a list with their IDs included."""
-    chapters = _get_chapters_dict()
-    result = []
-    for chapter_id, chapter in chapters.items():
-        # Count only actual content sections (excluding group headers)
-        section_count = sum(1 for s in chapter["sections"] if not s.get("is_group"))
-        result.append({"id": chapter_id, "section_count": section_count, **chapter})
-    return result
+    return chapter_list(_get_chapters_dict())
 
 
 def count_sections(chapter_id: str) -> int:

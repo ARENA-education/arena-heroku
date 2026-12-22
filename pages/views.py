@@ -526,7 +526,8 @@ def _json_for_script(value) -> str:
 def _get_context_base(preview: dict | None = None, request=None) -> dict:
     """Get base context with chapters list (plus the PR preview, if in one)."""
     context = {
-        "chapters": get_all_chapters(),
+        # (a preview of a PR that changes config.yaml has that PR's list of chapters and days)
+        "chapters": get_all_chapters() if preview is None else previews.all_chapters(preview),
         "render_version": _RENDER_VERSION,
     }
     if preview is not None:
@@ -764,7 +765,7 @@ def chapter_view(
     from that PR's preview content instead of main.
     """
     preview = previews.get_preview(pr) if pr is not None else None
-    chapter = get_chapter(chapter_id)
+    chapter = get_chapter(chapter_id) if preview is None else previews.get_chapter(preview, chapter_id)
     if not chapter:
         raise Http404("Chapter not found")
 
@@ -784,7 +785,7 @@ def chapter_view(
         )
         return render(request, "chapter.html", context)
 
-    section = get_section(chapter_id, section_id)
+    section = get_section(chapter_id, section_id) if preview is None else previews.get_section(preview, chapter_id, section_id)
     if not section:
         raise Http404("Section not found")
 
@@ -864,11 +865,11 @@ def section_api(request, chapter_id: str, section_id: str, pr: int | None = None
     Used by JavaScript for client-side navigation.
     """
     preview = previews.get_preview(pr) if pr is not None else None
-    chapter = get_chapter(chapter_id)
+    chapter = get_chapter(chapter_id) if preview is None else previews.get_chapter(preview, chapter_id)
     if not chapter:
         return JsonResponse({"error": "Chapter not found"}, status=404)
 
-    section = get_section(chapter_id, section_id)
+    section = get_section(chapter_id, section_id) if preview is None else previews.get_section(preview, chapter_id, section_id)
     if not section:
         return JsonResponse({"error": "Section not found"}, status=404)
 

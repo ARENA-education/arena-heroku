@@ -97,7 +97,7 @@
     var url = prefix + "/api/" + parts[0] + "/" + parts[1] + "/";
     if (!fetches[url]) {
       fetches[url] = fetch(url, { credentials: "same-origin" }).then(function (r) {
-        if (!r.ok) throw new Error("HTTP " + r.status);
+        if (!r.ok) { var err = new Error("HTTP " + r.status); err.status = r.status; throw err; }
         return r.json();
       });
       fetches[url].catch(function () { delete fetches[url]; });
@@ -540,10 +540,13 @@
     if (parts.length < 2 || !article) { say(""); return; }
     say("loading main…");
     var mineGen = ++gen;
-    Promise.all([fetchSection(basePath, parts), fetchSection("", parts)]).then(function (both) {
+    // (main has no such page when the PR adds the day: nothing to compare with, which isn't an error)
+    var mains = fetchSection("", parts).catch(function (err) { if (err.status === 404) return null; throw err; });
+    Promise.all([fetchSection(basePath, parts), mains]).then(function (both) {
       // Navigated away, or the boxes changed (which rebuilds), while loading.
       if (mineGen !== gen || !active() || where().join("/") !== parts.join("/")) return;
       if (!article.isConnected) return;
+      if (!both[1]) { say("no diff: this page is new on this PR"); return; }
       var mine = pick(both[0], parts[2]), theirs = pick(both[1], parts[2]);
       if (!mine) { say("no diff: subsection not found"); return; }
       if (!theirs) { say("no diff: subsection is new on this PR"); return; }
