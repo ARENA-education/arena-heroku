@@ -642,7 +642,9 @@ class BuildInfoTests(SimpleTestCase):
     @override_settings(STORAGES={"staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}})
     def test_home_footer(self):
         info = {"commit": "d" * 40, "short": "ddddddd", "commit_url": "https://x/commit/d", "built_at": None, "repo_url": "https://x"}
-        with mock.patch("pages.views.get_build_info", return_value=info):
+        # (the chapter list is faked: the tests gate the deploy, so they must not depend on GitHub being reachable)
+        with mock.patch("pages.views.get_build_info", return_value=info), \
+             mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch0", "section_count": 2, **CHAPTER}]):
             html = self.client.get("/").content.decode()
         self.assertIn('<a href="https://x/commit/d"><code>ddddddd</code></a>', html)
         self.assertIn('class="build-info"', html)
@@ -688,7 +690,8 @@ class SystemRequirementsCardTests(SimpleTestCase):
 @override_settings(STORAGES={"staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}})
 class SystemRequirementsPageTests(SimpleTestCase):
     def test_intro_comes_from_markdown(self):
-        with mock.patch.object(views, "_system_requirements", return_value={}):
+        with mock.patch.object(views, "_system_requirements", return_value={}), \
+             mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch0", "section_count": 2, **CHAPTER}]):
             resp = self.client.get("/system-requirements/")
         self.assertEqual(resp.status_code, 200)
         html = resp.content.decode()
