@@ -177,6 +177,9 @@ On a preview page (`static/previews/js/review.js`):
   version: put its `katex.min.js`, `contrib/auto-render.min.js` and `LICENSE`
   in a folder named for it, and change the folder's name in
   `templates/previews/maths.html` and the hashes in the test.
+- The confirmation page has **Copy my edits**: the review as the preview
+  sent it, as text, to keep or to paste into **Restore…** on a preview (in
+  another browser, or at another address of the site).
 - If the site can't post a review, the page that says so also shows what the
   preview sent, in a box with a **Copy** button (to put in a report of a
   fault), and a link back to the preview. The draft is still in the browser.

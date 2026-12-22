@@ -205,6 +205,23 @@ class ReportTests(Flow):
     def test_a_review_that_can_be_posted_has_no_such_box(self):
         self.assertNotContains(self.start(), "What you were submitting")
 
+    def test_the_confirmation_pages_have_copy_my_edits(self):
+        """The same text as "Copy my edits" on a preview gives, to keep or to paste into "Restore…" elsewhere: what
+        the preview sent, with all a draft needs (each edit's id and the kind of cell it is in go along for this)."""
+        sent = {"kind": "suggestion", "path": MASTER, "start": 5, "end": 9, "id": "e1", "cellType": "markdown",
+                "original": "# Rays\n\nLight travels in **straight** lines.", "replacement": "# Rays\n\nLight <b>bends</b>."}
+        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
+            page = self.start([sent], url=url)
+            html = page.content.decode()
+            self.assertEqual(page.status_code, 200, url)
+            self.assertIn('data-copy="review-draft-text"', html, url)
+            self.assertIn("<span>Copy my edits</span>", html, url)
+            self.assertIn('<script src="/static/previews/js/copy.js"></script>', html, url)
+            held = re.search(r'<pre id="review-draft-text" hidden>(.*?)</pre>', html, re.S)
+            self.assertIsNotNone(held, url)
+            self.assertNotIn("<b>bends</b>", held.group(1))
+            self.assertEqual(json.loads(page.context["report"]), {"items": [sent]})
+
     def test_a_review_github_refuses_shows_it_too(self):
         confirm = self.start([COMMENT])
         auth = self.client.post(f"/review/{confirm.context['review_id']}/authorize/")

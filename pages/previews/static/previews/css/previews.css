@@ -952,6 +952,7 @@ html.diff-unsync .diff-col-head {
 
 .review-note-warn { color: var(--rv-warn); }
 
+.review-copy-edits { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; cursor: pointer; }
 /* On a page that says nothing was posted: what the preview sent, to copy into a report */
 .review-report { margin: var(--spacing-lg) 0; }
 .review-report-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }

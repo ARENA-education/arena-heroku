@@ -1264,7 +1264,9 @@
         // With what its block was (hash, original): the site places it by that, not by line numbers that may be
         // from before the pull request's last push
         var o = { kind: i.kind, path: i.path, start: i.start, end: i.end };
-        ["body", "quote", "hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
+        // ...and with its id and the kind of cell it is in, which the site doesn't use: the confirmation page hands
+        // what it was sent back for "Copy my edits", and "Restore…" on a preview reads that
+        ["id", "body", "quote", "hash", "original", "cellType"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
         // (an edit's text goes even when it is empty: that edit removes its block)
         if (i.kind === "suggestion" && typeof i.replacement === "string") o.replacement = i.replacement;
         return o;

@@ -996,6 +996,7 @@ def start(request, pr: int):
         "n_suggestions": sum(p["is_suggestion"] and p["mode"] == "line" for p in planned),
         "posting_enabled": posting_enabled(),
         "back_url": _safe_back_url(request, request.POST.get("back", "")),
+        "report": report_of(request.POST.get("draft", "")),  # for "Copy my edits"
     })
     response.set_cookie(_cookie_name(request), nonce, max_age=REVIEW_TTL, secure=request.is_secure(), httponly=True,
                         samesite="Lax", path="/")
@@ -1057,6 +1058,7 @@ def commit_start(request, pr: int):
         "pr": pr, "pr_url": f"{web_url()}/{repo()}/pull/{pr}", "review_id": review_id, "files": files,
         "problems": problems, "n_edits": len(edits), "message": message, "head_ref": head.get("ref", ""),
         "posting_enabled": posting_enabled(), "back_url": back,
+        "report": report_of(request.POST.get("draft", "")),
     })
     response.set_cookie(_cookie_name(request), nonce, max_age=REVIEW_TTL, secure=request.is_secure(), httponly=True,
                         samesite="Lax", path="/")
