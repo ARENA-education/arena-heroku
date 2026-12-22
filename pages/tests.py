@@ -684,6 +684,12 @@ class SystemRequirementsCardTests(SimpleTestCase):
         self.assertIn("<table>", out)
         self.assertEqual(out.count("<span>&#36;</span>") + out.count("<span>$</span>"), 3)
 
+    def test_no_card_for_unmeasured_day(self):
+        for day in ({"cells": {}, "requirements": None},
+                    {"unmeasured": True, "chips": [], "details_md": "<details>\n<summary>S</summary>\n\nNot measured yet.\n\n</details>"}):
+            with mock.patch.object(views, "_system_requirements", return_value={"0.1": day}):
+                self.assertEqual(views._inject_requirements("# Introduction\n", "0.1"), "# Introduction\n")
+
     def test_no_card_without_data_or_intro(self):
         with mock.patch.object(views, "_system_requirements", return_value={}):
             self.assertEqual(views._inject_requirements("# Introduction\n", "0.1"), "# Introduction\n")
@@ -703,6 +709,58 @@ class SystemRequirementsPageTests(SimpleTestCase):
         self.assertIn('href="https://slop.sus.cat/infrastructure/gpu-availability/#"', html)
         self.assertIn("<strong>We recommend", html)
         self.assertNotIn("[here](", html)
+
+    def _table(self, days):
+        chapter = {"id": "ch0", "section_count": 2, **CHAPTER}
+        with mock.patch.object(views, "_system_requirements", return_value=days), \
+             mock.patch.object(views, "get_all_chapters", return_value=[chapter]):
+            return self.client.get("/system-requirements/").content.decode()
+
+    def _numbers(self):
+        return [str(s.get("number")) for s in CHAPTER.get("sections", []) if s.get("number") and not s.get("is_group")]
+
+    def test_row_uses_plain_cells_coloured_by_level_and_api_time(self):
+        day = {
+            "cells": {"gpu": "🟧 16 GiB", "gpu_text": "16 GiB", "colab": "🟩", "colab_text": "Free (T4)", "download": "🟥 x",
+                      "download_text": "125.7 GiB", "keys": "Hugging Face", "keys_short": "HF", "api_cost": "$0.18",
+                      "runtime_api": "~10 min", "runtime_cpu_text": "–", "ram": "~1 GB", "runtime_gpu": "~13 min",
+                      "runtime_cpu": "N/A",
+                      "levels": {"gpu": "l3", "colab": "l1", "download": "l4", "api_cost": "l3"}},
+            "details_md": "<details>\n<summary>System Requirements</summary>\n\n- x\n\n</details>",
+            "requirements": {"gpu": "mandatory", "colab": {"status": "free"}, "keys": []},
+        }
+        numbers = self._numbers()
+        if not numbers:
+            self.skipTest("the test chapter has no numbered sections")
+        html = self._table({numbers[0]: day})
+        self.assertIn("<th>⏱️ API</th>", html)
+        for cell in ('class="sysreq-l3">16 GiB<', 'sysreq-l1" title="">Free (T4)<', 'class="sysreq-l4">125.7 GiB<', ">HF<", ">~10 min<"):
+            self.assertIn(cell, html)
+        self.assertNotIn("🟧", html.split("<tbody", 1)[1])
+
+    def test_unmeasured_day_is_a_row_of_question_marks(self):
+        day = {"cells": {**dict.fromkeys(("gpu", "runtime_gpu", "runtime_cpu", "download", "ram", "keys", "colab"), "?"),
+                         "gpu_text": "?", "colab_text": "?", "download_text": "?", "keys_short": "?", "ram": "?",
+                         "runtime_gpu_text": "?", "runtime_cpu_text": "?", "api_cost": "", "runtime_api": "",
+                         "levels": {"gpu": "lq", "colab": "lq", "download": "lq", "api_cost": ""}},
+               "requirements": None}
+        numbers = self._numbers()
+        if not numbers:
+            self.skipTest("the test chapter has no numbered sections")
+        html = self._table({numbers[0]: day})
+        self.assertIn('class="sysreq-lq">?<', html)
+        self.assertIn("Not measured yet.", html)
+
+    def test_old_json_without_plain_cells_still_renders(self):
+        day = {"cells": {"gpu": "🟩 3.6 GiB", "runtime_gpu": "~2 min", "runtime_cpu": "~3 min", "colab": "🟩",
+                         "download": "⬜ Under 10 MB", "ram": "~3.7 GB", "keys": "None", "api_cost": ""},
+               "details_md": "<details>\n<summary>System Requirements</summary>\n\n- x\n\n</details>",
+               "requirements": {"gpu": "optional", "colab": {"status": "free"}, "keys": []}}
+        numbers = self._numbers()
+        if not numbers:
+            self.skipTest("the test chapter has no numbered sections")
+        html = self._table({numbers[0]: day})
+        self.assertIn("🟩 3.6 GiB", html)
 
 
 @override_settings(STORAGES=PLAIN_STATIC)
