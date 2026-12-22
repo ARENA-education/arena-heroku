@@ -450,6 +450,16 @@ def _fence(text: str, info: str) -> str:
     return f"{fence}{info}\n{text}\n{fence}"
 
 
+def new_lines(item: dict) -> list[str]:
+    """The lines an edit puts in place of its block's lines: none, if its text is empty (the edit removes them)."""
+    return item["replacement"].split("\n") if item["replacement"] else []
+
+
+def _suggestion(lines: list[str]) -> str:
+    """A suggestion block. With nothing in it, GitHub removes the lines it is on."""
+    return _fence("\n".join(lines), "suggestion") if lines else "```suggestion\n```"
+
+
 def _quote(text: str) -> str:
     return "\n".join("> " + line for line in text.strip().splitlines())
 
@@ -469,11 +479,10 @@ def build_comment(item: dict, where: dict) -> dict:
     if item.get("body"):
         parts.append(item["body"].strip())
 
-    new = item.get("replacement")
-    new_lines = new.split("\n") if new is not None else None
-    is_suggestion = item["kind"] == "suggestion" and new_lines is not None and new_lines != lines
+    new = new_lines(item) if item.get("replacement") is not None else None
+    is_suggestion = item["kind"] == "suggestion" and new is not None and new != lines
     if is_suggestion:
-        a, b, c, d = changed_span(lines, new_lines)
+        a, b, c, d = changed_span(lines, new)
         span = (a, b - 1)
     elif item.get("quote") and (found := quote_lines(lines, item["quote"])):
         span = found
@@ -486,7 +495,7 @@ def build_comment(item: dict, where: dict) -> dict:
     first, last = base + span[0], base + span[1]
     if where["anchored"] and in_one_hunk(hunks, first, last):
         if is_suggestion:
-            parts.append(_fence("\n".join(new_lines[c:d]), "suggestion"))
+            parts.append(_suggestion(new[c:d]))
         comment = {"path": where["path"], "line": last, "side": "RIGHT", "body": "\n\n".join(parts)}
         if first != last:
             comment.update(start_line=first, start_side="RIGHT")
@@ -496,7 +505,7 @@ def build_comment(item: dict, where: dict) -> dict:
     header = f"**Lines {first}–{last}**" if first != last else f"**Line {first}**"
     if is_suggestion:
         diff = "".join(difflib.unified_diff(
-            [l + "\n" for l in lines], [l + "\n" for l in new_lines], n=2, lineterm="\n"
+            [l + "\n" for l in lines], [l + "\n" for l in new], n=2, lineterm="\n"
         ))
         diff = "\n".join(l for l in diff.splitlines() if not l.startswith(("---", "+++")))
         parts.append("Suggested change (outside this PR's diff, so it can't be a one-click suggestion):\n\n"
@@ -532,13 +541,50 @@ def reveal(text: str) -> str:
     return _HIDDEN_RE.sub(name, text)
 
 
+MAX_REPORT = 400_000
+
+
+def report_of(raw: str) -> str:
+    """What a preview page sent, as text for the box on a page that says it couldn't be posted: to copy into a
+    report of a fault. A draft that is JSON is laid out, with the characters that wouldn't show (and any that
+    can't be sent) written as \\u escapes, so it is still the same JSON; anything else is shown as it came, with
+    those characters named. Cut at a length."""
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    try:
+        text = json.dumps(json.loads(raw), ensure_ascii=False, indent=1)
+    except (ValueError, RecursionError):
+        text = reveal(raw[: 2 * MAX_REPORT]).encode("utf-8", "replace").decode("utf-8")
+    else:
+        def escaped(match: re.Match) -> str:
+            code = ord(match.group(0))
+            if code < 0x10000:
+                return f"\\u{code:04x}"
+            code -= 0x10000
+            return f"\\u{0xD800 + (code >> 10):04x}\\u{0xDC00 + (code & 0x3FF):04x}"
+
+        text = re.sub("[\ud800-\udfff]", escaped, _HIDDEN_RE.sub(escaped, text))
+    if len(text) > MAX_REPORT:
+        text = text[:MAX_REPORT] + f"\n… ({len(text) - MAX_REPORT} more characters, not shown)"
+    return text
+
+
+def _refused(request, pr: int, error: str, status: int = 400):
+    """The page that says nothing was posted (or committed) and why, with the way back to the preview, and what the
+    preview sent in a box to copy."""
+    return render(request, "previews/review_result.html", {
+        "error": error, "pr": pr, "back_url": _safe_back_url(request, request.POST.get("back", "")),
+        "report": report_of(request.POST.get("draft", "")),
+    }, status=status)
+
+
 def display(item: dict, planned: dict) -> dict:
     """How the confirmation page shows one comment: its lines, what it says, and the change it suggests."""
     where = planned["where"]
     lines = planned["lines"]
     diff = []
     if planned["is_suggestion"]:
-        old, new = where["lines"], item["replacement"].split("\n")
+        old, new = where["lines"], new_lines(item)
         a, b, c, d = changed_span(old, new)
         diff = ([(" ", l) for l in old[max(0, a - 1) : a]] + [("-", l) for l in old[a:b]]
                 + [("+", l) for l in new[c:d]] + [(" ", l) for l in old[b : b + 1]])
@@ -630,7 +676,7 @@ def plan_edit(item: dict, where: dict) -> dict:
     """A suggested edit as a text replacement that can be found again in a later version of the file: the lines it
     changes, with up to two unchanged lines either side to tell it apart from other copies of the same text."""
     old = where["lines"]
-    new = item["replacement"].split("\n")
+    new = new_lines(item)
     a, b, c, d = changed_span(old, new)
     base = where["head_start"] if where["anchored"] else where["merged_start"]
     return {
@@ -813,11 +859,11 @@ def _moved(context: ReviewContext, items: list[dict]) -> list[str]:
 
 
 def _moved_page(request, pr: int, gone: list[str]):
-    return render(request, "previews/review_result.html", {
-        "error": "The pull request has changed the text under " + ("one of your comments" if len(gone) == 1 else
-                 f"{len(gone)} of your comments") + ", so nothing was posted. Open the preview again: it shows "
-                 "them in red, to redo or delete. It was " + "; ".join(reveal(g) for g in gone) + ".",
-        "pr": pr, "back_url": _safe_back_url(request, request.POST.get("back", ""))}, status=409)
+    return _refused(
+        request, pr,
+        "The pull request has changed the text under " + ("one of your comments" if len(gone) == 1 else
+        f"{len(gone)} of your comments") + ", so nothing was posted. Open the preview again: it shows "
+        "them in red, to redo or delete. It was " + "; ".join(reveal(g) for g in gone) + ".", status=409)
 
 
 def _too_many_starts(request, pr: int):
@@ -841,48 +887,42 @@ def start(request, pr: int):
     try:
         draft = parse_draft(request.POST.get("draft", ""))
     except (ValueError, json.JSONDecodeError) as e:
-        return render(request, "previews/review_result.html", {"error": f"That review couldn't be read: {e}", "pr": pr}, status=400)
+        return _refused(request, pr, f"That review couldn't be read: {e}")
     context = _context_for(pr)
     try:
         if (moved := _moved(context, draft["items"])):
             return _moved_page(request, pr, moved)
         planned = [build_comment(item, context.locate(item["path"], item["start"], item["end"])) for item in draft["items"]]
     except Http404:
-        return render(request, "previews/review_result.html",
-                      {"error": "A comment is on a file this preview doesn't have.", "pr": pr}, status=400)
+        return _refused(request, pr, "A comment is on a file this preview doesn't have.")
     except requests.RequestException as e:
         logger.warning("review start for PR #%s: %s", pr, e)
-        return render(request, "previews/review_result.html",
-                      {"error": "Couldn't read the pull request from GitHub. Try again in a minute.", "pr": pr},
-                      status=502)
+        return _refused(request, pr, "Couldn't read the pull request from GitHub. Try again in a minute.", status=502)
     broken = [
         f"{p['where']['path'].rsplit('/', 1)[-1]} line {p['where']['head_start'] or p['where']['merged_start']}: {why}"
         for item, p in zip(draft["items"], planned)
         if item["kind"] == "suggestion" and item.get("replacement") is not None
-        and (why := structure_problem(p["where"]["lines"], item["replacement"].split("\n")))
+        and (why := structure_problem(p["where"]["lines"], new_lines(item)))
     ]
     if broken:
-        return render(request, "previews/review_result.html", {
-            "error": "Some edits would break the page, so nothing was posted. Open each one in the preview and redo "
-                     "it (Edit), or delete it: " + "; ".join(broken), "pr": pr}, status=400)
+        return _refused(request, pr, "Some edits would break the page, so nothing was posted. Open each one in the "
+                        "preview and redo it (Edit), or delete it: " + "; ".join(broken))
     # An edit that changes nothing and says nothing would be an empty comment; one that changes a very long block
     # all over can be more than GitHub takes in one comment
     for item, p in zip(draft["items"], planned):
         where = f"{p['where']['path'].rsplit('/', 1)[-1]} line {p['lines'][0]}"
         if item["kind"] == "suggestion" and not p["is_suggestion"] and not item.get("body", "").strip():
-            return render(request, "previews/review_result.html", {
-                "error": f"The edit at {where} doesn't change anything. Delete it in the preview, or change the text.",
-                "pr": pr, "back_url": _safe_back_url(request, request.POST.get("back", ""))}, status=400)
+            return _refused(request, pr, f"The edit at {where} doesn't change anything. Delete it in the preview, or "
+                            "change the text.")
         if len(p["comment"]["body"]) > MAX_COMMENT:
-            return render(request, "previews/review_result.html", {
-                "error": f"The edit at {where} changes too much to post as one comment. Make it as two or more "
-                         "smaller edits.",
-                "pr": pr, "back_url": _safe_back_url(request, request.POST.get("back", ""))}, status=400)
+            return _refused(request, pr, f"The edit at {where} changes too much to post as one comment. Make it as "
+                            "two or more smaller edits.")
     review_id = secrets.token_urlsafe(16)
     nonce = secrets.token_urlsafe(24)
     cache.set(_pending_key(review_id), {
         "pr": pr, "head_sha": context.head_sha, "summary": draft["summary"],
         "comments": [{"mode": p["mode"], "comment": p["comment"]} for p in planned], "nonce": nonce,
+        "back": _safe_back_url(request, request.POST.get("back", "")), "report": report_of(request.POST.get("draft", "")),
     }, REVIEW_TTL)
     response = render(request, "previews/review_confirm.html", {
         "pr": pr,
@@ -918,10 +958,10 @@ def commit_start(request, pr: int):
     try:
         draft = parse_draft(request.POST.get("draft", ""))
     except (ValueError, json.JSONDecodeError) as e:
-        return render(request, "previews/review_result.html", {"error": f"Those edits couldn't be read: {e}", "pr": pr}, status=400)
+        return _refused(request, pr, f"Those edits couldn't be read: {e}")
     items = [i for i in draft["items"] if i["kind"] == "suggestion" and i.get("replacement") is not None]
     if not items:
-        return render(request, "previews/review_result.html", {"error": "There are no edits to commit.", "pr": pr}, status=400)
+        return _refused(request, pr, "There are no edits to commit.")
     context = _context_for(pr)
     try:
         if (moved := _moved(context, items)):
@@ -930,7 +970,7 @@ def commit_start(request, pr: int):
         located = [(i, context.locate(i["path"], i["start"], i["end"])) for i in items]
         edits = [plan_edit(i, w) for i, w in located]
         broken = [f"{w['path'].rsplit('/', 1)[-1]} line {w['head_start'] or w['merged_start']}: {why} (redo or delete it)"
-                  for i, w in located if (why := structure_problem(w["lines"], i["replacement"].split("\n")))]
+                  for i, w in located if (why := structure_problem(w["lines"], new_lines(i)))]
         files = []
         for path in sorted({e["path"] for e in edits}):
             old = "\n".join(context.sources(path)[1])
@@ -938,13 +978,10 @@ def commit_start(request, pr: int):
             files.append({"path": path, "file": path.rsplit("/", 1)[-1], "problems": problems,
                           "diff": [(sign, reveal(line)) for sign, line in file_diff(path, old, new)]})
     except Http404:
-        return render(request, "previews/review_result.html",
-                      {"error": "An edit is on a file this preview doesn't have.", "pr": pr}, status=400)
+        return _refused(request, pr, "An edit is on a file this preview doesn't have.")
     except (requests.RequestException, KeyError, TypeError) as e:
         logger.warning("commit start for PR #%s: %s", pr, e)
-        return render(request, "previews/review_result.html",
-                      {"error": "Couldn't read the pull request from GitHub. Try again in a minute.", "pr": pr},
-                      status=502)
+        return _refused(request, pr, "Couldn't read the pull request from GitHub. Try again in a minute.", status=502)
     problems = broken + [p for f in files for p in f["problems"]]
     names = sorted({f["file"] for f in files})
     message = f"Edit {', '.join(names)} from the website preview"
@@ -955,6 +992,7 @@ def commit_start(request, pr: int):
         cache.set(_pending_key(review_id), {
             "kind": "commit", "pr": pr, "edits": edits, "message": message, "nonce": nonce, "back": back,
             "head_repo": (head.get("repo") or {}).get("full_name", ""), "head_ref": head.get("ref", ""),
+            "report": report_of(request.POST.get("draft", "")),
         }, REVIEW_TTL)
     response = render(request, "previews/review_commit_confirm.html", {
         "hidden_characters": any(_HIDDEN_RE.search(i["replacement"]) for i in items),
@@ -1158,7 +1196,8 @@ def github_callback(request):
     pr_url = f"{web_url()}/{repo()}/pull/{pending['pr']}"
     if request.GET.get("error") or not request.GET.get("code"):
         return render(request, "previews/review_result.html",
-                      {"error": "GitHub sign-in was cancelled, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url})
+                      {"error": "GitHub sign-in was cancelled, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url,
+                       "back_url": pending.get("back", ""), "report": pending.get("report", "")})
     try:
         resp = requests.post(f"{web_url()}/login/oauth/access_token", headers={"Accept": "application/json"}, timeout=10,
                              data={
@@ -1173,7 +1212,8 @@ def github_callback(request):
         token = None
     if not token:
         return render(request, "previews/review_result.html",
-                      {"error": "GitHub didn't accept the sign-in, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url})
+                      {"error": "GitHub didn't accept the sign-in, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url,
+                       "back_url": pending.get("back", ""), "report": pending.get("report", "")})
     if pending.get("kind") == "commit":
         try:
             result = _commit(token, pending)
@@ -1190,6 +1230,7 @@ def github_callback(request):
         return _show_result(pending, {
             "pr": pending["pr"], "pr_url": pr_url, "commit": result, "n_edits": len(pending["edits"]),
             "errors": result["errors"], "back_url": back, "done": True,
+            "report": pending.get("report", "") if result["errors"] else "",
         })
     try:
         result = _post_review(token, pending)
@@ -1202,6 +1243,7 @@ def github_callback(request):
     return _show_result(pending, {
         "pr": pending["pr"], "pr_url": pr_url, "review_url": result["url"], "posted": result["posted"],
         "errors": result["errors"], "total": len(pending["comments"]), "done": True,
+        "back_url": pending.get("back", ""), "report": pending.get("report", "") if result["errors"] else "",
     })
 
 

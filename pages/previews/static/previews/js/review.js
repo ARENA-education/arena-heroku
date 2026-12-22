@@ -242,7 +242,8 @@
     if (toolbar.contains(ev.target)) return;
     if (selBubble.classList.contains("rv-visible")) return;
     var block = ev.target.closest && ev.target.closest("[data-rv-cell]");
-    if (block && article.contains(block) && !ev.target.closest(".rv-card")) {
+    // (a block that one of your edits removes is changed from that edit's card, not edited again)
+    if (block && article.contains(block) && !ev.target.closest(".rv-card") && !block.classList.contains("rv-removed")) {
       setHover(cells[+block.getAttribute("data-rv-cell")] || null);
     } else if (!ev.target.closest || (!ev.target.closest(".rv-toolbar") && !ev.target.closest(".rv-card"))) {
       setHover(null);
@@ -300,6 +301,8 @@
     return sourceCache[key];
   }
 
+  // The lines an edit puts in place of its block's: none, if its text is empty (as review.py's new_lines)
+  function newLines(text) { return text === "" ? [] : text.split("\n"); }
   // The same span as review.py's changed_span: old[a:b] -> new[c:d], common ends left out.
   function changedSpan(oldL, newL) {
     var p = 0;
@@ -470,7 +473,7 @@
       if (!source) return;
       if (!inPlace) { setChip(source.anchored && source.in_diff ? "good" : "warn"); return; }
       if (!ed) return;
-      var oldL = source.lines, newL = ed.getValue().replace(/\s+$/, "").split("\n");
+      var oldL = source.lines, newL = newLines(ed.getValue().replace(/\s+$/, ""));
       var base = source.head_start || source.merged_start;
       if (newL.join("\n") === oldL.join("\n").replace(/\s+$/, "")) { setChip("unchanged"); }
       else {
@@ -534,7 +537,9 @@
           wrap: !code && src.lines.some(function (l) { return l.length > 90; }),
           firstLine: base,
           isPrLine: function (k) { return !!src.anchored && inOneHunk(src.hunks, base + k, base + k); },
-          onChange: update,
+          // (after each repaint, which in a very long block waits for a pause in the typing: the caret is
+          // looked for among the lines as painted)
+          onChange: function () { update(); reveal(); },
         });
         opened = ed.getValue();
         slot.innerHTML = "";
@@ -684,9 +689,10 @@
     if (item.kind === "suggestion" && item.replacement != null) {
       if (inPlace) {
         var src = el("details", "rv-source");
-        src.appendChild(el("summary", null, item.showOriginal ? "Your edit" : item.cellType === "code"
-          ? "Shown above, with your changes marked · only the changes" : "Shown above as it will read · source"));
-        src.appendChild(editView(item, item.cellType === "code" && !item.showOriginal));
+        src.appendChild(el("summary", null, item.replacement === "" ? "Your edit removes this part · what it was"
+          : item.showOriginal ? "Your edit" : item.cellType === "code"
+            ? "Shown above, with your changes marked · only the changes" : "Shown above as it will read · source"));
+        src.appendChild(editView(item, item.cellType === "code" && !item.showOriginal && item.replacement !== ""));
         card.appendChild(src);
       } else {
         card.appendChild(editView(item));
@@ -929,6 +935,7 @@
     if (!article) return;
     article.querySelectorAll(".rv-pending, .rv-thread, .rv-edited").forEach(function (c) { c.remove(); });
     article.querySelectorAll(".rv-replaced").forEach(function (e) { e.classList.remove("rv-replaced"); });
+    article.querySelectorAll(".rv-removed").forEach(function (e) { e.classList.remove("rv-removed"); });
     if (threads) {
       threads.threads.forEach(function (t) {
         var cell = cellAt(t.path, t.merged_line);
@@ -955,7 +962,9 @@
   function renderItem(item) {
       var cell = placeItem(item);
       if (!cell) return;
-      if (shownInPlace(item) && !item.showOriginal && item.cellType === "code") {
+      if (shownInPlace(item) && !item.showOriginal && item.replacement === "") {
+        cell.els.forEach(function (e) { e.classList.add("rv-removed"); });
+      } else if (shownInPlace(item) && !item.showOriginal && item.cellType === "code") {
         var code = el("div", "rv-card rv-edited rv-edited-code");
         var full = window.arenaReviewEditor.diffView({
           original: item.original, text: item.replacement, mode: "python", firstLine: item.start, context: "all", marks: highlight,
@@ -1069,7 +1078,8 @@
         a.title = item.conflict ? "The pull request has changed this part: click to go to it and redo or delete your edit" : "";
         a.appendChild(el("span", "rv-panel-kind", item.conflict ? "Conflict" : item.kind === "suggestion" ? "Edit" : "Comment"));
         a.appendChild(el("span", "rv-panel-file", fileName(item.path) + " · L" + item.start));
-        var text = (item.body || item.replacement || "").replace(/\s+/g, " ").slice(0, 80);
+        var text = (item.body || item.replacement || (item.kind === "suggestion" ? "(removes this part)" : ""))
+          .replace(/\s+/g, " ").slice(0, 80);
         a.appendChild(el("span", "rv-panel-snippet", text));
         a.addEventListener("click", function () {
           var card = article && article.querySelector('[data-rv-item="' + item.id + '"]');
@@ -1254,7 +1264,9 @@
         // With what its block was (hash, original): the site places it by that, not by line numbers that may be
         // from before the pull request's last push
         var o = { kind: i.kind, path: i.path, start: i.start, end: i.end };
-        ["body", "quote", "replacement", "hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
+        ["body", "quote", "hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
+        // (an edit's text goes even when it is empty: that edit removes its block)
+        if (i.kind === "suggestion" && typeof i.replacement === "string") o.replacement = i.replacement;
         return o;
       }),
     };

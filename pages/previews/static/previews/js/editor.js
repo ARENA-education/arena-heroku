@@ -315,6 +315,8 @@
     function paint() {
       var text = ta.value, lines = text.split("\n");
       var diff = diffLines(original, lines);
+      // Emptied: every line is removed, and the one empty line the box shows is not a line of yours
+      if (text === "") diff = { lines: [{ orig: -2, was: null, cut: [] }], tail: original.slice() };
       var tokens = byLine(tokenize(text, opts.mode));
       var html = [], nums = [], counts = { added: 0, changed: 0, removed: diff.tail.length };
       for (var j = 0; j < lines.length; j++) {
@@ -325,7 +327,7 @@
           cls += " rv-ed-mine"; mark = " rv-ed-mine rv-ed-has-was"; counts.changed++;
           range = changedChars(d.was, lines[j]);
           if (range[0] >= range[1]) range = null;
-        } else { cls += " rv-ed-mine"; mark = " rv-ed-mine"; counts.added++; }
+        } else if (d.orig === -1) { cls += " rv-ed-mine"; mark = " rv-ed-mine"; counts.added++; }
         counts.removed += d.cut.length;
         if (d.cut.length) { cls += " rv-ed-cut-above"; mark += " rv-ed-cut-above"; }
         var last = j === lines.length - 1 && diff.tail.length;
@@ -507,7 +509,8 @@
    * Removed lines are rows of their own here, in red, above what replaced them.
    */
   function diffView(opts) {
-    var before = opts.original.split("\n"), after = opts.text.split("\n");
+    // (an edit with no text at all removes its block: no lines, rather than one empty line)
+    var before = opts.original.split("\n"), after = opts.text === "" ? [] : opts.text.split("\n");
     var marks = opts.marks !== false, all = opts.context === "all" || !marks;
     var diff = diffLines(before, after);
     var tokens = byLine(tokenize(opts.text, opts.mode));

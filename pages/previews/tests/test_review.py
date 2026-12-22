@@ -103,6 +103,29 @@ class LocateAndBuildTests(SimpleTestCase):
         self.assertIn("-Light travels in **straight** lines.\n+Light travels in straight lines.", body)
         self.assertIn("<!-- arena-preview: L6-L6 -->", body)
 
+    def test_an_edit_with_no_text_removes_its_block(self):
+        """Emptying the editor is an edit: the block's lines go. GitHub removes the lines a suggestion with nothing
+        in it is on (the review of a draft with such an edit was refused: "an edit needs a change")."""
+        where = context().locate(MASTER, 5, 9)
+        planned = review.build_comment({"kind": "suggestion", "replacement": ""}, where)
+        self.assertTrue(planned["is_suggestion"])
+        self.assertEqual((planned["mode"], planned["lines"]), ("line", (4, 6)))
+        self.assertEqual(planned["comment"]["body"], "```suggestion\n```")
+        self.assertEqual((planned["comment"]["start_line"], planned["comment"]["line"]), (4, 6))
+        shown = review.display({"kind": "suggestion", "replacement": ""}, planned)
+        self.assertEqual([sign for sign, _ in shown["diff"]], ["-", "-", "-"], "removed lines, and nothing put in")
+        # outside the PR's diff: the change to make by hand has only removed lines
+        outside = review.build_comment({"kind": "suggestion", "replacement": ""}, context(patch="@@ -40,2 +40,3 @@\n").locate(MASTER, 5, 9))
+        self.assertEqual(outside["mode"], "file")
+        changed = [l for l in outside["comment"]["body"].split("\n") if l[:1] in "+-" and l[1:].strip()]
+        self.assertEqual(changed, ["-# Rays", "-Light travels in **straight** lines."])
+
+    def test_removing_some_lines_of_a_block_is_a_suggestion_with_nothing_in_it(self):
+        where = context().locate(MASTER, 5, 9)
+        planned = review.build_comment({"kind": "suggestion", "replacement": "# Rays\n"}, where)
+        self.assertEqual((planned["mode"], planned["lines"]), ("line", (6, 6)))
+        self.assertEqual(planned["comment"]["body"], "```suggestion\n```")
+
     def test_suggestion_whose_text_has_fences_gets_a_longer_fence(self):
         where = context().locate(MASTER, 5, 9)
         item = {"kind": "suggestion", "replacement": "# Rays\n\n```python\nx\n```"}
@@ -138,6 +161,13 @@ class ParseDraftTests(SimpleTestCase):
 
     def test_good_draft(self):
         self.assertEqual(review.parse_draft(self.draft())["items"][0]["path"], MASTER)
+
+    def test_an_edit_may_have_no_text(self):
+        """It removes its block. (An edit with no "replacement" at all, and nothing said, is still refused.)"""
+        item = review.parse_draft(self.draft(kind="suggestion", body="", replacement="", original="A paragraph."))["items"][0]
+        self.assertEqual(item["replacement"], "")
+        with self.assertRaisesMessage(ValueError, "an edit needs a change"):
+            review.parse_draft(self.draft(kind="suggestion", body=""))
 
     def test_bad_drafts(self):
         for bad in [
@@ -381,6 +411,13 @@ class CommitPlanningTests(SimpleTestCase):
     def test_cell_type(self):
         self.assertEqual(self.where()["cell_type"], "markdown")
         self.assertEqual(review.cell_type_at(MERGED, 15), "code")
+
+    def test_an_edit_with_no_text_takes_its_lines_out_of_the_file(self):
+        edit = review.plan_edit({"replacement": ""}, self.where())
+        self.assertEqual((edit["old"], edit["new"]), (["# Rays", "", "Light travels in **straight** lines."], []))
+        new, problems = review.apply_edits("\n".join(HEAD), [edit])
+        self.assertEqual(problems, [])
+        self.assertEqual(new.split("\n"), HEAD[:3] + HEAD[6:])
 
     def test_edit_applies_where_its_text_is_even_after_lines_moved(self):
         edit = review.plan_edit({"replacement": "# Rays\n\nLight travels in straight lines."}, self.where())

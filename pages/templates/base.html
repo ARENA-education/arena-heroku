@@ -400,6 +400,9 @@
       </div>
     </footer>
 
+    {% comment %}The pages that sign you in to GitHub and post for you (pages/previews) empty this block: no script
+    from another site runs there, and they show the text itself, its maths as it was typed.{% endcomment %}
+    {% block math_scripts %}
     <!-- KaTeX for LaTeX rendering -->
     <script
       defer
@@ -411,6 +414,7 @@
       src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"
       crossorigin="anonymous"
     ></script>
+    {% endblock %}
     <script>
       // KaTeX configuration
       var katexOptions = {

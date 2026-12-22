@@ -2,6 +2,7 @@
 every test here is a hole that was open, or a defence that has to stay."""
 
 import json
+import re
 import os
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
@@ -100,6 +101,71 @@ class PathTests(SimpleTestCase):
                      "infrastructure/chapters/a/master_x.py?ref=main", "infrastructure/chapters/a/master_x.py#x",
                      "infrastructure/chapters/a%2F..%2F/master_x.py"):
             self.assertIsNone(ok(path), path)
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class ReportTests(Flow):
+    """A page that says nothing was posted shows what the preview sent, in a box to copy into a report of a fault
+    (the review that was refused with "an edit needs a change" had to be dug out of the browser by hand)."""
+
+    REMOVAL = {"kind": "suggestion", "path": MASTER, "start": 5, "end": 9}  # no "replacement": refused
+
+    def test_a_refused_review_shows_what_was_sent_and_the_way_back(self):
+        resp = self.start([self.REMOVAL, {**COMMENT, "body": "Is <b>this</b> right? τ"}])
+        self.assertContains(resp, "an edit needs a change", status_code=400)
+        self.assertContains(resp, "What you were submitting", status_code=400)
+        self.assertContains(resp, 'data-copy="review-report-text"', status_code=400)
+        self.assertContains(resp, 'href="/pr-preview/pr-7/x/"', status_code=400)
+        self.assertEqual(json.loads(resp.context["report"]), {"items": [self.REMOVAL, {**COMMENT, "body": "Is <b>this</b> right? τ"}]})
+        html = resp.content.decode()
+        self.assertIn("Is &lt;b&gt;this&lt;/b&gt; right? τ", html, "as text: its markup escaped, its letters as they are")
+        self.assertNotIn("<b>this</b>", html)
+
+    def test_what_was_sent_is_shown_with_nothing_hidden_in_it(self):
+        """Characters that don't show (here one that reverses the text after it, and an invisible tag letter) are
+        written as escapes: the box reads as what it is, and is still the same JSON."""
+        sent = {"items": [self.REMOVAL, {**COMMENT, "body": "safe\u202eevil \U000e0041"}]}
+        resp = self.client.post("/review/pr-7/start/", {"draft": json.dumps(sent, ensure_ascii=False)})
+        report = resp.context["report"]
+        self.assertIn("safe\\u202eevil \\udb40\\udc41", report)
+        self.assertIsNone(review._HIDDEN_RE.search(report))
+        self.assertEqual(json.loads(report), sent)
+
+    def test_what_cannot_be_read_is_shown_as_it_came_cut_to_a_length(self):
+        for raw, expect in [("not json <script>alert(1)</script>", "not json &lt;script&gt;alert(1)&lt;/script&gt;"),
+                            ('{"items": [{"kind": "comment", "body": "\\ud800"', "\\ud800"),
+                            ("x\u202ey", "x⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧y")]:
+            resp = self.client.post("/review/pr-7/start/", {"draft": raw})
+            self.assertContains(resp, expect, status_code=400)
+            self.assertNotIn("<script>alert", resp.content.decode())
+        half = '{"items":[{"kind":"comment","path":"%s","start":5,"end":9,"body":"\\ud800"}]}' % MASTER
+        resp = self.client.post("/review/pr-7/start/", {"draft": half})
+        self.assertEqual(resp.status_code, 400, "half a surrogate pair can't be sent as it is: it is shown as an escape")
+        self.assertIn("\\ud800", resp.context["report"])
+        resp.content.decode("utf-8")
+        long = review.report_of("z" * (review.MAX_REPORT + 500))
+        self.assertTrue(long.endswith("(500 more characters, not shown)") and len(long) < review.MAX_REPORT + 100)
+        self.assertEqual(review.report_of(""), "")
+
+    def test_a_review_that_can_be_posted_has_no_such_box(self):
+        self.assertNotContains(self.start(), "What you were submitting")
+
+    def test_a_review_github_refuses_shows_it_too(self):
+        confirm = self.start([COMMENT])
+        auth = self.client.post(f"/review/{confirm.context['review_id']}/authorize/")
+        state = parse_qs(urlsplit(auth["Location"]).query)["state"][0]
+        cancelled = self.client.get("/review/github/callback/", {"error": "access_denied", "state": state})
+        self.assertContains(cancelled, "GitHub sign-in was cancelled")
+        self.assertContains(cancelled, "What you were submitting")
+        self.assertEqual(json.loads(cancelled.context["report"]), {"items": [COMMENT]})
+        self.assertContains(cancelled, 'href="/pr-preview/pr-7/x/"')
+
+    def test_a_review_that_was_posted_has_none(self):
+        landed, _ = self.finish(self.start([COMMENT]))
+        done = self.client.get(landed["Location"])
+        self.assertContains(done, "Posted 1 comment")
+        self.assertNotContains(done, "What you were submitting")
+        self.assertContains(done, 'href="/pr-preview/pr-7/x/"', msg_prefix="with the way back to the preview")
 
 
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
@@ -269,8 +335,14 @@ class SignInTests(Flow):
             html = page.content.decode()
             for outside in ("statcounter", "mermaid", "autofocus"):
                 self.assertNotIn(outside, html)
+            # Every script is the site's own. (The maths renderer, from a CDN, used to load here: it also drew
+            # the $...$ in an edit as maths, on a page that says it shows exactly what will be posted.)
+            sources = re.findall(r"<script[^>]*\ssrc=[\"']([^\"']+)", html)
+            self.assertEqual([src for src in sources if not src.startswith("/static/")], [])
         with mock.patch("pages.views.get_all_chapters", return_value=[]):
-            self.assertContains(self.client.get("/faq/"), "statcounter", msg_prefix="the site's own pages are as before")
+            faq = self.client.get("/faq/")
+            self.assertContains(faq, "statcounter", msg_prefix="the site's own pages are as before")
+            self.assertContains(faq, "katex.min.js", msg_prefix="the site's own pages are as before")
 
     def test_the_result_has_its_own_address_without_githubs_code(self):
         landed, _ = self.finish(self.start())
