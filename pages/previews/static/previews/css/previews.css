@@ -299,6 +299,16 @@ html.diff-unsync .diff-col-head {
     --rv-good-soft: rgba(21, 128, 61, 0.1);
     --rv-warn: #b45309;
     --rv-warn-soft: rgba(180, 83, 9, 0.1);
+    /* What changed, in the editor and in an edit shown on the page. The pull request's own changes are pale; yours
+       are stronger, so the two can be told apart at a glance. */
+    --rv-pr-line: rgba(34, 197, 94, 0.13);
+    --rv-mine: rgba(22, 163, 74, 0.3);
+    --rv-mine-strong: rgba(22, 163, 74, 0.55);
+    --rv-mine-edge: #15803d;
+    --rv-gone: rgba(220, 38, 38, 0.24);
+    --rv-gone-edge: #dc2626;
+    --rv-mine-page: rgba(22, 163, 74, 0.62);  /* words you added or removed, in an edit shown as it will read */
+    --rv-gone-page: rgba(220, 38, 38, 0.36);
 }
 
 [data-theme="dark"] {
@@ -310,6 +320,14 @@ html.diff-unsync .diff-col-head {
     --rv-good-soft: rgba(74, 222, 128, 0.1);
     --rv-warn: #fbbf24;
     --rv-warn-soft: rgba(251, 191, 36, 0.1);
+    --rv-pr-line: rgba(74, 222, 128, 0.1);
+    --rv-mine: rgba(34, 197, 94, 0.3);
+    --rv-mine-strong: rgba(34, 197, 94, 0.58);
+    --rv-mine-edge: #4ade80;
+    --rv-gone: rgba(239, 68, 68, 0.3);
+    --rv-gone-edge: #f87171;
+    --rv-mine-page: rgba(34, 197, 94, 0.62);
+    --rv-gone-page: rgba(239, 68, 68, 0.42);
 }
 
 .rv-article {
@@ -485,74 +503,6 @@ html.diff-unsync .diff-col-head {
 .rv-panel textarea:focus {
     outline: 2px solid var(--rv-accent-soft);
     border-color: var(--rv-accent);
-}
-
-.rv-editor-wrap {
-    display: flex;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    background: var(--color-bg-secondary);
-    overflow: hidden;
-}
-
-.rv-editor-wrap:focus-within {
-    border-color: var(--rv-accent);
-    outline: 2px solid var(--rv-accent-soft);
-}
-
-.markdown-content .rv-gutter {
-    flex: none;
-    margin: 0;
-    padding: 8px 8px 8px 10px;
-    overflow: hidden;
-    border: 0;
-    border-right: 1px solid var(--color-border);
-    border-radius: 0;
-    background: var(--color-bg-tertiary);
-    color: var(--color-text-muted);
-    font: 0.8125rem/1.55 var(--font-mono);
-    text-align: right;
-    user-select: none;
-}
-
-.rv-gutter-diff {
-    display: inline-block;
-    margin: 0 -8px 0 -10px;
-    padding: 0 8px 0 10px;
-    background: var(--rv-good-soft);
-    color: var(--rv-good);
-    font-weight: 600;
-}
-
-.rv-card .rv-editor-wrap textarea.rv-editor {
-    flex: 1;
-    min-width: 0;
-    border: 0;
-    border-radius: 0;
-    outline: none;
-    background: transparent;
-    font: 0.8125rem/1.55 var(--font-mono);
-    white-space: pre;
-    overflow-wrap: normal;
-    overflow-x: auto;
-}
-
-.rv-legend {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-top: 4px;
-    color: var(--color-text-muted);
-    font-size: 0.75rem;
-}
-
-.rv-legend-swatch {
-    display: inline-block;
-    width: 10px;
-    height: 10px;
-    border-radius: 2px;
-    background: var(--rv-good-soft);
-    border: 1px solid var(--rv-good);
 }
 
 .markdown-content .rv-quote {
@@ -975,10 +925,6 @@ html.diff-unsync .diff-col-head {
     color: #dc2626;
 }
 
-.rv-card .rv-editor-wrap textarea.rv-editor.rv-editor-prose {
-    white-space: pre-wrap;
-    overflow-x: hidden;
-}
 
 .rv-banner-hint {
     display: inline-flex;
@@ -1045,19 +991,19 @@ html.diff-unsync .diff-col-head {
 /* Changes inside an edit shown in place (review.js markChanges) */
 .markdown-content ins.rv-ins {
     text-decoration: none;
-    background: rgba(34, 197, 94, 0.25);
+    background: var(--rv-mine-page);
+    box-shadow: inset 0 -2px 0 var(--rv-mine-edge);
     border-radius: 2px;
 }
 .markdown-content del.rv-del {
-    background: rgba(239, 68, 68, 0.18);
+    background: var(--rv-gone-page);
     color: var(--color-text-secondary);
     text-decoration: line-through;
-    text-decoration-color: rgba(220, 38, 38, 0.7);
+    text-decoration-color: var(--rv-gone-edge);
+    text-decoration-thickness: 1.5px;
     border-radius: 2px;
     margin-right: 0.15em;
 }
-[data-theme="dark"] .markdown-content ins.rv-ins { background: rgba(74, 222, 128, 0.25); }
-[data-theme="dark"] .markdown-content del.rv-del { background: rgba(248, 113, 113, 0.2); }
 .rv-card-toggle { display: inline-flex; align-items: center; gap: 4px; color: var(--color-text-secondary); font-size: 0.8125rem; cursor: pointer; }
 
 .rv-panel-backup { display: flex; gap: 14px; margin: 2px 0 6px; font-size: 0.8125rem; }
@@ -1093,3 +1039,233 @@ html.diff-unsync .diff-col-head {
 .rv-comment-body .blob-code-addition .x { background: rgba(34, 197, 94, 0.35); border-radius: 2px; }
 /* GitHub calls the suggestion box "diff-view", like our own two-column diff view: keep it one column */
 .rv-comment-body .js-suggested-changes-blob.diff-view { display: block; grid-template-columns: none; gap: 0; width: auto; }
+
+/* ------------------------------------------------------------------ The editor that takes a block's place (editor.js)
+   A textarea lies exactly over a copy of its text, and the copy has the colours. Whatever decides where a character
+   sits is the same for both: the font, its size, the line height, the padding, how lines wrap. */
+.rv-article .rv-editing { display: none !important; }
+
+.markdown-content .rv-composer.rv-inplace { margin: 6px -12px 14px; padding: 0 12px 0; }
+.rv-composer.rv-inplace .rv-card-head {
+    position: sticky;
+    top: var(--header-height);
+    z-index: 3;
+    margin: 0 -12px 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--color-border);
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+    background: var(--color-surface);
+}
+.rv-composer-foot {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    margin: 8px -12px 0;
+    padding: 8px 12px 10px;
+    border-top: 1px solid var(--color-border);
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+    background: var(--color-surface);
+}
+.rv-composer-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 8px 10px; }
+.rv-composer-row textarea.rv-body { flex: 1 1 260px; min-width: 0; min-height: 0; }
+.rv-composer-row .rv-actions { flex: none; margin-top: 0; }
+.markdown-content .rv-composer.rv-inplace { scroll-margin-top: calc(var(--header-height) + 8px); }
+/* (the "Review this PR" button sits where the editor's own buttons are) */
+.rv-editing-open .rv-bar { display: none; }
+.rv-ed-loading { padding: 10px 2px; color: var(--color-text-muted); font-size: 0.8125rem; }
+.rv-ed-tabs { display: inline-flex; gap: 2px; margin-left: 4px; }
+.rv-ed-tab {
+    padding: 1px 9px;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--color-text-secondary);
+    font: 500 0.75rem var(--font-body);
+    cursor: pointer;
+}
+.rv-ed-tab[aria-pressed="true"] { border-color: var(--rv-accent); background: var(--rv-accent-soft); color: var(--rv-accent); }
+
+.rv-ed {
+    position: relative;
+    display: flex;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-secondary);
+    font: 0.8125rem/1.55 var(--font-mono);
+    font-variant-ligatures: none;
+}
+.rv-ed:focus-within { border-color: var(--rv-accent); outline: 2px solid var(--rv-accent-soft); }
+
+.rv-ed-gutter {
+    flex: none;
+    padding: 8px 0;
+    border-right: 1px solid var(--color-border);
+    border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-muted);
+    text-align: right;
+    user-select: none;
+}
+.rv-ed-num { position: relative; box-sizing: border-box; min-width: 3.4em; padding: 0 8px 0 10px; white-space: nowrap; }
+.rv-ed-num.rv-ed-pr { background: var(--rv-pr-line); color: var(--rv-good); }
+.rv-ed-num.rv-ed-mine { background: var(--rv-mine-strong); color: var(--color-text); }
+.rv-ed-num button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.rv-ed-num .rv-ed-was { text-decoration: underline dotted; text-underline-offset: 2px; }
+.rv-ed-num .rv-ed-cut {
+    position: absolute;
+    left: 3px;
+    top: -0.62em;
+    z-index: 1;
+    padding: 0 5px;
+    border-radius: 8px;
+    background: var(--rv-gone-edge);
+    color: #fff;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    line-height: 1.25;
+}
+.rv-ed-num .rv-ed-cut.rv-ed-cut-tail { top: auto; bottom: -0.62em; }
+[data-theme="dark"] .rv-ed-num .rv-ed-cut { color: #111; }
+
+.rv-ed-scroll { flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.rv-ed-sizer { position: relative; width: max-content; min-width: 100%; }
+.rv-ed-wrap .rv-ed-scroll { overflow-x: hidden; }
+.rv-ed-wrap .rv-ed-sizer { width: 100%; }
+
+.markdown-content .rv-ed pre.rv-ed-back,
+.rv-ed pre.rv-ed-back {
+    margin: 0;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    overflow: visible;
+    color: var(--color-text);
+    font: inherit;
+    font-variant-ligatures: none;
+    letter-spacing: normal;
+    tab-size: 4;
+    white-space: pre;
+    word-wrap: normal;
+    overflow-wrap: normal;
+    word-break: normal;
+}
+.markdown-content .rv-ed-wrap pre.rv-ed-back,
+.rv-ed-wrap pre.rv-ed-back { white-space: pre-wrap; overflow-wrap: break-word; }
+/* (as wide as the same characters in the textarea: the page's theme gives keywords a weight and comments a slant) */
+.rv-ed pre.rv-ed-back * { font-weight: normal !important; font-style: normal !important; }
+
+.rv-ed-line { min-height: 1.55em; margin: 0 -12px; padding: 0 12px; }
+.rv-ed-line.rv-ed-pr { background: var(--rv-pr-line); }
+.rv-ed-line.rv-ed-mine { background: var(--rv-mine); }
+.rv-ed-line.rv-ed-gone { background: var(--rv-gone); }
+.rv-ed-line.rv-ed-cut-above, .rv-ed-num.rv-ed-cut-above { box-shadow: inset 0 2px 0 var(--rv-gone-edge); }
+.rv-ed-line.rv-ed-cut-below, .rv-ed-num.rv-ed-cut-below { box-shadow: inset 0 -2px 0 var(--rv-gone-edge); }
+.rv-ed-line.rv-ed-cut-above.rv-ed-cut-below, .rv-ed-num.rv-ed-cut-above.rv-ed-cut-below {
+    box-shadow: inset 0 2px 0 var(--rv-gone-edge), inset 0 -2px 0 var(--rv-gone-edge);
+}
+.rv-ed pre.rv-ed-back mark.rv-ed-chars { background: var(--rv-mine-strong); color: inherit; }
+
+.rv-ed .rv-t-directive { color: var(--rv-pending); }
+.rv-ed .rv-t-head { color: var(--rv-accent); }
+.rv-ed .rv-t-code { color: #b91c1c; }
+.rv-ed .rv-t-math { color: #7e22ce; }
+.rv-ed .rv-t-tag { color: #15803d; }
+.rv-ed .rv-t-strong { text-shadow: 0.4px 0 0 currentColor; }
+.rv-ed .rv-t-link { color: var(--rv-accent); }
+.rv-ed .rv-t-url, .rv-ed .rv-t-mark, .rv-ed .rv-t-fence { color: var(--color-text-muted); }
+[data-theme="dark"] .rv-ed .rv-t-code { color: #ce9178; }
+[data-theme="dark"] .rv-ed .rv-t-math { color: #c586c0; }
+[data-theme="dark"] .rv-ed .rv-t-tag { color: #4ec9b0; }
+
+.rv-card .rv-ed textarea.rv-ed-input,
+.rv-card .rv-ed textarea.rv-ed-input:focus {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 0;
+    outline: 0;
+    background: transparent;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    caret-color: var(--color-text);
+    font: inherit;
+    font-variant-ligatures: none;
+    letter-spacing: normal;
+    tab-size: 4;
+    white-space: pre;
+    word-wrap: normal;
+    overflow-wrap: normal;
+    word-break: normal;
+    resize: none;
+    overflow: hidden;
+}
+.rv-card .rv-ed-wrap textarea.rv-ed-input,
+.rv-card .rv-ed-wrap textarea.rv-ed-input:focus { white-space: pre-wrap; overflow-wrap: break-word; }
+.rv-ed textarea.rv-ed-input::selection { background: rgba(37, 99, 235, 0.28); color: transparent; }
+
+.rv-ed-pop {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    z-index: 5;
+    padding: 8px 10px;
+    border: 1px solid var(--rv-gone-edge);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-lg);
+    font-family: var(--font-body);
+}
+.rv-ed-pop-head { display: flex; gap: 12px; margin-bottom: 6px; color: var(--color-text-secondary); font-size: 0.75rem; }
+.rv-ed-pop-head span { margin-right: auto; }
+.markdown-content .rv-ed-pop pre.rv-ed-pop-text,
+.rv-ed-pop pre.rv-ed-pop-text {
+    max-height: 14em;
+    margin: 0;
+    padding: 6px 8px;
+    overflow: auto;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--rv-gone);
+    color: var(--color-text);
+    font: 0.8125rem/1.55 var(--font-mono);
+    white-space: pre;
+}
+
+.rv-ed-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; color: var(--color-text-muted); font-size: 0.75rem; }
+.rv-ed-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.rv-ed-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; }
+.rv-ed-legend .rv-ed-key-pr { background: var(--rv-pr-line); border: 1px solid var(--rv-good); }
+.rv-ed-legend .rv-ed-key-mine { background: var(--rv-mine-strong); border: 1px solid var(--rv-mine-edge); }
+.rv-ed-legend .rv-ed-key-gone { height: 3px; border-radius: 0; background: var(--rv-gone-edge); }
+
+/* An edit read-only: its changes with the lines around them (removed lines are rows of their own) */
+.rv-ed.rv-ed-view { display: block; overflow: auto; margin: 0 0 8px; }
+.rv-ed.rv-ed-view.rv-ed-full { margin: 0; }
+/* In a card: the whole of it, in a box that drags taller or shorter by its corner (never taller than what's in it).
+   Only the changes: a shorter box to start with. */
+.rv-ed.rv-ed-view.rv-ed-box { min-height: 4.7em; max-height: max-content; resize: vertical; }
+.rv-ed.rv-ed-view.rv-ed-folded { height: 26em; max-height: max-content; resize: vertical; }
+.markdown-content .rv-card.rv-edited.rv-edited-code { padding: 0; margin: 0 0 8px; background: transparent; }
+.rv-edited-code .rv-ed { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.rv-ed-view .rv-ed-line { margin: 0 -12px; padding: 0 12px 0 0; white-space: pre; }
+.rv-ed-view .rv-ed-view-num {
+    display: inline-block;
+    width: 3.4em;
+    margin-right: 12px;
+    padding-right: 8px;
+    border-right: 1px solid var(--color-border);
+    color: var(--color-text-muted);
+    text-align: right;
+    user-select: none;
+}
+.rv-ed-view .rv-ed-gone { text-decoration: line-through; text-decoration-color: var(--rv-gone-edge); }
+.rv-ed-view .rv-ed-gone .rv-ed-view-num { text-decoration: none; display: inline-block; }
+.rv-ed-view .rv-ed-fold { margin: 0 -12px; padding: 0 12px; background: var(--color-bg-tertiary); color: var(--color-text-muted); font-family: var(--font-body); font-size: 0.75rem; }
+.rv-ed-view.rv-ed-unchanged { padding: 8px 12px; color: var(--color-text-muted); font-family: var(--font-body); }

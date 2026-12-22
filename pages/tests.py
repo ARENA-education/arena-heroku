@@ -432,6 +432,10 @@ class PrPreviewTests(SimpleTestCase):
         self.assertIn("js/diff.js", html)
         self.assertIn("noindex", html)
 
+    def test_the_editor_is_loaded_before_the_script_that_uses_it(self, *_):
+        html = self.client.get("/pr-preview/pr-7/ch0/01_ray_tracing/").content.decode()
+        self.assertLess(html.index("previews/js/editor.js"), html.index("previews/js/review.js"))
+
     def test_pr_title_is_escaped(self, *_):
         html = self.client.get("/pr-preview/pr-7/ch0/01_ray_tracing/").content.decode()
         self.assertIn("Fix &lt;b&gt;rays&lt;/b&gt;", html)
