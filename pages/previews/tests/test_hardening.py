@@ -185,6 +185,26 @@ class MovedBlockTests(Flow):
             ctx.anchor({"path": MASTER, "start": 3, "end": 3, "hash": self.HASH})
 
 
+class NewFileTests(SimpleTestCase):
+    """A new day's master is a file the PR adds. GitHub's API sends no patch for one as long as that (checked on a
+    5,000-line file: no patch, and line comments and suggestions accepted on any line)."""
+
+    def test_every_line_of_an_added_file_is_in_the_diff(self):
+        ctx = context()
+        ctx._files = {MASTER: {"filename": MASTER, "status": "added"}}  # no "patch"
+        where = ctx.locate(MASTER, 5, 9)
+        self.assertTrue(where["in_diff"])
+        self.assertEqual(where["hunks"], [(where["head_start"], where["head_end"])], "the whole block")
+        planned = review.build_comment({**EDIT}, where)
+        self.assertEqual((planned["mode"], planned["is_suggestion"]), ("line", True), "a one-click suggestion")
+
+    def test_a_changed_file_without_a_patch_is_not_assumed_to_be(self):
+        ctx = context()
+        ctx._files = {MASTER: {"filename": MASTER, "status": "modified"}}
+        self.assertFalse(ctx.locate(MASTER, 5, 9)["in_diff"])
+        self.assertEqual(review.build_comment({**EDIT}, ctx.locate(MASTER, 5, 9))["mode"], "file")
+
+
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
 class InvisibleCharacterTests(Flow):
     def test_reveal(self):

@@ -65,7 +65,7 @@ _WRAPPER_LINES = {"r'''", "'''", 'r"""', '"""'}
 # tie to a line) next to its lines.
 LINES_TAG_RE = re.compile(r"<!-- arena-preview: L(\d+)-L(\d+) -->")
 
-MAX_ITEMS = 50
+MAX_ITEMS = 200  # comments and edits in one review: an audit of a whole day can have a hundred
 MAX_TEXT = 20_000  # a comment, a quote, the summary
 MAX_EDIT = 60_000  # an edit: the whole text of the block it replaces (the course's longest block is 54,000)
 MAX_DRAFT = 300_000  # all the text of one review
@@ -386,8 +386,11 @@ class ReviewContext:
         if head_range is not None:
             result["head_start"], result["head_end"] = head_range
             result["lines"] = head[head_range[0] - 1 : head_range[1]]
-            patch = self.files().get(path, {}).get("patch")
-            hunks = [(max(a, head_range[0]), min(b, head_range[1])) for a, b in diff_hunks(patch)
+            changed = self.files().get(path, {})
+            # Every line of a file the PR adds is in its diff. (For a very large one GitHub's API sends no patch
+            # to read that from, though it takes line comments and suggestions anywhere in it: a new day's master.)
+            in_diff = [(1, len(head))] if changed.get("status") == "added" else diff_hunks(changed.get("patch"))
+            hunks = [(max(a, head_range[0]), min(b, head_range[1])) for a, b in in_diff
                      if a <= head_range[1] and b >= head_range[0]]
             result["hunks"] = hunks  # the parts of this cell a line comment or suggestion can go on
             result["in_diff"] = bool(hunks)
