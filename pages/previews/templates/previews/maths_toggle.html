@@ -1,0 +1,8 @@
+{% comment %}On a confirmation page whose changes have $...$ in them: maths.js draws it, and this shows it as typed again{% endcomment %}
+{% if maths %}
+<label class="review-toggle" id="review-maths-toggle" hidden>
+    <input type="checkbox" id="review-maths-typed">
+    Show maths as typed
+    <span class="review-toggle-note">Unticked, it is drawn as it will look. Either way, what is posted is the text as typed.</span>
+</label>
+{% endif %}

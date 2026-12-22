@@ -934,7 +934,8 @@ def start(request, pr: int):
             _HIDDEN_RE.search(text) for item in draft["items"] + [{"body": draft["summary"]}]
             for text in (item.get("body", ""), item.get("quote", ""), item.get("replacement") or "")
         ),
-        "planned": [display(item, p) for item, p in zip(draft["items"], planned)],
+        "planned": (shown := [display(item, p) for item, p in zip(draft["items"], planned)]),
+        "maths": any("$" in line for item in shown for _, line in item["diff"]),  # drawn, on the page (maths.js)
         "n_suggestions": sum(p["is_suggestion"] and p["mode"] == "line" for p in planned),
         "posting_enabled": posting_enabled(),
         "back_url": _safe_back_url(request, request.POST.get("back", "")),
@@ -996,6 +997,7 @@ def commit_start(request, pr: int):
         }, REVIEW_TTL)
     response = render(request, "previews/review_commit_confirm.html", {
         "hidden_characters": any(_HIDDEN_RE.search(i["replacement"]) for i in items),
+        "maths": any("$" in line for f in files for _, line in f["diff"]),
         "pr": pr, "pr_url": f"{web_url()}/{repo()}/pull/{pr}", "review_id": review_id, "files": files,
         "problems": problems, "n_edits": len(edits), "message": message, "head_ref": head.get("ref", ""),
         "posting_enabled": posting_enabled(), "back_url": back,

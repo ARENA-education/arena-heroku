@@ -161,6 +161,17 @@ On a preview page (`static/previews/js/review.js`):
   inline as **Pending**, until you submit it from the **Review** button at the
   bottom: that opens a confirmation page on the main site, then GitHub sign-in,
   then posts. The PR's comments are shown under the blocks they're on.
+- The confirmation page draws the `$...$` in a changed line as maths, as it
+  will look, with a tick box, **Show maths as typed**, for the text itself
+  (`static/previews/js/maths.js`). Only those lines are drawn: the rest of the
+  page stays text. The renderer is KaTeX 0.16.9, the version the site's other
+  pages load from a CDN, kept in `static/previews/vendor/katex-0.16.9/` so that
+  the pages which sign in to GitHub run nothing from another site. Its two
+  files are the ones in the npm package (checked against the registry's hash),
+  and a test pins them to the hashes KaTeX publishes. To move to another
+  version: put its `katex.min.js`, `contrib/auto-render.min.js` and `LICENSE`
+  in a folder named for it, and change the folder's name in
+  `templates/previews/maths.html` and the hashes in the test.
 - If the site can't post a review, the page that says so also shows what the
   preview sent, in a box with a **Copy** button (to put in a report of a
   fault), and a link back to the preview. The draft is still in the browser.
@@ -361,7 +372,7 @@ shut):
 | A PR branch named `main#x` (with **Commit** on) | The branch's name is quoted in every URL |
 | Flooding "Submit", or slow markdown to the render API | Each address gets 60 submits in 10 minutes and 10 seconds of rendering a minute (in each worker) |
 | A GitHub comment whose code block the site would draw as a diagram and run | Comments' code blocks are never given to the diagram renderer |
-| Scripts from other sites on the sign-in pages | The confirm and result pages load none: no analytics, no diagram renderer, no maths renderer (a test checks that every script there is the site's own) |
+| Scripts from other sites on the sign-in pages | The confirm and result pages load none: no analytics, no diagram renderer, and the maths in a change is drawn by a copy of KaTeX that is part of the site (below). A test checks that every script there is the site's own |
 
 What is left, knowingly: a preview page can change the draft kept in the
 reviewer's browser (it is the same origin), so the confirm page is where a

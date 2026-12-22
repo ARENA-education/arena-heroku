@@ -104,6 +104,47 @@ class PathTests(SimpleTestCase):
 
 
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class MathsTests(Flow):
+    """The confirmation pages draw the $...$ in a change as maths, with a tick box to see it as typed. The renderer
+    is a copy that is part of the site, since nothing from another site runs on the pages that sign in to GitHub."""
+
+    MATHS = {**EDIT, "replacement": "# Rays\n\nLight travels $c \\cdot t$ in straight lines."}
+    SCRIPTS = ["previews/vendor/katex-0.16.9/katex.min.js", "previews/vendor/katex-0.16.9/auto-render.min.js", "previews/js/maths.js"]
+
+    def test_a_change_with_maths_in_it_gets_the_renderer_and_the_tick_box(self):
+        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
+            html = self.start([self.MATHS], url=url).content.decode()
+            self.assertIn('<input type="checkbox" id="review-maths-typed">', html, url)
+            at = [html.index(f'<script src="/static/{script}"></script>') for script in self.SCRIPTS]
+            self.assertEqual(at, sorted(at), "the renderer, then what uses it")
+            self.assertIn('<span class="review-diff-text">Light travels $c \\cdot t$ in straight lines.</span>', html,
+                          "the line as typed is on the page: the script adds the drawn one beside it")
+            self.assertEqual([src for src in re.findall(r"<script[^>]*\ssrc=[\"']([^\"']+)", html) if not src.startswith("/static/")], [])
+
+    def test_a_change_without_maths_loads_none_of_it(self):
+        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
+            html = self.start([EDIT], url=url).content.decode()
+            self.assertNotIn("katex.min.js", html)
+            self.assertNotIn("review-maths-typed", html)
+
+    def test_the_renderer_is_the_copy_that_was_checked(self):
+        """KaTeX 0.16.9 as its authors published it: these are the hashes their documentation gives for the two
+        files (and the files are the ones in the npm package, which was checked against the registry's own hash)."""
+        import base64
+        import hashlib
+
+        from django.contrib.staticfiles import finders
+
+        published = {
+            "katex.min.js": "sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8",
+            "auto-render.min.js": "sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05",
+        }
+        for name, expected in published.items():
+            with open(finders.find(f"previews/vendor/katex-0.16.9/{name}"), "rb") as f:
+                self.assertEqual("sha384-" + base64.b64encode(hashlib.sha384(f.read()).digest()).decode(), expected, name)
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
 class ReportTests(Flow):
     """A page that says nothing was posted shows what the preview sent, in a box to copy into a report of a fault
     (the review that was refused with "an edit needs a change" had to be dug out of the browser by hand)."""
