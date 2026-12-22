@@ -211,6 +211,69 @@ class LocateAndBuildTests(SimpleTestCase):
             context().locate("infrastructure/chapters/other/master_9_9.py", 1, 3)
 
 
+class BeforeThePrTests(SimpleTestCase):
+    """"Undo the PR's change": a part of the page as it was before the pull request, read back from its diff."""
+
+    BASE = ["# Title", "", "First line of a paragraph,", "its second line,", "and its third.", "", "Old text.", "", "Gone paragraph.", "",
+            "Kept.", "", "def f():", "    return 1", "", "End."]
+    HEAD = ["# Title", "", "its second line, changed,", "and its third.", "", "New text,", "on two lines.", "", "Kept.", "",
+            "A paragraph the PR adds.", "", "def f():", "    return 2", "    # and a comment", "", "End."]
+    PATCH = "\n".join([
+        "@@ -1,16 +1,17 @@ header", " # Title", " ",
+        "-First line of a paragraph,", "-its second line,", "+its second line, changed,", " and its third.", " ",
+        "-Old text.", "+New text,", "+on two lines.", " ",
+        "-Gone paragraph.", "-", " Kept.", " ",
+        "+A paragraph the PR adds.", "+", " def f():",
+        "-    return 1", "+    return 2", "+    # and a comment", " ", " End.",
+    ])
+
+    def before(self, first, last):
+        return review.before_the_pr(self.HEAD, self.PATCH, first, last)
+
+    def test_the_whole_file_undone_is_the_file_before(self):
+        self.assertEqual(self.before(1, len(self.HEAD)), (self.BASE, ""))
+
+    def test_a_part_at_a_time(self):
+        self.assertEqual(self.before(3, 4)[0], ["First line of a paragraph,", "its second line,", "and its third."],
+                         "a line changed, and one the PR took off the start of the paragraph")
+        self.assertEqual(self.before(6, 7)[0], ["Old text."], "two lines where there was one")
+        self.assertEqual(self.before(13, 15)[0], ["def f():", "    return 1"])
+        self.assertEqual(self.before(1, 1)[0], ["# Title"], "nothing changed here")
+        self.assertEqual(self.before(17, 17)[0], ["End."])
+        self.assertEqual(self.before(11, 11)[0], [], "a paragraph the PR adds: before it, nothing")
+
+    def test_what_the_pr_removed_next_to_a_part_comes_back_with_it(self):
+        self.assertEqual(self.before(9, 9)[0], ["Gone paragraph.", "", "Kept."])
+
+    def test_a_change_made_to_this_part_and_its_neighbour_in_one_go_cannot_be_undone_for_one(self):
+        lines, why = self.before(6, 6)
+        self.assertIsNone(lines)
+        self.assertIn("together with the part next to it", why)
+
+    def test_a_diff_of_another_version_of_the_file_is_refused(self):
+        stale = self.HEAD[:8] + ["Kept, but edited since."] + self.HEAD[9:]
+        lines, why = review.before_the_pr(stale, self.PATCH, 3, 4)
+        self.assertIsNone(lines)
+        self.assertIn("reload", why)
+
+    def test_for_a_cell_of_the_preview(self):
+        """Through the review context: the cell's lines at the PR's head, and GitHub's diff of the file."""
+        quotes = "'" * 3
+        patch = "\n".join(["@@ -3,6 +3,6 @@ x", " r" + quotes, " # Rays", " ", "-Light is a wave.", "+Light travels in **straight** lines.", " " + quotes, " "])
+        self.assertEqual(context(patch=patch).before(MASTER, 5, 9), {"lines": ["# Rays", "", "Light is a wave."], "new": False})
+        elsewhere = "\n".join(["@@ -12,3 +12,3 @@", " ", "-def ray(y):", "+def ray(x):", "     return x"])
+        self.assertEqual(context(patch=elsewhere).before(MASTER, 5, 9), {"unchanged": True})
+        added = context()
+        added._files[MASTER] = {"filename": MASTER, "status": "added"}
+        self.assertEqual(added.before(MASTER, 5, 9), {"lines": [], "new": True})
+        huge = context()
+        huge._files[MASTER] = {"filename": MASTER, "status": "modified"}
+        self.assertIn("too large", huge.before(MASTER, 5, 9)["reason"])
+        other = context()
+        other._files = {}
+        self.assertEqual(other.before(MASTER, 5, 9), {"unchanged": True})
+
+
 class ParseDraftTests(SimpleTestCase):
     def draft(self, **item):
         return json.dumps({"items": [{"kind": "comment", "path": MASTER, "start": 1, "end": 2, "body": "x", **item}]})

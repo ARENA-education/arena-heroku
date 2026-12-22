@@ -104,6 +104,30 @@ class PathTests(SimpleTestCase):
 
 
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class BeforeApiTests(Flow):
+    """What the editor's "Undo the PR's change" asks the site: a part of the page as it was before the pull request."""
+
+    URL = "/pr-preview/pr-7/api/review/before/"
+
+    def test_it_answers_for_a_cell_of_the_preview(self):
+        quotes = "'" * 3
+        patch = "\n".join(["@@ -3,6 +3,6 @@ x", " r" + quotes, " # Rays", " ", "-Light is a wave.", "+Light travels in **straight** lines.", " " + quotes, " "])
+        with mock.patch.object(review, "_context_for", side_effect=lambda pr: context(patch=patch)):
+            resp = self.client.get(self.URL, {"path": MASTER, "start": 5, "end": 9})
+        self.assertEqual(resp.json(), {"lines": ["# Rays", "", "Light is a wave."], "new": False})
+
+    def test_bad_requests(self):
+        self.assertEqual(self.client.get(self.URL, {"path": MASTER, "start": "x", "end": 9}).status_code, 400)
+        self.assertEqual(self.client.get(self.URL, {"path": "infrastructure/chapters/other/master_9_9.py", "start": 1, "end": 3}).status_code, 404)
+        self.assertEqual(self.client.post(self.URL, {"path": MASTER, "start": 5, "end": 9}).status_code, 405)
+
+    def test_github_not_answering_is_said(self):
+        with mock.patch.object(review.ReviewContext, "before", side_effect=review.requests.ConnectionError("down")):
+            resp = self.client.get(self.URL, {"path": MASTER, "start": 5, "end": 9})
+        self.assertEqual((resp.status_code, resp.json()), (502, {"error": "Couldn't read the pull request from GitHub"}))
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
 class MathsTests(Flow):
     """The confirmation pages draw the $...$ in a change as maths, with a tick box to see it as typed. The renderer
     is a copy that is part of the site, since nothing from another site runs on the pages that sign in to GitHub."""

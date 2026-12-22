@@ -149,6 +149,16 @@ On a preview page (`static/previews/js/review.js`):
   **Changes** tab lists only what you changed. A chip says whether the edit can
   be a one-click suggestion: GitHub only allows those (and line comments) on
   lines in the PR's diff.
+- **Undo the PR's change**, in the editor's header when the pull request
+  changes lines of the block, fills the editor with the block as it was before
+  the pull request. It is then an edit of yours like any other: change it
+  further, add it to the review, and it is posted as a suggestion. The site
+  reads the old text back from GitHub's diff of the file
+  (`review.before_the_pr`): lines the PR added go, lines it removed come back,
+  including ones it removed from right above or below the block. A block the
+  PR adds has nothing before it, so undoing it empties the editor (the edit
+  then removes the block). A change the PR made to the block and its neighbour
+  in one go can't be undone for one of them, and the button says so.
 - Emptying the editor is an edit too: it removes the block. The block stays on
   the page, struck out, and it is posted as a suggestion with nothing in it
   (GitHub then removes the lines it is on).

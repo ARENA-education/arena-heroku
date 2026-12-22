@@ -240,6 +240,65 @@ def diff_hunks(patch: str | None) -> list[tuple[int, int]]:
     return hunks
 
 
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def before_the_pr(head: list[str], patch: str, first: int, last: int) -> tuple[list[str] | None, str]:
+    """Lines first..last of a file at the pull request's head as they were before it, read back from its diff
+    (`patch`, as GitHub's API gives it for the file): the lines it added are taken out, and the lines it removed
+    are put back. Returns (lines, "") or (None, why not).
+
+    Lines the PR removed from right above or below these lines, with no unchanged line between, are put back too:
+    a line taken off the start of a paragraph is part of what the paragraph was. A change that replaces these
+    lines together with their neighbours, in one go, can't be undone for these lines alone."""
+    put_back: dict[int, list[str]] = {}  # head line -> the removed lines that go back in before it
+    added: set[int] = set()
+    run, at = None, 0  # the change being read (removed lines, then added ones), and the head line the diff is at
+    runs = []
+    for line in patch.split("\n"):
+        hunk = _HUNK_RE.match(line)
+        if hunk:
+            run, at = None, int(hunk.group(1))
+            continue
+        if not at or line.startswith("\\"):  # before the first hunk; "\ No newline at end of file"
+            continue
+        if line[:1] in "-+":
+            if run is None:
+                run = {"at": at, "added": 0, "removed": []}
+                runs.append(run)
+            if line[0] == "-":
+                run["removed"].append(line[1:])
+                continue
+            run["added"] += 1
+        else:
+            run = None
+        # an added or an unchanged line: it is line `at` of the head, if the diff is of this file as it is now
+        if at <= len(head) and head[at - 1] != line[1:]:
+            return None, "the pull request has changed since this page was loaded: reload it"
+        at += 1
+    for run in runs:
+        a, b = run["at"], run["at"] + run["added"] - 1
+        if not run["added"]:
+            if first <= a <= last + 1:
+                put_back.setdefault(a, []).extend(run["removed"])
+        elif b < first or a > last:
+            continue
+        elif first <= a and b <= last:
+            put_back.setdefault(a, []).extend(run["removed"])
+            added.update(range(a, b + 1))
+        elif not run["removed"]:  # new lines, some of them here: those go
+            added.update(range(max(a, first), min(b, last) + 1))
+        else:
+            return None, "the pull request rewrote this part together with the part next to it"
+    lines = []
+    for n in range(first, last + 1):
+        lines.extend(put_back.get(n, []))
+        if n not in added:
+            lines.append(head[n - 1])
+    lines.extend(put_back.get(last + 1, []))
+    return lines, ""
+
+
 def in_one_hunk(hunks: list[tuple[int, int]], start: int, end: int) -> bool:
     return any(a <= start and end <= b for a, b in hunks)
 
@@ -395,6 +454,30 @@ class ReviewContext:
             result["hunks"] = hunks  # the parts of this cell a line comment or suggestion can go on
             result["in_diff"] = bool(hunks)
         return result
+
+
+    def before(self, path: str, start: int, end: int) -> dict:
+        """What a cell's lines (merged lines from its marker) were before the pull request, for "put it back as it
+        was": {"lines": [...]} (with "new" if the PR added them all, so there is nothing to put back),
+        {"unchanged": True} if the PR doesn't change them, or {"reason": "..."} if it can't be told."""
+        where = self.locate(path, start, end)
+        if not where["anchored"]:
+            return {"reason": "main has changed these lines since the pull request was last updated"}
+        changed = self.files().get(path)
+        if changed is None:
+            return {"unchanged": True}
+        if changed.get("status") == "added":
+            return {"lines": [], "new": True}
+        if not changed.get("patch"):
+            return {"reason": "the change to this file is too large for GitHub to describe"}
+        head = self.sources(path)[1]
+        first, last = where["head_start"], where["head_end"]
+        lines, why = before_the_pr(head, changed["patch"], first, last)
+        if lines is None:
+            return {"reason": why}
+        if lines == head[first - 1 : last]:
+            return {"unchanged": True}
+        return {"lines": lines, "new": not lines}
 
 
 # ----------------------------------------------------------------------------------------- the comments on the PR
@@ -827,6 +910,22 @@ def source_api(request, pr: int):
         logger.warning("review source for PR #%s: %s", pr, e)
         return JsonResponse({"error": "Couldn't read the pull request from GitHub"}, status=502)
     return JsonResponse(where)
+
+
+@require_GET
+def before_api(request, pr: int):
+    """GET .../api/review/before/?path=&start=&end= : a cell's lines as they were before the pull request (see
+    ReviewContext.before), for the editor's "Put back as it was"."""
+    context = _context_for(pr)
+    try:
+        start, end = int(request.GET.get("start", "")), int(request.GET.get("end", ""))
+    except ValueError:
+        return HttpResponseBadRequest("start and end must be line numbers")
+    try:
+        return JsonResponse(context.before(request.GET.get("path", ""), start, end))
+    except requests.RequestException as e:
+        logger.warning("review before for PR #%s: %s", pr, e)
+        return JsonResponse({"error": "Couldn't read the pull request from GitHub"}, status=502)
 
 
 @require_GET

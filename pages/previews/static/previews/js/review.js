@@ -378,7 +378,7 @@
     var where = el("span", "rv-card-where", "loading lines…");
     head.appendChild(title);
     head.appendChild(where);
-    var tabEdit = null, tabChanges = null;
+    var tabEdit = null, tabChanges = null, undoPr = null;
     if (inPlace) {
       var tabs = el("span", "rv-ed-tabs");
       tabEdit = el("button", "rv-ed-tab", "Edit");
@@ -390,6 +390,13 @@
       tabs.appendChild(tabEdit);
       tabs.appendChild(tabChanges);
       head.appendChild(tabs);
+      // Shown once it's known that the pull request changes lines here
+      undoPr = el("button", "rv-ed-tab rv-ed-undo-pr", "↶ Undo the PR's change");
+      undoPr.type = "button";
+      undoPr.hidden = true;
+      undoPr.title = "Fills in this part as it was before the pull request. Change it further if you like, then add " +
+        "it to your review: it is posted like any other edit.";
+      head.appendChild(undoPr);
     }
     var chipSlot = el("span", "rv-chip-slot");
     chipSlot.appendChild(whereChip(kind, "loading"));
@@ -511,7 +518,28 @@
       if (!ed) return;
       ed.revealCaret(head.getBoundingClientRect().bottom, window.innerHeight - foot.getBoundingClientRect().top);
     }
+    // "Undo the PR's change": the text of this part before the pull request goes into the editor, as an edit of yours
+    function undoThePr() {
+      if (!ed) return;
+      var label = undoPr.textContent;
+      undoPr.disabled = true;
+      undoPr.textContent = "Looking it up…";
+      var url = basePath + "/api/review/before/?" + new URLSearchParams({ path: cell.path, start: cell.start, end: cell.end });
+      fetch(url, { credentials: "same-origin" }).then(function (r) {
+        return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j; });
+      }).then(function (before) {
+        if (!document.contains(card)) return;
+        if (before.unchanged) { toast("The pull request doesn't change this part, so there is nothing to undo here."); return; }
+        if (before.reason) { toast("This can't be undone in one go: " + before.reason + ". Edit it by hand."); return; }
+        show("edit");
+        ed.replaceAll(before.lines.join("\n"));
+        if (before.new) toast("This part is new in the pull request, so undoing it removes it. Add it to your review to suggest that.");
+      }).catch(function (err) {
+        toast("Couldn't look up what was here before the pull request (" + err.message + "). Try again in a moment.");
+      }).then(function () { undoPr.disabled = false; undoPr.textContent = label; });
+    }
     if (inPlace) {
+      undoPr.addEventListener("click", undoThePr);
       tabEdit.addEventListener("click", function () { show("edit"); });
       tabChanges.addEventListener("click", function () { show("changes"); });
       card.addEventListener("keyup", reveal);
@@ -544,6 +572,7 @@
         opened = ed.getValue();
         slot.innerHTML = "";
         slot.appendChild(ed.root);
+        undoPr.hidden = !(src.anchored && src.in_diff);
         if (fromCurrent) {
           var earlier = el("div", "rv-earlier");
           var earlierHead = el("div", "rv-earlier-head");

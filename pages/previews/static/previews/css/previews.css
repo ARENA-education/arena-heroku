@@ -1156,6 +1156,10 @@ html.diff-unsync .diff-col-head {
     cursor: pointer;
 }
 .rv-ed-tab[aria-pressed="true"] { border-color: var(--rv-accent); background: var(--rv-accent-soft); color: var(--rv-accent); }
+.rv-ed-tab.rv-ed-undo-pr { margin-left: 4px; }
+.rv-ed-tab.rv-ed-undo-pr:hover { border-color: var(--rv-gone-edge); color: var(--rv-gone-edge); }
+.rv-ed-tab[disabled] { opacity: 0.6; cursor: default; }
+.rv-ed-tab[hidden] { display: none; }
 
 .rv-ed {
     position: relative;
