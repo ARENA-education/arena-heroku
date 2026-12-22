@@ -1246,8 +1246,12 @@ html.diff-unsync .diff-col-head {
 .rv-ed-legend .rv-ed-key-gone { height: 3px; border-radius: 0; background: var(--rv-gone-edge); }
 
 /* An edit read-only: its changes with the lines around them (removed lines are rows of their own) */
-.rv-ed.rv-ed-view { display: block; max-height: 26em; overflow: auto; margin: 0 0 8px; }
-.rv-ed.rv-ed-view.rv-ed-full { max-height: none; overflow-x: auto; margin: 0; }
+.rv-ed.rv-ed-view { display: block; overflow: auto; margin: 0 0 8px; }
+.rv-ed.rv-ed-view.rv-ed-full { margin: 0; }
+/* In a card: the whole of it, in a box that drags taller or shorter by its corner (never taller than what's in it).
+   Only the changes: a shorter box to start with. */
+.rv-ed.rv-ed-view.rv-ed-box { min-height: 4.7em; max-height: max-content; resize: vertical; }
+.rv-ed.rv-ed-view.rv-ed-folded { height: 26em; max-height: max-content; resize: vertical; }
 .markdown-content .rv-card.rv-edited.rv-edited-code { padding: 0; margin: 0 0 8px; background: transparent; }
 .rv-edited-code .rv-ed { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .rv-ed-view .rv-ed-line { margin: 0 -12px; padding: 0 12px 0 0; white-space: pre; }

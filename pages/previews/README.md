@@ -150,7 +150,10 @@ On a preview page (`static/previews/js/review.js`):
   be a one-click suggestion: GitHub only allows those (and line comments) on
   lines in the PR's diff.
 - A saved edit stands in for its block: prose as it will read, a code cell as
-  its source, each with your changes marked.
+  its source, each with your changes marked. With "Show my edits on the page"
+  off (the Review panel), the block stays and the edit's card shows the whole
+  of the block's source instead, in a box that drags taller or shorter by its
+  corner.
 - What you write is kept in this browser (localStorage, per PR) and shown
   inline as **Pending**, until you submit it from the **Review** button at the
   bottom: that opens a confirmation page on the main site, then GitHub sign-in,

@@ -493,10 +493,12 @@
         if (c.added + c.changed + c.removed === 0) {
           changes.appendChild(el("div", "rv-ed rv-ed-view rv-ed-unchanged", "You haven't changed anything yet."));
         } else {
-          changes.appendChild(window.arenaReviewEditor.diffView({
+          var only = window.arenaReviewEditor.diffView({
             original: original, text: ed.getValue(), mode: source.cell_type === "code" ? "python" : "markdown",
             firstLine: source.head_start || source.merged_start,
-          }));
+          });
+          only.classList.add("rv-ed-folded");
+          changes.appendChild(only);
         }
       } else { ed.focus(); }
       // (Changes is far shorter than a long block's editor: its top may now be off the top of the window)
@@ -614,13 +616,33 @@
   }
 
   // ------------------------------------------------------------------ pending items and GitHub threads, inline
-  // An edit's source as a card shows it: what it changes, with the lines around, rather than the whole text
-  function editView(item) {
+  // A box you can drag taller or shorter by its corner; the height you leave it at is the one the next has
+  var boxHeight = null;
+  try { boxHeight = localStorage.getItem("arena-review-box-height"); } catch (e) { /* none kept */ }
+  if (!/^\d{2,5}(\.\d+)?px$/.test(boxHeight || "")) boxHeight = null;
+  function resizable(box) {
+    box.classList.add("rv-ed-box");
+    if (boxHeight) box.style.height = boxHeight;
+    if (window.ResizeObserver) {
+      new ResizeObserver(function () {
+        var h = box.style.height;  // (set by the drag, not by the page)
+        if (!h || h === boxHeight) return;
+        boxHeight = h;
+        try { localStorage.setItem("arena-review-box-height", h); } catch (e) { /* not kept */ }
+      }).observe(box);
+    }
+    return box;
+  }
+  // An edit's source as its card shows it: the whole of the block's text, with what the edit changes marked
+  // (or, under an edit already shown in full on the page, only the changes with the lines around them)
+  function editView(item, changesOnly) {
     if (item.original == null || !window.arenaReviewEditor) return el("pre", "rv-suggestion", item.replacement);
-    return window.arenaReviewEditor.diffView({
+    var view = window.arenaReviewEditor.diffView({
       original: item.original, text: item.replacement, mode: item.cellType === "code" ? "python" : "markdown",
-      firstLine: item.start,
+      firstLine: item.start, context: changesOnly ? 3 : "all",
     });
+    if (changesOnly) view.classList.add("rv-ed-folded");
+    return resizable(view);
   }
   function pendingCard(item, cell) {
     var card = el("div", "rv-card rv-pending");
@@ -664,7 +686,7 @@
         var src = el("details", "rv-source");
         src.appendChild(el("summary", null, item.showOriginal ? "Your edit" : item.cellType === "code"
           ? "Shown above, with your changes marked · only the changes" : "Shown above as it will read · source"));
-        src.appendChild(editView(item));
+        src.appendChild(editView(item, item.cellType === "code" && !item.showOriginal));
         card.appendChild(src);
       } else {
         card.appendChild(editView(item));
@@ -935,9 +957,11 @@
       if (!cell) return;
       if (shownInPlace(item) && !item.showOriginal && item.cellType === "code") {
         var code = el("div", "rv-card rv-edited rv-edited-code");
-        code.appendChild(window.arenaReviewEditor.diffView({
+        var full = window.arenaReviewEditor.diffView({
           original: item.original, text: item.replacement, mode: "python", firstLine: item.start, context: "all", marks: highlight,
-        }));
+        });
+        full.classList.add("rv-ed-full");
+        code.appendChild(full);
         cell.els.forEach(function (e) { e.classList.add("rv-replaced"); });
         insertAfterCell(cell, code);
       } else if (shownInPlace(item) && !item.showOriginal) {

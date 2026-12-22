@@ -502,7 +502,7 @@
   /**
    * opts: original, text, mode, firstLine, and
    *   context: how many unchanged lines to keep each side of a change, the rest folding away (3 if not given);
-   *            "all" for the whole text (an edit shown in place of its block);
+   *            "all" for the whole text;
    *   marks: false for the text as it would be, with nothing marked.
    * Removed lines are rows of their own here, in red, above what replaced them.
    */
@@ -527,7 +527,7 @@
       if (all || r.kind === "same") return;
       for (var c = Math.max(0, k - context); c <= Math.min(rows.length - 1, k + context); c++) keep[c] = true;
     });
-    var root = el("div", "rv-ed rv-ed-view" + (all ? " rv-ed-full" : ""));
+    var root = el("div", "rv-ed rv-ed-view");
     var back = el("pre", "rv-ed-back codehilite");
     var html = "", k = 0;
     while (k < rows.length) {
