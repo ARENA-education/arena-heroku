@@ -1,0 +1,7 @@
+{% load static %}{% comment %}The maths renderer for the confirmation pages. It is a copy that is part of this site
+(static/previews/vendor): these pages sign you in to GitHub, and no script from another site runs on them.{% endcomment %}
+{% if maths %}
+<script src="{% static 'previews/vendor/katex-0.16.9/katex.min.js' %}"></script>
+<script src="{% static 'previews/vendor/katex-0.16.9/auto-render.min.js' %}"></script>
+<script src="{% static 'previews/js/maths.js' %}"></script>
+{% endif %}

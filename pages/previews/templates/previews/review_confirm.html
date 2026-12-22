@@ -18,6 +18,8 @@
         {% if n_suggestions %}The author can apply the {{ n_suggestions }} suggestion{{ n_suggestions|pluralize }} with one click.{% endif %}
     </p>
 
+    {% include "previews/maths_toggle.html" %}
+
     {% if hidden_characters %}
     <p class="review-note review-note-warn">
         This contains invisible characters, which can make text read differently from what it says. They are
@@ -50,7 +52,7 @@
         {% if item.quote %}<blockquote class="review-card-quote">{{ item.quote|linebreaksbr }}</blockquote>{% endif %}
         {% if item.body %}<div class="review-card-text">{{ item.body|linebreaksbr }}</div>{% endif %}
         {% if item.diff %}
-        <div class="review-diff">{% for sign, line in item.diff %}<div class="review-diff-line review-diff-{% if sign == '+' %}add{% elif sign == '-' %}del{% else %}ctx{% endif %}"><span class="review-diff-sign">{{ sign }}</span>{{ line }}</div>{% endfor %}</div>
+        <div class="review-diff">{% for sign, line in item.diff %}<div class="review-diff-line review-diff-{% if sign == '+' %}add{% elif sign == '-' %}del{% else %}ctx{% endif %}"><span class="review-diff-sign">{{ sign }}</span><span class="review-diff-text">{{ line }}</span></div>{% endfor %}</div>
         {% endif %}
     </section>
     {% endfor %}
@@ -74,3 +76,5 @@
     </p>
 </div>
 {% endblock %}
+
+{% block extra_js %}{% include "previews/maths.html" %}{% endblock %}

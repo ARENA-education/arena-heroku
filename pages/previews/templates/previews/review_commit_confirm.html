@@ -20,6 +20,7 @@
     <h1>Commit {{ n_edits }} edit{{ n_edits|pluralize }} to
         <a href="{{ pr_url }}" target="_blank" rel="noopener noreferrer">pull request #{{ pr }}</a>?</h1>
     <p class="review-lede">This is the change that will be committed to its branch, <code>{{ head_ref }}</code>, as you.</p>
+    {% include "previews/maths_toggle.html" %}
     {% endif %}
 
     {% if hidden_characters %}
@@ -31,7 +32,7 @@
     {% for f in files %}
     <section class="review-card">
         <header class="review-card-head"><span class="review-card-where" title="{{ f.path }}">{{ f.file }}</span></header>
-        <div class="review-diff">{% for sign, line in f.diff %}<div class="review-diff-line review-diff-{% if sign == '+' %}add{% elif sign == '-' %}del{% elif sign == '@' %}hunk{% else %}ctx{% endif %}"><span class="review-diff-sign">{% if sign != '@' %}{{ sign }}{% endif %}</span>{{ line }}</div>{% endfor %}</div>
+        <div class="review-diff">{% for sign, line in f.diff %}<div class="review-diff-line review-diff-{% if sign == '+' %}add{% elif sign == '-' %}del{% elif sign == '@' %}hunk{% else %}ctx{% endif %}"><span class="review-diff-sign">{% if sign != '@' %}{{ sign }}{% endif %}</span><span class="review-diff-text">{{ line }}</span></div>{% endfor %}</div>
     </section>
     {% endfor %}
 
@@ -59,3 +60,5 @@
     {% endif %}
 </div>
 {% endblock %}
+
+{% block extra_js %}{% include "previews/maths.html" %}{% endblock %}
