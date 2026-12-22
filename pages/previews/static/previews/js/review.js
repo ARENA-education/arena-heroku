@@ -336,16 +336,58 @@
     return chip;
   }
 
+  // An edit's composer takes the place of the block it edits (editor.js). While it is open the block is hidden,
+  // and so are the cards that show an earlier version of the same edit.
+  var editing = null;  // {cell, card, item, unsaved()}
+  function hideEdited() {
+    root.classList.toggle("rv-editing-open", !!editing && !!article && article.contains(editing.card));
+    if (!editing) return;
+    if (!article || !article.contains(editing.card)) { editing = null; return; }
+    editing.cell.els.forEach(function (e) { e.classList.add("rv-editing"); });
+    var n = editing.cell.els[editing.cell.els.length - 1].nextElementSibling;
+    for (; n && n.classList.contains("rv-card"); n = n.nextElementSibling) {
+      if (n === editing.card) continue;
+      if (n.classList.contains("rv-edited") || (editing.item && n.getAttribute("data-rv-item") === editing.item.id)) {
+        n.classList.add("rv-editing");
+      }
+    }
+  }
+  function stopEditing() {
+    document.querySelectorAll(".rv-editing").forEach(function (e) { e.classList.remove("rv-editing"); });
+    root.classList.remove("rv-editing-open");
+    editing = null;
+  }
+
   function openComposer(cell, kind, quote, existing) {
     setHover(null);
+    if (editing && editing.unsaved() && document.contains(editing.card)) {
+      // Opening another would throw away what is typed in this one
+      editing.card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      toast("You have an edit open with changes in it. Add it to your review, or cancel it, first.");
+      return;
+    }
     closeComposers();
-    var card = el("div", "rv-card rv-composer");
+    var inPlace = kind === "suggestion";
+    var card = el("div", "rv-card rv-composer" + (inPlace ? " rv-inplace" : ""));
     var head = el("div", "rv-card-head");
     var title = el("span", "rv-card-title",
       (kind === "suggestion" ? "Edit " : "Comment on ") + fileName(cell.path));
     var where = el("span", "rv-card-where", "loading lines…");
     head.appendChild(title);
     head.appendChild(where);
+    var tabEdit = null, tabChanges = null;
+    if (inPlace) {
+      var tabs = el("span", "rv-ed-tabs");
+      tabEdit = el("button", "rv-ed-tab", "Edit");
+      tabChanges = el("button", "rv-ed-tab", "Changes");
+      tabEdit.type = tabChanges.type = "button";
+      tabEdit.setAttribute("aria-pressed", "true");
+      tabChanges.setAttribute("aria-pressed", "false");
+      tabChanges.title = "Only what you have changed, with the lines you removed";
+      tabs.appendChild(tabEdit);
+      tabs.appendChild(tabChanges);
+      head.appendChild(tabs);
+    }
     var chipSlot = el("span", "rv-chip-slot");
     chipSlot.appendChild(whereChip(kind, "loading"));
     head.appendChild(chipSlot);
@@ -361,134 +403,184 @@
       card.appendChild(quoteBox);
     }
 
-    var editor = null, gutter = null, legend = null;
-    if (kind === "suggestion") {
-      var label = el("label", "rv-label", "The master file's text for this part (markdown or Python): edit it as it should read.");
-      var wrap = el("div", "rv-editor-wrap");
-      gutter = el("pre", "rv-gutter");
-      gutter.setAttribute("aria-hidden", "true");
-      editor = el("textarea", "rv-editor");
-      editor.spellcheck = true;
-      editor.disabled = true;
-      editor.wrap = "off";
-      editor.value = "Loading the PR's text for these lines…";
-      wrap.appendChild(gutter);
-      wrap.appendChild(editor);
-      card.appendChild(label);
-      card.appendChild(wrap);
-      legend = el("div", "rv-legend");
-      legend.innerHTML = '<span class="rv-legend-swatch"></span> lines this PR changes: edits there become one-click suggestions';
+    var ed = null, slot = null, changes = null, opened = null;
+    if (inPlace) {
+      slot = el("div", "rv-ed-slot");
+      slot.appendChild(el("div", "rv-ed-loading", "Loading the PR's text for these lines…"));
+      changes = el("div", "rv-ed-changes");
+      changes.style.display = "none";
+      card.appendChild(slot);
+      card.appendChild(changes);
+      var legend = el("div", "rv-ed-legend");
+      legend.innerHTML = '<span><i class="rv-ed-key-pr"></i>lines this PR changes: an edit there is a one-click suggestion</span>' +
+        '<span><i class="rv-ed-key-mine"></i>your changes</span>' +
+        '<span><i class="rv-ed-key-gone"></i>lines you removed (click the number beside it to see them)</span>';
       card.appendChild(legend);
     }
-    var bodyLabel = el("label", "rv-label", kind === "suggestion" ? "Why (optional):" : "");
+    // In place, the header and these stay in sight while a long block scrolls past
+    var foot = el("div", inPlace ? "rv-composer-foot" : "rv-composer-rest");
     var body = el("textarea", "rv-body");
-    body.placeholder = kind === "suggestion" ? "Explain the change, if it needs it" : "Leave a comment";
-    body.rows = kind === "suggestion" ? 2 : 3;
-    if (kind === "suggestion") card.appendChild(bodyLabel);
-    card.appendChild(body);
-
+    body.placeholder = inPlace ? "Why (optional): explain the change, if it needs it" : "Leave a comment";
+    body.rows = inPlace ? 1 : 3;
     var error = el("div", "rv-error");
-    card.appendChild(error);
     var actions = el("div", "rv-actions");
     var hint = el("span", "rv-hint", "⌘/Ctrl + Enter to add");
     var cancel = el("button", "rv-btn", "Cancel");
     cancel.type = "button";
     var add = el("button", "rv-btn rv-btn-primary", existing ? "Update" : "Add to review");
     add.type = "button";
-    actions.appendChild(hint);
+    add.title = "⌘/Ctrl + Enter";
+    if (!inPlace) actions.appendChild(hint);
     actions.appendChild(cancel);
     actions.appendChild(add);
-    card.appendChild(actions);
+    if (inPlace) {  // one row: the reason, then the buttons
+      var row = el("div", "rv-composer-row");
+      row.appendChild(body);
+      row.appendChild(actions);
+      foot.appendChild(error);
+      foot.appendChild(row);
+    } else {
+      foot.appendChild(body);
+      foot.appendChild(error);
+      foot.appendChild(actions);
+    }
+    card.appendChild(foot);
 
     if (existing) {
       body.value = existing.body || "";
     }
-    insertAfterCell(cell, card);
-    (editor && !existing ? body : body).focus({ preventScroll: true });
-    card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (inPlace) {
+      cell.els[0].parentNode.insertBefore(card, cell.els[0]);
+      editing = {
+        cell: cell, card: card, item: existing || null,
+        unsaved: function () { return !!ed && ed.getValue() !== opened; },
+      };
+      hideEdited();
+      // (from a pending card, which is under the block: bring the top of the editor into view)
+      if (existing) card.scrollIntoView({ block: "start", behavior: "instant" });
+    } else {
+      insertAfterCell(cell, card);
+      body.focus({ preventScroll: true });
+      card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
 
     var original = null, source = null;
     function setChip(state) { chipSlot.innerHTML = ""; chipSlot.appendChild(whereChip(kind, state)); }
     function update() {
       if (!source) return;
-      if (!editor) { setChip(source.anchored && source.in_diff ? "good" : "warn"); return; }
-      var oldL = source.lines, newL = editor.value.replace(/\s+$/, "").split("\n");
+      if (!inPlace) { setChip(source.anchored && source.in_diff ? "good" : "warn"); return; }
+      if (!ed) return;
+      var oldL = source.lines, newL = ed.getValue().replace(/\s+$/, "").split("\n");
       var base = source.head_start || source.merged_start;
       if (newL.join("\n") === oldL.join("\n").replace(/\s+$/, "")) { setChip("unchanged"); }
       else {
         var span = changedSpan(oldL, newL);
         setChip(source.anchored && inOneHunk(source.hunks, base + span[0], base + span[1] - 1) ? "good" : "warn");
       }
-      // Line numbers of the PR's file, the ones in its diff tinted (exact until lines are added or removed)
-      var n = editor.value.split("\n").length, html = [];
-      for (var i = 0; i < n; i++) {
-        var line = base + i;
-        var tint = source.anchored && i < oldL.length && inOneHunk(source.hunks, line, line);
-        html.push(tint ? '<span class="rv-gutter-diff">' + line + "</span>" : String(line));
-      }
-      gutter.innerHTML = html.join("\n");
+      var c = ed.counts(), n = c.added + c.changed + c.removed;
+      tabChanges.textContent = n ? "Changes (" + n + ")" : "Changes";
+    }
+    function show(which) {
+      if (!ed) return;
+      var diff = which === "changes";
+      tabEdit.setAttribute("aria-pressed", String(!diff));
+      tabChanges.setAttribute("aria-pressed", String(diff));
+      ed.root.style.display = diff ? "none" : "";
+      changes.style.display = diff ? "" : "none";
+      changes.innerHTML = "";
+      if (diff) {
+        var c = ed.counts();
+        if (c.added + c.changed + c.removed === 0) {
+          changes.appendChild(el("div", "rv-ed rv-ed-view rv-ed-unchanged", "You haven't changed anything yet."));
+        } else {
+          changes.appendChild(window.arenaReviewEditor.diffView({
+            original: original, text: ed.getValue(), mode: source.cell_type === "code" ? "python" : "markdown",
+            firstLine: source.head_start || source.merged_start,
+          }));
+        }
+      } else { ed.focus(); }
+      // (Changes is far shorter than a long block's editor: its top may now be off the top of the window)
+      if (card.getBoundingClientRect().top < 0) card.scrollIntoView({ block: "start", behavior: "instant" });
+    }
+    function reveal() {
+      if (!ed) return;
+      ed.revealCaret(head.getBoundingClientRect().bottom, window.innerHeight - foot.getBoundingClientRect().top);
+    }
+    if (inPlace) {
+      tabEdit.addEventListener("click", function () { show("edit"); });
+      tabChanges.addEventListener("click", function () { show("changes"); });
+      card.addEventListener("keyup", reveal);
+      card.addEventListener("input", reveal);
     }
     fetchSource(cell).then(function (src) {
       source = src;
-      where.textContent = linesLabel(src.head_start || src.merged_start, src.head_end || src.merged_end);
+      var base = src.head_start || src.merged_start;
+      where.textContent = linesLabel(base, src.head_end || src.merged_end);
       where.title = cell.path;
       original = src.lines.join("\n");
-      if (editor) {
+      if (inPlace) {
+        if (!window.arenaReviewEditor) throw new Error("the editor didn't load: reload the page");
         // A conflict starts from the PR's current text (saving re-anchors the edit to it), with the earlier version
         // above to copy from
         var fromCurrent = existing && existing.conflict;
-        editor.value = existing && existing.replacement != null && !fromCurrent ? existing.replacement : original;
+        var code = src.cell_type === "code";
+        ed = window.arenaReviewEditor.create({
+          text: existing && existing.replacement != null && !fromCurrent ? existing.replacement : original,
+          original: original,
+          mode: code ? "python" : "markdown",
+          // Prose (long lines) wraps; code scrolls sideways
+          wrap: !code && src.lines.some(function (l) { return l.length > 90; }),
+          firstLine: base,
+          isPrLine: function (k) { return !!src.anchored && inOneHunk(src.hunks, base + k, base + k); },
+          onChange: update,
+        });
+        opened = ed.getValue();
+        slot.innerHTML = "";
+        slot.appendChild(ed.root);
         if (fromCurrent) {
           var earlier = el("div", "rv-earlier");
-          var head = el("div", "rv-earlier-head");
-          head.appendChild(el("span", null, "Your earlier version (made before the pull request changed this part):"));
+          var earlierHead = el("div", "rv-earlier-head");
+          earlierHead.appendChild(el("span", null, "Your earlier version (made before the pull request changed this part):"));
           var useIt = el("button", "rv-link", "Use my earlier version");
           useIt.type = "button";
-          useIt.addEventListener("click", function () { editor.value = existing.replacement; update(); editor.focus(); });
-          head.appendChild(useIt);
-          earlier.appendChild(head);
+          useIt.addEventListener("click", function () { show("edit"); ed.setValue(existing.replacement); ed.focus(); });
+          earlierHead.appendChild(useIt);
+          earlier.appendChild(earlierHead);
           earlier.appendChild(el("pre", "rv-suggestion", existing.replacement));
-          editor.parentNode.parentNode.insertBefore(earlier, editor.parentNode.previousSibling);
+          card.insertBefore(earlier, slot);
         }
-        editor.disabled = false;
-        // Prose (long lines) wraps, and line numbers would no longer line up: show them only for code-like text
-        var prose = src.lines.some(function (l) { return l.length > 90; });
-        if (prose) {
-          editor.wrap = "soft";
-          editor.classList.add("rv-editor-prose");
-          gutter.style.display = "none";
-          legend.style.display = "none";
-        }
-        editor.rows = Math.min(18, Math.max(prose ? 4 : 3, editor.value.split("\n").length + (prose ? 2 : 1)));
-        editor.addEventListener("input", update);
-        editor.addEventListener("scroll", function () { gutter.scrollTop = editor.scrollTop; });
-        editor.focus({ preventScroll: true });
+        ed.focus();
       }
       update();
     }).catch(function (err) {
       where.textContent = linesLabel(cell.start, cell.end);
       chipSlot.innerHTML = "";
       error.textContent = "Couldn't load this part of the PR from GitHub (" + err.message + "). " +
-        (editor ? "Try again in a moment." : "You can still add the comment.");
-      if (editor) add.disabled = true;
+        (inPlace ? "Try again in a moment." : "You can still add the comment.");
+      if (inPlace) { add.disabled = true; slot.innerHTML = ""; }
     });
 
+    function close() {
+      card.remove();
+      if (inPlace) stopEditing();
+      if (existing) renderCards();  // its pending card comes back
+    }
     function submit() {
       error.textContent = "";
       var item = { kind: kind, path: cell.path, start: cell.start, end: cell.end, body: body.value.trim() };
       if (cell.hash) item.hash = cell.hash;
       if (quote) item.quote = quote;
       // The text of the block it is on: to find the block again, or see that it is gone, after the PR moves
-      if (!editor && original != null) item.original = original;
-      if (editor) {
-        if (editor.disabled) return;
-        item.replacement = editor.value.replace(/\s+$/, "");
+      if (!inPlace && original != null) item.original = original;
+      if (inPlace) {
+        if (!ed) return;
+        item.replacement = ed.getValue().replace(/\s+$/, "");
         // What it replaces, and how it renders: to show it in place, and to find its lines again after the PR moves
         item.original = original;
         item.cellType = source && source.cell_type || "markdown";
         if (original !== null && item.replacement === original.replace(/\s+$/, "")) {
           error.textContent = "You haven't changed the text yet.";
-          editor.focus();
+          show("edit");
           return;
         }
       } else if (!item.body) {
@@ -505,27 +597,38 @@
       draft.submittedAt = null;
       saveDraft();
       card.remove();
+      if (inPlace) stopEditing();
       renderCards();
     }
     add.addEventListener("click", submit);
-    cancel.addEventListener("click", function () { card.remove(); });
+    cancel.addEventListener("click", close);
     card.addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submit(); }
-      if (ev.key === "Escape") { card.remove(); }
+      // (Escape doesn't throw away an edit with changes in it: Cancel does)
+      if (ev.key === "Escape" && !(inPlace && editing && editing.unsaved())) close();
     });
   }
   function closeComposers() {
     document.querySelectorAll(".rv-composer").forEach(function (c) { c.remove(); });
+    stopEditing();
   }
 
   // ------------------------------------------------------------------ pending items and GitHub threads, inline
+  // An edit's source as a card shows it: what it changes, with the lines around, rather than the whole text
+  function editView(item) {
+    if (item.original == null || !window.arenaReviewEditor) return el("pre", "rv-suggestion", item.replacement);
+    return window.arenaReviewEditor.diffView({
+      original: item.original, text: item.replacement, mode: item.cellType === "code" ? "python" : "markdown",
+      firstLine: item.start,
+    });
+  }
   function pendingCard(item, cell) {
     var card = el("div", "rv-card rv-pending");
     card.setAttribute("data-rv-item", item.id);
     var head = el("div", "rv-card-head");
     head.appendChild(el("span", "rv-chip " + (item.conflict ? "rv-chip-conflict" : "rv-chip-pending"), item.conflict ? "Conflict" : "Pending"));
     head.appendChild(el("span", "rv-card-title", item.kind === "suggestion" ? "Your edit" : "Your comment"));
-    var inPlace = item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict && !item.partial;
+    var inPlace = shownInPlace(item);
     if (inPlace) {
       var flip = el("button", "rv-link", item.showOriginal ? "Show my edit" : "Show original");
       flip.type = "button";
@@ -559,11 +662,12 @@
     if (item.kind === "suggestion" && item.replacement != null) {
       if (inPlace) {
         var src = el("details", "rv-source");
-        src.appendChild(el("summary", null, item.showOriginal ? "Your edit's source" : "Shown above as it will read · source"));
-        src.appendChild(el("pre", "rv-suggestion", item.replacement));
+        src.appendChild(el("summary", null, item.showOriginal ? "Your edit" : item.cellType === "code"
+          ? "Shown above, with your changes marked · only the changes" : "Shown above as it will read · source"));
+        src.appendChild(editView(item));
         card.appendChild(src);
       } else {
-        card.appendChild(el("pre", "rv-suggestion", item.replacement));
+        card.appendChild(editView(item));
       }
     }
     if (item.body) card.appendChild(el("div", "rv-text", item.body));
@@ -816,15 +920,27 @@
         if (window.console) console.error("review: couldn't show edit", item.id, err);
       }
     });
+    hideEdited();
     renderBar();
   }
 
+  // An edit is shown in place of its block: prose as it will read (the site renders it), a code cell as its source
+  function shownInPlace(item) {
+    return item.kind === "suggestion" && showEdits && !item.conflict && !item.partial &&
+      (item.cellType !== "code" || (item.original != null && !!window.arenaReviewEditor));
+  }
   var highlighted = {};  // item id -> {key, html}: the edit with its changes marked, worked out once
   function renderItem(item) {
       var cell = placeItem(item);
       if (!cell) return;
-      if (item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict && !item.partial &&
-          !item.showOriginal) {
+      if (shownInPlace(item) && !item.showOriginal && item.cellType === "code") {
+        var code = el("div", "rv-card rv-edited rv-edited-code");
+        code.appendChild(window.arenaReviewEditor.diffView({
+          original: item.original, text: item.replacement, mode: "python", firstLine: item.start, context: "all", marks: highlight,
+        }));
+        cell.els.forEach(function (e) { e.classList.add("rv-replaced"); });
+        insertAfterCell(cell, code);
+      } else if (shownInPlace(item) && !item.showOriginal) {
         var html = renderEdit(item.replacement);
         if (html != null) {
           var block = el("div", "rv-card rv-edited");

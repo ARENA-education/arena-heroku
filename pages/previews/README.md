@@ -139,11 +139,18 @@ On a preview page (`static/previews/js/review.js`):
 - **Hover** any paragraph, list, heading or code block: it is tinted, and
   **Comment** / **Edit** appear at its top right. **Select text** to
   comment on just that (the selection goes in as a quote).
-- **Edit** opens the *master file's* text for that block (markdown, or
-  Python for a code block), not the rendered HTML. A chip says, as you type,
-  whether the edit can be a one-click suggestion: GitHub only allows those (and
-  line comments) on lines in the PR's diff. Code blocks show the file's line
-  numbers, the PR's changed lines in green.
+- **Edit** turns the block into an editor, in place and at its full height
+  (`static/previews/js/editor.js`). It holds the *master file's* text for that
+  block (markdown, or Python for a code cell), not the rendered HTML, coloured
+  as code is on the page. The lines the PR changes are tinted; what you change
+  is marked more strongly as you type: your lines in green with the changed
+  characters darker, and a red bar with a count where you removed lines (click
+  it, or a changed line's number, to see what was there and put it back). The
+  **Changes** tab lists only what you changed. A chip says whether the edit can
+  be a one-click suggestion: GitHub only allows those (and line comments) on
+  lines in the PR's diff.
+- A saved edit stands in for its block: prose as it will read, a code cell as
+  its source, each with your changes marked.
 - What you write is kept in this browser (localStorage, per PR) and shown
   inline as **Pending**, until you submit it from the **Review** button at the
   bottom: that opens a confirmation page on the main site, then GitHub sign-in,
