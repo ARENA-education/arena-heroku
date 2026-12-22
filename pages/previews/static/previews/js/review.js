@@ -1,0 +1,1262 @@
+/**
+ * review.js — comment on, or suggest edits to, a PR preview page; the comments go to the pull request on GitHub.
+ *
+ * Loaded on PR-preview pages whose content repo publishes source maps (review_config.enabled). The page's markdown
+ * carries a marker before each block (a paragraph, a list, a code block, a dropdown), `<!-- arena-src: <master>#L<a>-L<b>
+ * h=<hash> -->`, giving the master-file lines that block came from; a block the converter made (page links, learning
+ * objectives, a solution dropdown) has `<!-- arena-src: generated -->`. The markers survive rendering as HTML
+ * comments. This script:
+ *
+ *   1. groups the article's top-level elements by the marker before them (no text matching: the lines are exact);
+ *   2. on hover, outlines a group and offers "Comment" / "Suggest edit"; selecting text offers "Comment" on it;
+ *   3. keeps what you write as a draft in this browser (localStorage, per PR) and shows it inline as "Pending";
+ *   4. shows the PR's review comments from GitHub under the blocks they're about;
+ *   5. on "Submit review", sends the draft to the main site (a form POST to review_config.startUrl), which shows
+ *      exactly what will be posted, signs you in with GitHub, and posts it (review.py in this folder).
+ *
+ * A suggestion edits the master file's text (markdown or Python), not the rendered page.
+ */
+(function () {
+  "use strict";
+
+  var configEl = document.getElementById("review-config");
+  if (!configEl) return;
+  var config;
+  try { config = JSON.parse(configEl.textContent); } catch (e) { return; }
+  if (!config.enabled) return;
+
+  var basePath = window.ARENA_BASE_PATH || "";
+  var MARKER = /^\s*arena-src: (?:(generated)|(infrastructure\/chapters\/[A-Za-z0-9_.\/-]+\.py)#L(\d+)-L(\d+)(?: h=([0-9a-f]+))?)\s*$/;
+  var MASTER_PATH = /^infrastructure\/chapters\/([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*master_[A-Za-z0-9_.-]+\.py$/;  // as review.py's
+  var DRAFT_KEY = "arena-review-draft:pr-" + config.pr;
+  var root = document.documentElement;
+
+  // ------------------------------------------------------------------ small helpers
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function fileName(path) { return path.slice(path.lastIndexOf("/") + 1); }
+  function linesLabel(a, b) { return a === b ? "line " + a : "lines " + a + "–" + b; }
+  function timeAgo(iso) {
+    var s = (Date.now() - Date.parse(iso)) / 1000;
+    if (!(s >= 0)) return "";
+    if (s < 60) return "just now";
+    var units = [[60, "minute"], [3600, "hour"], [86400, "day"], [2592000, "month"]];
+    for (var i = units.length - 1; i >= 0; i--) {
+      if (s >= units[i][0]) {
+        var n = Math.floor(s / units[i][0]);
+        return n + " " + units[i][1] + (n === 1 ? "" : "s") + " ago";
+      }
+    }
+    return "";
+  }
+  var ICON = {
+    comment: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M1 2.75C1 1.78 1.78 1 2.75 1h10.5c.97 0 1.75.78 1.75 1.75v7.5A1.75 1.75 0 0 1 13.25 12H9.06l-2.57 2.57A1.46 1.46 0 0 1 4 13.54V12H2.75A1.75 1.75 0 0 1 1 10.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .14.11.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.75.75 0 0 1 .53-.22h4.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg>',
+    edit: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M11.01 1.94a1.75 1.75 0 0 1 2.47 0l.58.58c.68.68.68 1.79 0 2.47l-8.09 8.09a1.75 1.75 0 0 1-.8.46l-3.2.8a.75.75 0 0 1-.91-.91l.8-3.2c.08-.3.24-.58.46-.8Zm1.41 1.06a.25.25 0 0 0-.35 0L10.81 4.25l.94.94 1.25-1.25a.25.25 0 0 0 0-.35ZM10.69 6.25l-.94-.94-5.78 5.78a.25.25 0 0 0-.07.12l-.5 1.99 1.99-.5a.25.25 0 0 0 .12-.07Z"/></svg>',
+  };
+
+  // ------------------------------------------------------------------ the draft (this browser only)
+  // The draft is whatever is in this browser's storage, which any page of the preview origin can write (and
+  // "Restore" takes pasted text): only items that look like ours are kept, so that a broken one can't stop the page.
+  function cleanDraft(d) {
+    var out = { items: [], summary: "", submittedAt: null };
+    if (!d || typeof d !== "object" || !Array.isArray(d.items)) return out;
+    if (typeof d.summary === "string") out.summary = d.summary;
+    if (typeof d.submittedAt === "string" || typeof d.submittedAt === "number") out.submittedAt = d.submittedAt;
+    var seen = {};
+    d.items.forEach(function (i) {
+      if (!i || typeof i !== "object" || (i.kind !== "comment" && i.kind !== "suggestion")) return;
+      if (typeof i.path !== "string" || !MASTER_PATH.test(i.path)) return;
+      if (!(Number.isInteger(i.start) && Number.isInteger(i.end) && 1 <= i.start && i.start <= i.end)) return;
+      var ok = ["body", "quote", "replacement", "original", "hash", "cellType"].every(function (k) {
+        return i[k] == null || typeof i[k] === "string";
+      });
+      if (!ok) return;
+      if (typeof i.id !== "string" || !/^[a-z0-9]{1,24}$/.test(i.id) || seen[i.id]) i.id = newId();
+      seen[i.id] = 1;
+      out.items.push(i);
+    });
+    return out;
+  }
+  function newId() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
+  function loadDraft() {
+    try {
+      return cleanDraft(JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"));
+    } catch (e) { /* corrupt: start again */ }
+    return cleanDraft(null);
+  }
+  var lastSaved = null;  // the draft as this tab last wrote (or read) it
+  var draft = loadDraft();
+  try { lastSaved = localStorage.getItem(DRAFT_KEY); } catch (e) { /* storage off */ }
+  function persist() {
+    var text = JSON.stringify(draft);
+    if (text === lastSaved) return;
+    lastSaved = text;
+    try { localStorage.setItem(DRAFT_KEY, text); } catch (e) { /* storage full or off */ }
+  }
+  function saveDraft() {
+    persist();
+    renderBar();
+  }
+
+  // ------------------------------------------------------------------ cells: the article's blocks, by master cell
+  var cells = [];        // [{path, start, end, els: [Element]}]
+  var threads = null;    // the PR's comments, once fetched: {threads, outdated}
+  var article = null;
+
+  function currentArticle() {
+    var area = document.getElementById("content-area");
+    if (!area) return null;
+    // In the diff view the PR's column holds the article; main's column is not ours to annotate.
+    var all = area.querySelectorAll("article.markdown-content");
+    for (var i = 0; i < all.length; i++) if (!all[i].closest(".diff-col-base")) return all[i];
+    return null;
+  }
+
+  function markerOf(node) {
+    var m = node.nodeType === 8 && MARKER.exec(node.nodeValue);
+    if (!m) return null;
+    return m[1] ? { generated: true } : { path: m[2], start: +m[3], end: +m[4], hash: m[5] || null };
+  }
+  function innerMarkers(elem) {
+    var found = [];
+    var walker = document.createTreeWalker(elem, NodeFilter.SHOW_COMMENT);
+    for (var n = walker.nextNode(); n; n = walker.nextNode()) {
+      var m = markerOf(n);
+      if (m) found.push(m);
+    }
+    return found;
+  }
+
+  // The master files' text, by path, once fetched: to tell which lines each block of the page came from.
+  var masters = {};
+  var masterFetches = {};
+  function fetchMaster(path) {
+    if (!masterFetches[path]) {
+      masterFetches[path] = fetch(basePath + "/api/review/master/?" + new URLSearchParams({ path: path }), { credentials: "same-origin" })
+        .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+        .then(function (d) { masters[path] = d.lines; });
+      masterFetches[path].catch(function () { delete masterFetches[path]; });
+    }
+    return masterFetches[path];
+  }
+
+  function scan(art) {
+    var found = [];
+    var current = null;
+    var byKey = {};
+    function cellFor(m) {
+      var key = m.path + "#" + m.start;
+      if (!byKey[key]) {
+        byKey[key] = { path: m.path, start: m.start, end: m.end, hash: m.hash, els: [] };
+        found.push(byKey[key]);
+      }
+      return byKey[key];
+    }
+    // Each marker starts a unit, which holds the elements up to the next marker; a generated block's elements
+    // belong to no unit (nothing in the master to edit)
+    Array.prototype.forEach.call(art.childNodes, function (node) {
+      var m = markerOf(node);
+      if (m) { current = m.generated ? null : cellFor(m); return; }
+      if (node.nodeType !== 1 || node.classList.contains("rv-card") || node.classList.contains("rv-toolbar") ||
+          node.classList.contains("diff-spacer")) return;
+      // Markers go between a page's top-level elements. One inside an element means the page's HTML isn't nested
+      // as its markers assume (an element left open took in what follows): that element has parts of several
+      // blocks in it, so it belongs to none; what follows it belongs to the last marker inside it.
+      var inner = innerMarkers(node);
+      if (inner.length) {
+        var last = inner[inner.length - 1];
+        current = last.generated ? null : cellFor(last);
+        return;
+      }
+      if (current) current.els.push(node);
+    });
+    cells = found.filter(function (c) { return c.els.length; });
+    art.querySelectorAll("[data-rv-cell]").forEach(function (e) { e.removeAttribute("data-rv-cell"); });
+    cells.forEach(function (c, i) { c.els.forEach(function (e) { e.setAttribute("data-rv-cell", i); }); });
+    // Fetch the master files this page needs, to find drafted edits' lines again after the PR moves
+    var missing = found.map(function (c) { return c.path; }).filter(function (p, i, a) { return !masters[p] && a.indexOf(p) === i; });
+    if (missing.length) {
+      Promise.all(missing.map(fetchMaster)).then(function () {
+        if (article === art) { scan(art); renderCards(); }
+      }).catch(function () { /* edits stay where they were saved */ });
+    }
+  }
+
+  function lastEl(cell) {
+    // Cards go after the cell's last block, and after any cards already there.
+    var anchor = cell.els[cell.els.length - 1];
+    while (anchor.nextElementSibling && anchor.nextElementSibling.classList.contains("rv-card")) {
+      anchor = anchor.nextElementSibling;
+    }
+    return anchor;
+  }
+  function insertAfterCell(cell, card) {
+    var anchor = lastEl(cell);
+    anchor.parentNode.insertBefore(card, anchor.nextSibling);
+  }
+  function cellAt(path, line) {
+    for (var i = 0; i < cells.length; i++) {
+      var c = cells[i];
+      if (c.path === path && c.start <= line && line <= c.end) return c;
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------------ hover toolbar
+  var toolbar = el("div", "rv-toolbar");
+  toolbar.setAttribute("role", "toolbar");
+  var btnComment = el("button", "rv-tool");
+  btnComment.type = "button";
+  btnComment.innerHTML = ICON.comment + "<span>Comment</span>";
+  btnComment.title = "Comment on this part (it goes to the pull request)";
+  var btnEdit = el("button", "rv-tool");
+  btnEdit.type = "button";
+  btnEdit.innerHTML = ICON.edit + "<span>Edit</span>";
+  btnEdit.title = "Edit the master file's text for this part; you can commit it to the pull request, or submit it as a suggestion";
+  toolbar.appendChild(btnComment);
+  toolbar.appendChild(btnEdit);
+  var hovered = null;
+
+  function setHover(cell) {
+    if (hovered === cell) return;
+    if (hovered) hovered.els.forEach(function (e) { e.classList.remove("rv-hover"); });
+    hovered = cell;
+    if (!cell) { toolbar.classList.remove("rv-visible"); return; }
+    cell.els.forEach(function (e) { e.classList.add("rv-hover"); });
+    placeToolbar(cell);
+  }
+  function placeToolbar(cell) {
+    if (!article) return;
+    if (toolbar.parentNode !== article) article.appendChild(toolbar);
+    // Sits on the top edge of the block, at its right, in the gap above it rather than over its text
+    toolbar.style.top = Math.max(0, cell.els[0].offsetTop) + "px";
+    toolbar.classList.add("rv-visible");
+  }
+
+  document.addEventListener("mouseover", function (ev) {
+    if (!article) return;
+    if (toolbar.contains(ev.target)) return;
+    if (selBubble.classList.contains("rv-visible")) return;
+    var block = ev.target.closest && ev.target.closest("[data-rv-cell]");
+    if (block && article.contains(block) && !ev.target.closest(".rv-card")) {
+      setHover(cells[+block.getAttribute("data-rv-cell")] || null);
+    } else if (!ev.target.closest || (!ev.target.closest(".rv-toolbar") && !ev.target.closest(".rv-card"))) {
+      setHover(null);
+    }
+  });
+  btnComment.addEventListener("click", function () { if (hovered) openComposer(hovered, "comment", ""); });
+  btnEdit.addEventListener("click", function () { if (hovered) openComposer(hovered, "suggestion", ""); });
+
+  // ------------------------------------------------------------------ comment on a selection
+  var selBubble = el("button", "rv-selection-bubble");
+  selBubble.type = "button";
+  selBubble.innerHTML = ICON.comment + "<span>Comment</span>";
+  selBubble.title = "Comment on the selected text";
+  var selection = null;
+  document.body.appendChild(selBubble);
+
+  document.addEventListener("mouseup", function (ev) {
+    if (selBubble.contains(ev.target)) return;
+    setTimeout(function () {
+      var sel = window.getSelection();
+      var text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+      var block = text && sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+      block = block && block.closest("[data-rv-cell]");
+      if (!text || !block || !article || !article.contains(block) || (ev.target.closest && ev.target.closest(".rv-card"))) {
+        selBubble.classList.remove("rv-visible");
+        selection = null;
+        return;
+      }
+      selection = { cell: cells[+block.getAttribute("data-rv-cell")], text: text.slice(0, 2000) };
+      var rect = sel.getRangeAt(0).getBoundingClientRect();
+      selBubble.style.top = (window.scrollY + rect.top - 40) + "px";
+      selBubble.style.left = (window.scrollX + rect.left + rect.width / 2) + "px";
+      selBubble.classList.add("rv-visible");
+      setHover(null);
+    }, 0);
+  });
+  selBubble.addEventListener("click", function () {
+    if (!selection || !selection.cell) return;
+    selBubble.classList.remove("rv-visible");
+    openComposer(selection.cell, "comment", selection.text);
+    window.getSelection().removeAllRanges();
+  });
+
+  // ------------------------------------------------------------------ the composer
+  var sourceCache = {};
+  function fetchSource(cell) {
+    var key = cell.path + "#" + cell.start + "-" + cell.end;
+    if (!sourceCache[key]) {
+      var url = basePath + "/api/review/source/?" + new URLSearchParams({ path: cell.path, start: cell.start, end: cell.end });
+      sourceCache[key] = fetch(url, { credentials: "same-origin" }).then(function (r) {
+        return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j; });
+      });
+      sourceCache[key].catch(function () { delete sourceCache[key]; });
+    }
+    return sourceCache[key];
+  }
+
+  // The same span as review.py's changed_span: old[a:b] -> new[c:d], common ends left out.
+  function changedSpan(oldL, newL) {
+    var p = 0;
+    while (p < oldL.length && p < newL.length && oldL[p] === newL[p]) p++;
+    var q = 0;
+    while (q < oldL.length - p && q < newL.length - p && oldL[oldL.length - 1 - q] === newL[newL.length - 1 - q]) q++;
+    var a = p, b = oldL.length - q;
+    if (a === b) { if (a > 0) a--; else if (b < oldL.length) b++; }
+    return [a, b];
+  }
+  function inOneHunk(hunks, first, last) {
+    return (hunks || []).some(function (h) { return h[0] <= first && last <= h[1]; });
+  }
+
+  // state: "loading" | "unchanged" | "good" | "warn"
+  function whereChip(kind, state) {
+    var chip = el("span", "rv-chip");
+    var text = {
+      loading: "Checking the PR's diff…",
+      unchanged: "Edit the text below",
+      good: kind === "suggestion" ? "✓ One-click suggestion" : "✓ Line comment on the PR",
+      warn: kind === "suggestion" ? "Outside the PR's diff: posted as a change to apply by hand" : "Outside the PR's diff: posted as a file comment",
+    }[state];
+    chip.textContent = text;
+    if (state === "good") {
+      chip.classList.add("rv-chip-good");
+      chip.title = kind === "suggestion"
+        ? "The lines you've changed are in the PR's diff, so the author gets a “Commit suggestion” button"
+        : "Part of this is in the PR's diff, so GitHub attaches the comment to those lines";
+    } else if (state === "warn") {
+      chip.classList.add("rv-chip-warn");
+      chip.title = "GitHub only allows line comments and one-click suggestions on lines the PR changes (green line numbers)";
+    }
+    return chip;
+  }
+
+  function openComposer(cell, kind, quote, existing) {
+    setHover(null);
+    closeComposers();
+    var card = el("div", "rv-card rv-composer");
+    var head = el("div", "rv-card-head");
+    var title = el("span", "rv-card-title",
+      (kind === "suggestion" ? "Edit " : "Comment on ") + fileName(cell.path));
+    var where = el("span", "rv-card-where", "loading lines…");
+    head.appendChild(title);
+    head.appendChild(where);
+    var chipSlot = el("span", "rv-chip-slot");
+    chipSlot.appendChild(whereChip(kind, "loading"));
+    head.appendChild(chipSlot);
+    card.appendChild(head);
+
+    var quoteBox = null;
+    if (quote) {
+      quoteBox = el("blockquote", "rv-quote", quote);
+      var unquote = el("button", "rv-link", "remove quote");
+      unquote.type = "button";
+      unquote.addEventListener("click", function () { quoteBox.remove(); quoteBox = null; quote = ""; });
+      quoteBox.appendChild(unquote);
+      card.appendChild(quoteBox);
+    }
+
+    var editor = null, gutter = null, legend = null;
+    if (kind === "suggestion") {
+      var label = el("label", "rv-label", "The master file's text for this part (markdown or Python): edit it as it should read.");
+      var wrap = el("div", "rv-editor-wrap");
+      gutter = el("pre", "rv-gutter");
+      gutter.setAttribute("aria-hidden", "true");
+      editor = el("textarea", "rv-editor");
+      editor.spellcheck = true;
+      editor.disabled = true;
+      editor.wrap = "off";
+      editor.value = "Loading the PR's text for these lines…";
+      wrap.appendChild(gutter);
+      wrap.appendChild(editor);
+      card.appendChild(label);
+      card.appendChild(wrap);
+      legend = el("div", "rv-legend");
+      legend.innerHTML = '<span class="rv-legend-swatch"></span> lines this PR changes: edits there become one-click suggestions';
+      card.appendChild(legend);
+    }
+    var bodyLabel = el("label", "rv-label", kind === "suggestion" ? "Why (optional):" : "");
+    var body = el("textarea", "rv-body");
+    body.placeholder = kind === "suggestion" ? "Explain the change, if it needs it" : "Leave a comment";
+    body.rows = kind === "suggestion" ? 2 : 3;
+    if (kind === "suggestion") card.appendChild(bodyLabel);
+    card.appendChild(body);
+
+    var error = el("div", "rv-error");
+    card.appendChild(error);
+    var actions = el("div", "rv-actions");
+    var hint = el("span", "rv-hint", "⌘/Ctrl + Enter to add");
+    var cancel = el("button", "rv-btn", "Cancel");
+    cancel.type = "button";
+    var add = el("button", "rv-btn rv-btn-primary", existing ? "Update" : "Add to review");
+    add.type = "button";
+    actions.appendChild(hint);
+    actions.appendChild(cancel);
+    actions.appendChild(add);
+    card.appendChild(actions);
+
+    if (existing) {
+      body.value = existing.body || "";
+    }
+    insertAfterCell(cell, card);
+    (editor && !existing ? body : body).focus({ preventScroll: true });
+    card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+
+    var original = null, source = null;
+    function setChip(state) { chipSlot.innerHTML = ""; chipSlot.appendChild(whereChip(kind, state)); }
+    function update() {
+      if (!source) return;
+      if (!editor) { setChip(source.anchored && source.in_diff ? "good" : "warn"); return; }
+      var oldL = source.lines, newL = editor.value.replace(/\s+$/, "").split("\n");
+      var base = source.head_start || source.merged_start;
+      if (newL.join("\n") === oldL.join("\n").replace(/\s+$/, "")) { setChip("unchanged"); }
+      else {
+        var span = changedSpan(oldL, newL);
+        setChip(source.anchored && inOneHunk(source.hunks, base + span[0], base + span[1] - 1) ? "good" : "warn");
+      }
+      // Line numbers of the PR's file, the ones in its diff tinted (exact until lines are added or removed)
+      var n = editor.value.split("\n").length, html = [];
+      for (var i = 0; i < n; i++) {
+        var line = base + i;
+        var tint = source.anchored && i < oldL.length && inOneHunk(source.hunks, line, line);
+        html.push(tint ? '<span class="rv-gutter-diff">' + line + "</span>" : String(line));
+      }
+      gutter.innerHTML = html.join("\n");
+    }
+    fetchSource(cell).then(function (src) {
+      source = src;
+      where.textContent = linesLabel(src.head_start || src.merged_start, src.head_end || src.merged_end);
+      where.title = cell.path;
+      original = src.lines.join("\n");
+      if (editor) {
+        // A conflict starts from the PR's current text (saving re-anchors the edit to it), with the earlier version
+        // above to copy from
+        var fromCurrent = existing && existing.conflict;
+        editor.value = existing && existing.replacement != null && !fromCurrent ? existing.replacement : original;
+        if (fromCurrent) {
+          var earlier = el("div", "rv-earlier");
+          var head = el("div", "rv-earlier-head");
+          head.appendChild(el("span", null, "Your earlier version (made before the pull request changed this part):"));
+          var useIt = el("button", "rv-link", "Use my earlier version");
+          useIt.type = "button";
+          useIt.addEventListener("click", function () { editor.value = existing.replacement; update(); editor.focus(); });
+          head.appendChild(useIt);
+          earlier.appendChild(head);
+          earlier.appendChild(el("pre", "rv-suggestion", existing.replacement));
+          editor.parentNode.parentNode.insertBefore(earlier, editor.parentNode.previousSibling);
+        }
+        editor.disabled = false;
+        // Prose (long lines) wraps, and line numbers would no longer line up: show them only for code-like text
+        var prose = src.lines.some(function (l) { return l.length > 90; });
+        if (prose) {
+          editor.wrap = "soft";
+          editor.classList.add("rv-editor-prose");
+          gutter.style.display = "none";
+          legend.style.display = "none";
+        }
+        editor.rows = Math.min(18, Math.max(prose ? 4 : 3, editor.value.split("\n").length + (prose ? 2 : 1)));
+        editor.addEventListener("input", update);
+        editor.addEventListener("scroll", function () { gutter.scrollTop = editor.scrollTop; });
+        editor.focus({ preventScroll: true });
+      }
+      update();
+    }).catch(function (err) {
+      where.textContent = linesLabel(cell.start, cell.end);
+      chipSlot.innerHTML = "";
+      error.textContent = "Couldn't load this part of the PR from GitHub (" + err.message + "). " +
+        (editor ? "Try again in a moment." : "You can still add the comment.");
+      if (editor) add.disabled = true;
+    });
+
+    function submit() {
+      error.textContent = "";
+      var item = { kind: kind, path: cell.path, start: cell.start, end: cell.end, body: body.value.trim() };
+      if (cell.hash) item.hash = cell.hash;
+      if (quote) item.quote = quote;
+      // The text of the block it is on: to find the block again, or see that it is gone, after the PR moves
+      if (!editor && original != null) item.original = original;
+      if (editor) {
+        if (editor.disabled) return;
+        item.replacement = editor.value.replace(/\s+$/, "");
+        // What it replaces, and how it renders: to show it in place, and to find its lines again after the PR moves
+        item.original = original;
+        item.cellType = source && source.cell_type || "markdown";
+        if (original !== null && item.replacement === original.replace(/\s+$/, "")) {
+          error.textContent = "You haven't changed the text yet.";
+          editor.focus();
+          return;
+        }
+      } else if (!item.body) {
+        error.textContent = "Write a comment first.";
+        body.focus();
+        return;
+      }
+      if (existing) {
+        draft.items[draft.items.indexOf(existing)] = Object.assign(item, { id: existing.id });
+      } else {
+        item.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        draft.items.push(item);
+      }
+      draft.submittedAt = null;
+      saveDraft();
+      card.remove();
+      renderCards();
+    }
+    add.addEventListener("click", submit);
+    cancel.addEventListener("click", function () { card.remove(); });
+    card.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submit(); }
+      if (ev.key === "Escape") { card.remove(); }
+    });
+  }
+  function closeComposers() {
+    document.querySelectorAll(".rv-composer").forEach(function (c) { c.remove(); });
+  }
+
+  // ------------------------------------------------------------------ pending items and GitHub threads, inline
+  function pendingCard(item, cell) {
+    var card = el("div", "rv-card rv-pending");
+    card.setAttribute("data-rv-item", item.id);
+    var head = el("div", "rv-card-head");
+    head.appendChild(el("span", "rv-chip " + (item.conflict ? "rv-chip-conflict" : "rv-chip-pending"), item.conflict ? "Conflict" : "Pending"));
+    head.appendChild(el("span", "rv-card-title", item.kind === "suggestion" ? "Your edit" : "Your comment"));
+    var inPlace = item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict && !item.partial;
+    if (inPlace) {
+      var flip = el("button", "rv-link", item.showOriginal ? "Show my edit" : "Show original");
+      flip.type = "button";
+      flip.addEventListener("click", function () { item.showOriginal = !item.showOriginal; renderCards(); });
+      head.appendChild(flip);
+      if (!item.showOriginal) {
+        var hl = el("label", "rv-card-toggle");
+        var box = el("input");
+        box.type = "checkbox";
+        box.checked = highlight;
+        box.addEventListener("change", function () { setHighlight(box.checked); });
+        hl.appendChild(box);
+        hl.appendChild(document.createTextNode(" Highlight changes"));
+        head.appendChild(hl);
+      }
+    }
+    var edit = el("button", "rv-link", "Edit");
+    edit.type = "button";
+    var del = el("button", "rv-link rv-link-danger", "Delete");
+    del.type = "button";
+    var tools = el("span", "rv-card-tools");
+    tools.appendChild(edit);
+    tools.appendChild(del);
+    head.appendChild(tools);
+    card.appendChild(head);
+    if (item.quote) card.appendChild(el("blockquote", "rv-quote", item.quote));
+    if (item.conflict) {
+      card.appendChild(el("div", "rv-error", "The pull request has changed this part since you made your edit. " +
+        "Click Edit: you'll edit the pull request's current text, with your earlier version beside it to copy from. Or delete your edit."));
+    }
+    if (item.kind === "suggestion" && item.replacement != null) {
+      if (inPlace) {
+        var src = el("details", "rv-source");
+        src.appendChild(el("summary", null, item.showOriginal ? "Your edit's source" : "Shown above as it will read · source"));
+        src.appendChild(el("pre", "rv-suggestion", item.replacement));
+        card.appendChild(src);
+      } else {
+        card.appendChild(el("pre", "rv-suggestion", item.replacement));
+      }
+    }
+    if (item.body) card.appendChild(el("div", "rv-text", item.body));
+    edit.addEventListener("click", function () {
+      card.remove();
+      openComposer(cell, item.kind, item.quote || "", item);
+    });
+    del.addEventListener("click", function () {
+      draft.items = draft.items.filter(function (i) { return i !== item; });
+      saveDraft();
+      card.remove();
+    });
+    return card;
+  }
+
+  function threadCard(thread) {
+    var card = el("div", "rv-card rv-thread");
+    [thread].concat(thread.replies || []).forEach(function (c, i) {
+      var row = el("div", "rv-comment" + (i ? " rv-reply" : ""));
+      var head = el("div", "rv-comment-head");
+      if (c.avatar_url) {
+        var img = el("img", "rv-avatar");
+        img.src = c.avatar_url + (c.avatar_url.indexOf("?") < 0 ? "?" : "&") + "s=48";
+        img.alt = "";
+        head.appendChild(img);
+      }
+      head.appendChild(el("strong", "rv-user", c.user));
+      head.appendChild(el("span", "rv-when", timeAgo(c.created_at)));
+      row.appendChild(head);
+      var body = el("div", "rv-comment-body markdown-content");
+      body.innerHTML = c.html; // GitHub's sanitised rendering
+      // The site turns code that starts like a mermaid diagram into a diagram, with mermaid's "loose" setting
+      // (which runs a diagram's click actions). That is for the course's own pages: a comment can be from anyone.
+      body.querySelectorAll("pre code").forEach(function (code) { code.dataset.mmDone = "1"; });
+      row.appendChild(body);
+      card.appendChild(row);
+    });
+    var foot = el("div", "rv-thread-foot");
+    var link = el("a", "rv-link", "Reply on GitHub ↗");
+    link.href = thread.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    foot.appendChild(link);
+    card.appendChild(foot);
+    return card;
+  }
+
+  // Your edits shown in place: the site renders the edited markdown, and it stands in for the block it replaces.
+  var showEdits = true, highlight = true;
+  try {
+    showEdits = localStorage.getItem("arena-review-show-edits") !== "0";
+    highlight = localStorage.getItem("arena-review-highlight") !== "0";
+  } catch (e) { /* defaults: on */ }
+  // #rv-safe in the URL: edits as cards only (nothing rendered in place, no highlights), to get at the Review panel
+  // whatever the edits are
+  var safeMode = /(^|[#&])rv-safe\b/.test(location.hash);
+  if (safeMode) { showEdits = false; highlight = false; }
+  // Highlighting is the one costly thing here: if it ever takes longer than this in all, it turns itself off
+  var highlightBudgetMs = 500, highlightSpentMs = 0;
+  function setHighlight(on) {
+    highlight = on;
+    try { localStorage.setItem("arena-review-highlight", on ? "1" : "0"); } catch (e) { /* ignore */ }
+    renderCards();
+  }
+
+  // ---- what changed, marked in the rendered edit: added words in <ins>, removed ones in <del> at their place.
+  // A word-level diff of the rendered text (not the markdown), so syntax and link targets don't show as changes;
+  // maths and code copy buttons are left out of it.
+  var SKIP = ".katex, .rv-copy, button";
+  function textNodes(root) {
+    var out = [];
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (n) {
+        return n.parentElement && n.parentElement.closest(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    for (var n = walker.nextNode(); n; n = walker.nextNode()) out.push(n);
+    return out;
+  }
+  function tokens(text) { return text.match(/\s+|[\w'’-]+|[^\s\w]/g) || []; }
+  // Longest common subsequence over tokens -> list of ["=", a, b] | ["-", a] | ["+", b]
+  function diffTokens(a, b) {
+    var n = a.length, m = b.length;
+    if (n * m > 1e6) return null;  // a very long block: show the edit without highlights rather than stall
+    var dp = new Array(n + 1);
+    for (var i = 0; i <= n; i++) { dp[i] = new Int32Array(m + 1); }
+    for (i = n - 1; i >= 0; i--) {
+      for (var j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    var ops = []; i = 0; j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) { ops.push(["=", i++, j++]); }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) { ops.push(["-", i++]); }
+      else { ops.push(["+", j++]); }
+    }
+    while (i < n) ops.push(["-", i++]);
+    while (j < m) ops.push(["+", j++]);
+    return ops;
+  }
+  function markChanges(block, originals) {
+    var oldText = originals.map(function (e) { return textNodes(e).map(function (t) { return t.nodeValue; }).join(""); }).join(" ");
+    var nodes = textNodes(block);
+    var newTok = [], owner = [];  // each token of the edit, and which text node it's in
+    nodes.forEach(function (node, k) { tokens(node.nodeValue).forEach(function (t) { newTok.push(t); owner.push(k); }); });
+    var oldTok = tokens(oldText);
+    var ops = diffTokens(oldTok, newTok);
+    if (!ops) return;
+    // Per text node: its pieces in order, each kept, added, or removed (removed words go before the next token)
+    var pieces = nodes.map(function () { return []; });
+    var pendingDel = [];
+    function flushDel(k) {
+      if (!pendingDel.length) return;
+      var text = pendingDel.join("");
+      if (text.trim()) pieces[k].push(["-", text]);
+      pendingDel = [];
+    }
+    ops.forEach(function (op) {
+      if (op[0] === "-") { pendingDel.push(oldTok[op[1]]); return; }
+      var j = op[op[0] === "=" ? 2 : 1], k = owner[j];
+      flushDel(k);
+      var last = pieces[k][pieces[k].length - 1];
+      // Added spaces only count as added between added words, so "warmup and" is one run
+      var kind = op[0] === "+" && (newTok[j].trim() || (last && last[0] === "+")) ? "+" : "=";
+      if (last && last[0] === kind) last[1] += newTok[j]; else pieces[k].push([kind, newTok[j]]);
+    });
+    if (nodes.length) flushDel(nodes.length - 1);
+    pieces.forEach(function (list) {  // ...but not trailing ones
+      for (var i = 0; i < list.length; i++) {
+        var m = list[i][0] === "+" && /\s+$/.exec(list[i][1]);
+        if (m) { list[i][1] = list[i][1].slice(0, m.index); list.splice(i + 1, 0, ["=", m[0]]); }
+      }
+    });
+    nodes.forEach(function (node, k) {
+      if (!pieces[k].some(function (p) { return p[0] !== "="; })) return;
+      var frag = document.createDocumentFragment();
+      pieces[k].forEach(function (p) {
+        if (p[0] === "=") { frag.appendChild(document.createTextNode(p[1])); return; }
+        var mark = document.createElement(p[0] === "+" ? "ins" : "del");
+        mark.className = p[0] === "+" ? "rv-ins" : "rv-del";
+        mark.textContent = p[1];
+        frag.appendChild(mark);
+      });
+      node.parentNode.replaceChild(frag, node);
+    });
+  }
+  var rendered = {};  // markdown -> rendered HTML (or a pending fetch)
+  function renderEdit(text) {
+    if (rendered[text] === undefined) {
+      rendered[text] = null;
+      fetch(basePath + "/api/review/render/", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text }),
+      }).then(function (r) {
+        // Refused (too long, or too many at once): this text isn't asked for again; the edit shows as a card
+        if (r.status >= 400 && r.status < 500) { rendered[text] = false; return null; }
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      }).then(function (d) { if (d) { rendered[text] = d.html; renderCards(); } })
+        .catch(function () { rendered[text] = false; setTimeout(function () { delete rendered[text]; }, 30000); });
+    }
+    return rendered[text] || null;
+  }
+
+  // Where an edit belongs on the page now. It's kept by the line it started on; if the PR has moved on since, its
+  // original text is looked for in the master file instead. Gone or ambiguous: it's a conflict.
+  function placeItem(item) {
+    // The block whose lines hash the same as when the edit was made: its text is unchanged, wherever it moved to
+    if (item.hash) {
+      var same = cells.filter(function (c) { return c.path === item.path && c.hash === item.hash; });
+      if (same.length === 1) {
+        item.conflict = false;
+        item.partial = false;
+        if (item.start !== same[0].start || item.end !== same[0].end) {
+          item.start = same[0].start;
+          item.end = same[0].end;
+          persist();
+        }
+        return same[0];
+      }
+    }
+    var cell = null;
+    for (var i = 0; i < cells.length; i++) {
+      if (cells[i].path === item.path && cells[i].start === item.start) { cell = cells[i]; break; }
+    }
+    var lines = masters[item.path];
+    if (item.original == null || !lines) return cell;
+    var orig = item.original.split("\n");
+    function at(start) {
+      for (var k = 0; k < orig.length; k++) if (lines[start - 1 + k] !== orig[k]) return false;
+      return true;
+    }
+    if (cell && at(item.start)) { item.conflict = false; item.partial = false; return cell; }
+    var hits = [];
+    if (at(item.start)) hits = [item.start];
+    else for (var j = 1; j + orig.length - 1 <= lines.length; j++) if (at(j)) hits.push(j);
+    if (hits.length !== 1) { item.conflict = true; return cell || nearestCell(item, orig); }
+    item.conflict = false;
+    if (item.start !== hits[0]) {
+      item.start = hits[0];
+      item.end = hits[0] + orig.length - 1;
+      persist();
+    }
+    // The block that holds it. An edit can start partway into a block (one saved before blocks claimed their
+    // opening ``` or <details> line): then it's shown as a card, not in place of the whole block.
+    for (var m = 0; m < cells.length; m++) {
+      var c = cells[m];
+      if (c.path === item.path && c.start <= item.start && item.start <= c.end) {
+        item.partial = c.start !== item.start;
+        return c;
+      }
+    }
+    return null;
+  }
+
+  // For an edit whose text the PR has changed: the block on this page whose source shares most words with it
+  function words(text) { return (text.toLowerCase().match(/[a-z0-9_]+/g) || []); }
+  function nearestCell(item, orig) {
+    var lines = masters[item.path], mine = {}, best = null, bestScore = 0.3;
+    if (!lines) return null;
+    words(orig.join(" ")).forEach(function (w) { mine[w] = 1; });
+    var n = Object.keys(mine).length;
+    if (!n) return null;
+    cells.forEach(function (c) {
+      if (c.path !== item.path) return;
+      var theirs = {}, both = 0;
+      words(lines.slice(c.start - 1, c.end).join(" ")).forEach(function (w) { theirs[w] = 1; });
+      Object.keys(theirs).forEach(function (w) { if (mine[w]) both++; });
+      var score = both / (n + Object.keys(theirs).length - both);
+      if (score > bestScore) { best = c; bestScore = score; }
+    });
+    return best;
+  }
+
+  function renderCards() {
+    if (!article) return;
+    article.querySelectorAll(".rv-pending, .rv-thread, .rv-edited").forEach(function (c) { c.remove(); });
+    article.querySelectorAll(".rv-replaced").forEach(function (e) { e.classList.remove("rv-replaced"); });
+    if (threads) {
+      threads.threads.forEach(function (t) {
+        var cell = cellAt(t.path, t.merged_line);
+        if (!cell) return;
+        insertAfterCell(cell, threadCard(t));
+      });
+    }
+    draft.items.forEach(function (item) {
+      try { renderItem(item); } catch (err) {
+        // One edit that can't be shown must not stop the page, or the others: it stays in the draft
+        if (window.console) console.error("review: couldn't show edit", item.id, err);
+      }
+    });
+    renderBar();
+  }
+
+  var highlighted = {};  // item id -> {key, html}: the edit with its changes marked, worked out once
+  function renderItem(item) {
+      var cell = placeItem(item);
+      if (!cell) return;
+      if (item.kind === "suggestion" && item.cellType !== "code" && showEdits && !item.conflict && !item.partial &&
+          !item.showOriginal) {
+        var html = renderEdit(item.replacement);
+        if (html != null) {
+          var block = el("div", "rv-card rv-edited");
+          var key = (highlight ? "h:" : "p:") + item.start + ":" + item.replacement;
+          var cached = highlighted[item.id];
+          if (cached && cached.key === key) {
+            block.innerHTML = cached.html;
+          } else {
+            block.innerHTML = html;
+            if (window.renderMath) window.renderMath(block);
+            if (highlight) {
+              var t0 = performance.now();
+              markChanges(block, cell.els);
+              highlightSpentMs += performance.now() - t0;
+              if (highlightSpentMs > highlightBudgetMs) {
+                highlight = false;
+                toast("Highlighting your changes was slowing the page down, so it's off for now. Your edits are all still here.");
+              }
+            }
+            highlighted[item.id] = { key: key, html: block.innerHTML };
+          }
+          cell.els.forEach(function (e) { e.classList.add("rv-replaced"); });
+          insertAfterCell(cell, block);
+        }
+      }
+      insertAfterCell(cell, pendingCard(item, cell));
+  }
+
+  function fetchThreads() {
+    fetch(basePath + "/api/review/comments/", { credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (data) { threads = data; renderCards(); renderBar(); })
+      .catch(function () { threads = { threads: [], outdated: 0, error: "Couldn't load the PR's comments" }; renderBar(); });
+  }
+
+  // ------------------------------------------------------------------ the review bar (bottom right)
+  var bar = el("div", "rv-bar");
+  var barButton = el("button", "rv-bar-button");
+  barButton.type = "button";
+  var panel = el("div", "rv-panel");
+  bar.appendChild(panel);
+  bar.appendChild(barButton);
+  document.body.appendChild(bar);
+  var panelOpen = false;
+
+  barButton.addEventListener("click", function () {
+    panelOpen = !panelOpen;
+    renderBar();
+  });
+
+  function renderBar() {
+    var n = draft.items.length;
+    barButton.innerHTML = "";
+    var icon = el("span", "rv-bar-icon");
+    icon.innerHTML = ICON.comment;
+    barButton.appendChild(icon);
+    var nEdits = draft.items.filter(function (i) { return i.kind === "suggestion"; }).length;
+    var nConflicts = draft.items.filter(function (i) { return i.conflict; }).length;
+    barButton.appendChild(el("span", "rv-bar-label", n
+      ? (nEdits ? nEdits + " edit" + (nEdits === 1 ? "" : "s") : "") + (nEdits && n > nEdits ? " · " : "") +
+        (n > nEdits ? (n - nEdits) + " comment" + (n - nEdits === 1 ? "" : "s") : "") + " pending"
+      : "Review this PR"));
+    barButton.classList.toggle("rv-bar-has-items", n > 0);
+    bar.classList.toggle("rv-open", panelOpen);
+    panel.innerHTML = "";
+    if (!panelOpen) return;
+
+    var top = el("div", "rv-panel-head");
+    top.appendChild(el("strong", null, "Your review of PR #" + config.pr));
+    var close = el("button", "rv-link", "Close");
+    close.type = "button";
+    close.addEventListener("click", function () { panelOpen = false; renderBar(); });
+    top.appendChild(close);
+    panel.appendChild(top);
+
+    if (draft.submittedAt) {
+      var note = el("div", "rv-panel-note");
+      note.appendChild(el("span", null, "You submitted this draft " + timeAgo(draft.submittedAt) + ". If it posted, clear it here."));
+      var clear = el("button", "rv-btn", "Clear draft");
+      clear.type = "button";
+      clear.addEventListener("click", function () { draft = { items: [], summary: "", submittedAt: null }; saveDraft(); renderCards(); });
+      note.appendChild(clear);
+      panel.appendChild(note);
+    }
+
+    if (!n) {
+      var help = el("div", "rv-panel-help");
+      help.innerHTML =
+        "<p><b>Hover</b> over any part of the page to <b>comment</b> on it or <b>edit</b> it; " +
+        "or <b>select text</b> to comment on just that.</p>" +
+        "<p>Your edits show on the page straight away and are kept in this browser until you commit them " +
+        "to the pull request (if you can push to it) or submit them as a review of suggestions. " +
+        "Comments go in the review.</p>";
+      panel.appendChild(help);
+    } else {
+      var list = el("ol", "rv-panel-list");
+      draft.items.forEach(function (item) {
+        var li = el("li");
+        var a = el("button", "rv-panel-item");
+        a.type = "button";
+        if (item.conflict) a.classList.add("rv-panel-conflict");
+        a.title = item.conflict ? "The pull request has changed this part: click to go to it and redo or delete your edit" : "";
+        a.appendChild(el("span", "rv-panel-kind", item.conflict ? "Conflict" : item.kind === "suggestion" ? "Edit" : "Comment"));
+        a.appendChild(el("span", "rv-panel-file", fileName(item.path) + " · L" + item.start));
+        var text = (item.body || item.replacement || "").replace(/\s+/g, " ").slice(0, 80);
+        a.appendChild(el("span", "rv-panel-snippet", text));
+        a.addEventListener("click", function () {
+          var card = article && article.querySelector('[data-rv-item="' + item.id + '"]');
+          if (card) {
+            panelOpen = false;
+            renderBar();
+            card.scrollIntoView({ block: "center", behavior: "smooth" });
+            card.classList.add("rv-flash");
+            setTimeout(function () { card.classList.remove("rv-flash"); }, 1200);
+          }
+          else toast("That edit is on another page of this preview, or its text is no longer anywhere in the pull request: use Delete in its card there, or Discard all.");
+        });
+        li.appendChild(a);
+        list.appendChild(li);
+      });
+      panel.appendChild(list);
+      if (nConflicts) {
+        panel.appendChild(el("p", "rv-error", nConflicts + " of your edits " + (nConflicts === 1 ? "is a conflict" : "are conflicts") +
+          " (in red): the pull request changed that text after you edited it. Click " + (nConflicts === 1 ? "it" : "one") +
+          " to go to it, then Edit to redo it on the new text, or Delete. You can commit once there are none."));
+      }
+      if (nEdits) {
+        var toggleLabel = el("label", "rv-panel-toggle");
+        var toggle = el("input");
+        toggle.type = "checkbox";
+        toggle.checked = showEdits;
+        toggle.addEventListener("change", function () {
+          showEdits = toggle.checked;
+          try { localStorage.setItem("arena-review-show-edits", showEdits ? "1" : "0"); } catch (e) { /* ignore */ }
+          renderCards();
+        });
+        toggleLabel.appendChild(toggle);
+        toggleLabel.appendChild(document.createTextNode(" Show my edits on the page"));
+        panel.appendChild(toggleLabel);
+        var hlLabel = el("label", "rv-panel-toggle");
+        var hlBox = el("input");
+        hlBox.type = "checkbox";
+        hlBox.checked = highlight;
+        hlBox.disabled = !showEdits;
+        hlBox.addEventListener("change", function () { setHighlight(hlBox.checked); });
+        hlLabel.appendChild(hlBox);
+        hlLabel.appendChild(document.createTextNode(" Highlight what I changed"));
+        panel.appendChild(hlLabel);
+      }
+      if (draft.items.some(function (i) { return !onThisPage(i); })) {
+        panel.appendChild(el("p", "rv-panel-small", "Some are on other pages of this preview; they're submitted together."));
+      }
+    }
+
+    var summaryLabel = el("label", "rv-label", "Overall comment (optional)");
+    var summary = el("textarea", "rv-body");
+    summary.rows = 2;
+    summary.value = draft.summary || "";
+    summary.placeholder = "A note for the whole review";
+    summary.addEventListener("input", function () { draft.summary = summary.value; persist(); });
+    panel.appendChild(summaryLabel);
+    panel.appendChild(summary);
+
+    var backup = el("div", "rv-panel-backup");
+    var copyBtn = el("button", "rv-link", "Copy my edits");
+    copyBtn.type = "button";
+    copyBtn.title = "Copies everything in this draft as text: keep it as a backup, or paste it into another browser";
+    copyBtn.addEventListener("click", function () {
+      var text = JSON.stringify(draft);
+      var done = function () { copyBtn.textContent = "Copied"; setTimeout(function () { copyBtn.textContent = "Copy my edits"; }, 1500); };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { prompt("Copy this:", text); });
+      else prompt("Copy this:", text);
+    });
+    var restoreBtn = el("button", "rv-link", "Restore…");
+    restoreBtn.type = "button";
+    restoreBtn.title = "Paste a draft copied with \u201cCopy my edits\u201d: its edits are added to this one";
+    restoreBtn.addEventListener("click", function () {
+      var text = prompt("Paste a draft copied with \u201cCopy my edits\u201d:");
+      if (!text) return;
+      try {
+        var d = cleanDraft(JSON.parse(text));
+        if (!d.items.length) throw new Error("not a draft");
+        var have = {}; draft.items.forEach(function (i) { have[i.id] = true; });
+        d.items.forEach(function (i) { if (!have[i.id]) draft.items.push(i); });
+        saveDraft(); renderCards();
+      } catch (e) { alert("That isn't a copied draft."); }
+    });
+    backup.appendChild(copyBtn);
+    backup.appendChild(restoreBtn);
+    panel.appendChild(backup);
+
+    var actions = el("div", "rv-actions");
+    if (n) {
+      var discard = el("button", "rv-btn rv-btn-quiet", "Discard all");
+      discard.type = "button";
+      discard.addEventListener("click", function () {
+        if (!confirm("Discard all " + n + " pending comments?")) return;
+        draft = { items: [], summary: "", submittedAt: null };
+        saveDraft();
+        renderCards();
+      });
+      actions.appendChild(discard);
+    }
+    var submit = el("button", "rv-btn" + (nEdits ? "" : " rv-btn-primary"), nEdits ? "Submit as review…" : "Submit review…");
+    submit.type = "button";
+    submit.disabled = !n && !(draft.summary || "").trim();
+    submit.title = "Post your comments, and your edits as suggestions, as one GitHub review. You see exactly what will be posted first.";
+    submit.addEventListener("click", submitReview);
+    actions.appendChild(submit);
+    if (nEdits && config.commitUrl) {
+      var commit = el("button", "rv-btn rv-btn-primary", "Commit " + nEdits + " edit" + (nEdits === 1 ? "" : "s") + "…");
+      commit.type = "button";
+      commit.disabled = nConflicts > 0;
+      if (nConflicts) commit.title = "Resolve the conflicts (in red) first";
+      commit.title = "Commit your edits to the pull request's branch, as you. You see the diff first; needs push access.";
+      commit.addEventListener("click", commitEdits);
+      actions.appendChild(commit);
+    }
+    panel.appendChild(actions);
+
+    if (threads && threads.outdated) {
+      var older = el("a", "rv-panel-small", threads.outdated + " older comment" + (threads.outdated === 1 ? "" : "s") + " on GitHub aren't on these lines any more ↗");
+      older.href = config.prUrl + "/files";
+      older.target = "_blank";
+      older.rel = "noopener noreferrer";
+      panel.appendChild(older);
+    }
+  }
+  function onThisPage(item) {
+    return !!(article && article.querySelector('[data-rv-item="' + item.id + '"]'));
+  }
+
+  function postForm(url, payload) {
+    var form = el("form");
+    form.method = "post";
+    form.action = url;
+    [["draft", JSON.stringify(payload)], ["back", location.href.split("#")[0]]].forEach(function (kv) {
+      var input = el("input");
+      input.type = "hidden";
+      input.name = kv[0];
+      input.value = kv[1];
+      form.appendChild(input);
+    });
+    document.body.appendChild(form);
+    form.submit();
+  }
+
+  function commitEdits() {
+    postForm(config.commitUrl, {
+      items: draft.items.filter(function (i) { return i.kind === "suggestion"; }).map(function (i) {
+        var o = { id: i.id, kind: "suggestion", path: i.path, start: i.start, end: i.end, replacement: i.replacement };
+        ["hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
+        return o;
+      }),
+    });
+  }
+
+  function toast(text) {
+    var box = el("div", "rv-toast", text);
+    document.body.appendChild(box);
+    setTimeout(function () { box.remove(); }, 10000);
+  }
+
+  // The result page sends you back with #rv-committed=<ids>-<sha>: those edits are in the PR now
+  function takeCommitted() {
+    var m = /^#rv-committed=([a-z0-9.]*)-([0-9a-f]{7})$/.exec(location.hash);
+    if (!m) return;
+    var ids = m[1].split(".");
+    var before = draft.items.length;
+    draft.items = draft.items.filter(function (i) { return ids.indexOf(i.id) < 0; });
+    var n = before - draft.items.length;
+    saveDraft();
+    history.replaceState(null, "", location.pathname + location.search);
+    var toast = el("div", "rv-toast", "Committed " + n + " edit" + (n === 1 ? "" : "s") + " as " + m[2] +
+      ". This preview shows them once it has rebuilt from the new commit, in a few minutes.");
+    document.body.appendChild(toast);
+    setTimeout(function () { toast.remove(); }, 12000);
+  }
+
+  function submitReview() {
+    var form = el("form");
+    form.method = "post";
+    form.action = config.startUrl;
+    var payload = {
+      summary: draft.summary || "",
+      items: draft.items.map(function (i) {
+        // With what its block was (hash, original): the site places it by that, not by line numbers that may be
+        // from before the pull request's last push
+        var o = { kind: i.kind, path: i.path, start: i.start, end: i.end };
+        ["body", "quote", "replacement", "hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
+        return o;
+      }),
+    };
+    [["draft", JSON.stringify(payload)], ["back", location.href]].forEach(function (kv) {
+      var input = el("input");
+      input.type = "hidden";
+      input.name = kv[0];
+      input.value = kv[1];
+      form.appendChild(input);
+    });
+    draft.submittedAt = new Date().toISOString();
+    persist();
+    document.body.appendChild(form);
+    form.submit();
+  }
+
+  // ------------------------------------------------------------------ keep up with re-renders
+  // chapter-nav.js swaps the article on navigation, and diff.js rebuilds it when its view is toggled. Re-scan
+  // whenever the article in #content-area is one we haven't annotated.
+  function refresh() {
+    var art = currentArticle();
+    if (!art) { article = null; return; }
+    if (art === article && art.querySelector("[data-rv-cell]")) return;
+    article = art;
+    article.classList.add("rv-article");
+    setHover(null);
+    scan(article);
+    renderCards();
+    renderBar();
+  }
+  var pending = null;
+  var observer = new MutationObserver(function () {
+    if (pending) return;
+    pending = setTimeout(function () { pending = null; refresh(); }, 50);
+  });
+  var area = document.getElementById("content-area");
+  if (area) observer.observe(area, { childList: true, subtree: true });
+  document.addEventListener("arena:content-rendered", function () { setTimeout(refresh, 0); });
+  window.addEventListener("storage", function (ev) {
+    // Another tab changed the draft. Ignore it unless the draft is really different, so two open tabs
+    // can't keep waking each other up
+    if (ev.key !== DRAFT_KEY || ev.newValue === lastSaved || ev.newValue === JSON.stringify(draft)) return;
+    lastSaved = ev.newValue;
+    draft = loadDraft();
+    renderCards();
+    renderBar();
+  });
+
+  // Say in the banner that the page can be reviewed
+  var controls = document.getElementById("diff-controls");
+  if (controls) {
+    var hint = el("button", "rv-banner-hint");
+    hint.type = "button";
+    hint.innerHTML = ICON.comment + "<span>Hover anything to comment or edit</span>";
+    hint.title = "Your comments go to the pull request on GitHub";
+    hint.addEventListener("click", function () { panelOpen = true; renderBar(); });
+    controls.parentNode.insertBefore(hint, controls);
+  }
+
+  // Read-only view of how the page's blocks map to master-file lines, for checking that mapping
+  window.arenaReviewUnits = function () {
+    return cells.map(function (c) {
+      var lines = masters[c.path];
+      return { path: c.path, start: c.start, end: c.end, tag: c.els[0] && c.els[0].tagName,
+               text: (c.els[0] && c.els[0].textContent || "").trim().slice(0, 60),
+               source: lines ? lines.slice(c.start - 1, c.end) : null };
+    });
+  };
+
+  // #rv-profile: a "Record 10 s" button that profiles this page in the reviewer's own browser and reports which
+  // functions took the time (JS Self-Profiling API; the server must send "Document-Policy: js-profiling")
+  if (/(^|[#&])rv-profile\b/.test(location.hash)) {
+    var rec = el("button", "rv-btn rv-btn-primary rv-profile-btn", "Record 10 s");
+    rec.type = "button";
+    document.body.appendChild(rec);
+    rec.addEventListener("click", function () {
+      if (typeof window.Profiler !== "function") { alert("This browser can't profile pages (it needs Chrome or Edge)."); return; }
+      var profiler;
+      try { profiler = new window.Profiler({ sampleInterval: 10, maxBufferSize: 100000 }); }
+      catch (e) { alert("Profiling isn't allowed on this page: " + e.message); return; }
+      var longTasks = [], po = null;
+      try {
+        po = new PerformanceObserver(function (l) { l.getEntries().forEach(function (e) { longTasks.push(e.duration); }); });
+        po.observe({ type: "longtask", buffered: false });
+      } catch (e) { /* no long-task timing */ }
+      var t0 = performance.now(), left = 10;
+      rec.disabled = true;
+      var tick = setInterval(function () { left--; rec.textContent = "Recording… " + left + " s (use the page as usual)"; }, 1000);
+      rec.textContent = "Recording… 10 s (use the page as usual)";
+      setTimeout(function () {
+        clearInterval(tick);
+        profiler.stop().then(function (trace) {
+          if (po) po.disconnect();
+          var secs = (performance.now() - t0) / 1000, busy = 0, self = {}, total = {};
+          function frameName(i) {
+            var f = trace.frames[i], res = f.resourceId != null ? trace.resources[f.resourceId] : "";
+            return (f.name || "(anonymous)") + " @ " + String(res).split("/").pop() + ":" + (f.line || "?");
+          }
+          trace.samples.forEach(function (smp) {
+            if (smp.stackId == null) return;
+            busy++;
+            var st = trace.stacks[smp.stackId], seen = {};
+            var top = frameName(st.frameId);
+            self[top] = (self[top] || 0) + 1;
+            for (var x = st; x; x = x.parentId != null ? trace.stacks[x.parentId] : null) {
+              var nm = frameName(x.frameId);
+              if (!seen[nm]) { total[nm] = (total[nm] || 0) + 1; seen[nm] = 1; }
+            }
+          });
+          function top(o, n) {
+            return Object.keys(o).sort(function (a, b) { return o[b] - o[a]; }).slice(0, n)
+              .map(function (k) { return "  " + String(o[k] * 10).padStart(6) + " ms  " + k; }).join("\n");
+          }
+          var report = [
+            "rv-profile " + new Date().toISOString() + "  " + navigator.userAgent,
+            "page: " + location.pathname + "  edits: " + draft.items.length + "  units: " + cells.length +
+              "  DOM nodes: " + document.getElementsByTagName("*").length,
+            "JS busy: " + (busy * 10 / 1000).toFixed(2) + " s of " + secs.toFixed(1) + " s (" +
+              Math.round(busy * 10 / 10 / secs) + "% of the main thread)",
+            "long tasks (>50 ms): " + longTasks.length + ", " + Math.round(longTasks.reduce(function (a, b) { return a + b; }, 0)) +
+              " ms in all, longest " + Math.round(Math.max.apply(null, longTasks.concat([0]))) + " ms",
+            "top functions by own time:", top(self, 15),
+            "top functions including what they call:", top(total, 15),
+          ].join("\n");
+          var box = el("div", "rv-profile-report");
+          var ta = el("textarea"); ta.value = report; ta.rows = 18; ta.readOnly = true;
+          var copy = el("button", "rv-btn rv-btn-primary", "Copy report");
+          copy.type = "button";
+          copy.addEventListener("click", function () { ta.select(); navigator.clipboard.writeText(report).then(function () { copy.textContent = "Copied"; }); });
+          var close = el("button", "rv-btn", "Close"); close.type = "button";
+          close.addEventListener("click", function () { box.remove(); });
+          box.appendChild(ta); box.appendChild(copy); box.appendChild(close);
+          document.body.appendChild(box);
+          rec.disabled = false; rec.textContent = "Record 10 s";
+        });
+      }, 10000);
+    });
+  }
+
+  root.classList.add("rv-enabled");
+  takeCommitted();
+  refresh();
+  renderBar();
+  fetchThreads();
+})();

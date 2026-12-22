@@ -705,6 +705,10 @@ class DevPagesTests(SimpleTestCase):
         resp = self.client.get("/dev/")
         self.assertContains(resp, "<h1", count=1)
         self.assertContains(resp, "master_2_1.py")
+        self.assertContains(resp, 'id="reviewing-a-pr-on-its-preview"')
+        self.assertContains(resp, 'href="#reviewing-a-pr-on-its-preview"')
+        for image in ("review-hover", "review-suggest", "review-confirm"):
+            self.assertContains(resp, f'src="/static/images/dev/{image}.png"')
         self.assertContains(resp, 'id="opening-a-pull-request"')
 
     def test_no_subpages(self, _):

@@ -1,0 +1,399 @@
+"""What an attacker would try against PR-preview reviews, and that each attempt fails. From an audit of the tool:
+every test here is a hole that was open, or a defence that has to stay."""
+
+import json
+import os
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+from django.core.cache import cache
+from django.test import Client, SimpleTestCase, override_settings
+
+from pages.previews import review
+
+from .test_review import HEAD, HEAD_SHA, MASTER, PLAIN_STATIC, context
+
+LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+ENV = {"GITHUB_APP_CLIENT_ID": "Iv1.test", "GITHUB_APP_CLIENT_SECRET": "s3cret", "MAIN_SITE_URL": "",
+       "PREVIEW_SITE_URL": "", "REVIEW_COMMITS": "1"}
+COMMENT = {"kind": "comment", "path": MASTER, "start": 5, "end": 9, "body": "A comment"}
+EDIT = {"id": "e1", "kind": "suggestion", "path": MASTER, "start": 5, "end": 9,
+        "replacement": "# Rays\n\nLight travels in straight lines."}
+
+
+class Flow(SimpleTestCase):
+    """A review on its way to GitHub, with GitHub mocked."""
+
+    def setUp(self):
+        cache.clear()
+        review._STARTS._spent.clear()
+        review._RENDERING._spent.clear()
+        for patcher in (mock.patch.dict(os.environ, ENV),
+                        mock.patch.object(review, "_context_for", side_effect=lambda pr: context()),
+                        mock.patch.object(review, "_github_get", return_value={
+                            "head": {"ref": "fix-rays", "sha": HEAD_SHA, "repo": {"full_name": "o/r"}}})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def start(self, items=(COMMENT,), client=None, url="/review/pr-7/start/", **extra):
+        draft = json.dumps({"items": list(items), **extra})
+        return (client or self.client).post(url, {"draft": draft, "back": "/pr-preview/pr-7/x/"})
+
+    def github(self, grant_status=204, ref="fix-rays"):
+        """Mocks of requests' functions, recording each call as (method, url, kwargs)."""
+        calls = []
+
+        def answer(status=200, body=None, content=b""):
+            r = mock.Mock(ok=status < 400, status_code=status, content=content)
+            r.json.return_value = body or {}
+            r.raise_for_status = mock.Mock(side_effect=None if status < 400 else review.requests.HTTPError(str(status)))
+            return r
+
+        def get(url, **kw):
+            calls.append(("GET", url, kw))
+            if "/git/ref/heads/" in url:
+                return answer(body={"object": {"sha": HEAD_SHA}})
+            if "/contents/" in url:
+                return answer(content="\n".join(HEAD).encode())
+            return answer(body={"tree": {"sha": "t0"}})
+
+        def post(url, **kw):
+            calls.append(("POST", url, kw))
+            if url.endswith("/login/oauth/access_token"):
+                return answer(body={"access_token": "ghu_token", "refresh_token": "ghr_refresh"})
+            return answer(201, {"sha": "c" * 40, "html_url": "https://github.com/o/r/pull/7#r1"})
+
+        def patch(url, **kw):
+            calls.append(("PATCH", url, kw))
+            return answer()
+
+        def delete(url, **kw):
+            calls.append(("DELETE", url, kw))
+            return answer(grant_status if url.endswith("/grant") else 204)
+
+        fakes = dict(get=get, post=post, patch=patch, delete=delete)
+        return calls, mock.patch.multiple(review.requests, **{k: mock.DEFAULT for k in fakes}), fakes
+
+    def finish(self, confirm, client=None, **github):
+        client = client or self.client
+        auth = client.post(f"/review/{confirm.context['review_id']}/authorize/")
+        state = parse_qs(urlsplit(auth["Location"]).query)["state"][0]
+        calls, mocks, fakes = self.github(**github)
+        with mocks as m:
+            for name, fn in fakes.items():
+                m[name].side_effect = fn
+            landed = client.get("/review/github/callback/", {"code": "c0de", "state": state})
+        return landed, calls
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class PathTests(SimpleTestCase):
+    def test_a_master_path_cannot_climb_out_of_its_folder(self):
+        ok = review.MASTER_PATH_RE.match
+        self.assertTrue(ok(MASTER))
+        self.assertTrue(ok("infrastructure/chapters/chapter1_transformer_interp/section_3_probing/master_1_3_2.py"))
+        for path in ("infrastructure/chapters/../../.github/workflows/master_x.py",
+                     "infrastructure/chapters/../../../../../other/repo/contents/master_x.py",
+                     "infrastructure/chapters/./master_x.py", "infrastructure/chapters/.hidden/master_x.py",
+                     "infrastructure/chapters//master_x.py", "/infrastructure/chapters/master_x.py",
+                     "infrastructure/chapters/a/master_x.py\n", "infrastructure/chapters/a b/master_x.py",
+                     "infrastructure/chapters/a/master_x.py?ref=main", "infrastructure/chapters/a/master_x.py#x",
+                     "infrastructure/chapters/a%2F..%2F/master_x.py"):
+            self.assertIsNone(ok(path), path)
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class DraftTests(Flow):
+    def test_inputs_that_used_to_crash_are_refused(self):
+        surrogate = '{"items":[{"kind":"comment","path":"%s","start":5,"end":9,"body":"\\ud800"}]}' % MASTER
+        for name, raw in [("nested", "[" * 100_000), ("nested object", '{"items":' + "[" * 100_000), ("half a surrogate pair", surrogate)]:
+            resp = self.client.post("/review/pr-7/start/", {"draft": raw})
+            self.assertEqual(resp.status_code, 400, name)
+
+    def test_an_edit_that_changes_nothing_is_not_an_empty_comment(self):
+        nothing = {"kind": "suggestion", "path": MASTER, "start": 5, "end": 9}
+        self.assertEqual(self.start([nothing]).status_code, 400)
+        unchanged = {**nothing, "replacement": "# Rays\n\nLight travels in **straight** lines."}
+        resp = self.start([unchanged])
+        self.assertContains(resp, "doesn&#x27;t change anything", status_code=400)
+        self.assertEqual(self.start([{**unchanged, "body": "Why bold?"}]).status_code, 200, "with a comment, it is one")
+
+    def test_size_limits(self):
+        big = "x" * (review.MAX_TEXT + 1)
+        self.assertEqual(self.start([{**COMMENT, "body": big}]).status_code, 400)
+        self.assertEqual(self.start([{**EDIT, "replacement": "# Rays\n\n" + big}]).status_code, 200,
+                         "an edit can be as long as the longest block of the course")
+        self.assertEqual(self.start([{**EDIT, "replacement": "x" * (review.MAX_EDIT + 1)}]).status_code, 400)
+        many = [{**EDIT, "replacement": "y" * 50_000}] * 7
+        self.assertContains(self.start(many), "too much text", status_code=400)
+
+    def test_a_comment_longer_than_github_takes_is_refused_before_sign_in(self):
+        long_lines = "\n".join("z" * 100 for _ in range(590))  # 59,000 characters, every line of the block changed
+        with mock.patch.object(review, "MAX_COMMENT", 1000):
+            resp = self.start([{**EDIT, "replacement": long_lines}])
+        self.assertContains(resp, "changes too much to post as one comment", status_code=400)
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class MovedBlockTests(Flow):
+    """A draft written before the pull request's last push has the line numbers its blocks had then."""
+
+    TEXT = "Light travels in **straight** lines."  # line 8 of the preview's master now
+    HASH = review.block_hash([TEXT])
+
+    def test_an_edit_follows_its_block_to_its_new_lines(self):
+        stale = {"kind": "suggestion", "path": MASTER, "start": 6, "end": 6, "hash": self.HASH, "original": self.TEXT,
+                 "replacement": "Light travels in straight lines."}
+        resp = self.start([stale])
+        self.assertEqual(resp.status_code, 200)
+        planned = resp.context["planned"][0]
+        self.assertEqual(planned["diff"], [("-", self.TEXT), ("+", "Light travels in straight lines.")],
+                         "the edit replaces its own paragraph, not the heading that is on line 6 now")
+        _, calls = self.finish(resp)
+        posted = next(c for c in calls if c[1].endswith("/reviews"))[2]["json"]["comments"][0]
+        self.assertEqual(posted["line"], 6, "line 8 of the preview's master is line 6 of the PR's head")
+        self.assertIn("```suggestion\nLight travels in straight lines.\n```", posted["body"])
+
+    def test_a_comment_follows_its_block_by_the_markers_hash_alone(self):
+        resp = self.start([{"kind": "comment", "path": MASTER, "start": 6, "end": 6, "hash": self.HASH, "body": "Why bold?"}])
+        self.assertEqual(resp.context["planned"][0]["lines"], (6, 6))
+        _, calls = self.finish(resp)
+        self.assertEqual(next(c for c in calls if c[1].endswith("/reviews"))[2]["json"]["comments"][0]["line"], 6)
+
+    def test_by_its_text_when_an_older_draft_has_no_hash(self):
+        ctx = context()
+        self.assertEqual(ctx.anchor({"path": MASTER, "start": 6, "end": 6, "original": self.TEXT}), (8, 8))
+        self.assertEqual(ctx.anchor({"path": MASTER, "start": 5, "end": 9, "original": "# Rays\n\n" + self.TEXT}), (5, 9),
+                         "a whole cell, with its wrapper lines, as older previews marked them")
+        self.assertEqual(ctx.anchor({"path": MASTER, "start": 6, "end": 6}), (6, 6), "nothing to go by: as it says")
+
+    def test_nothing_is_posted_when_the_block_is_gone(self):
+        gone = {"kind": "suggestion", "path": MASTER, "start": 8, "end": 8, "hash": review.block_hash(["Light bends."]),
+                "original": "Light bends.", "replacement": "Light never bends."}
+        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
+            resp = self.start([COMMENT, gone], url=url)
+            self.assertContains(resp, "has changed the text under one of your comments", status_code=409)
+            self.assertContains(resp, "master_0_1.py near line 8", status_code=409)
+            self.assertNotIn("review_id", resp.context)
+
+    def test_two_copies_of_a_block_are_not_guessed_between(self):
+        twice = ["x", self.TEXT, "y", self.TEXT, "z"]
+        ctx = review.ReviewContext({"pr": 7, "head_sha": HEAD_SHA, "masters": [MASTER]}, lambda path: "\n".join(twice))
+        ctx._maps[MASTER] = (twice, twice, review._LineMap(twice, twice))
+        self.assertEqual(ctx.anchor({"path": MASTER, "start": 4, "end": 4, "hash": self.HASH}), (4, 4), "still where it says")
+        with self.assertRaises(review.Moved):
+            ctx.anchor({"path": MASTER, "start": 3, "end": 3, "hash": self.HASH})
+
+
+class NewFileTests(SimpleTestCase):
+    """A new day's master is a file the PR adds. GitHub's API sends no patch for one as long as that (checked on a
+    5,000-line file: no patch, and line comments and suggestions accepted on any line)."""
+
+    def test_every_line_of_an_added_file_is_in_the_diff(self):
+        ctx = context()
+        ctx._files = {MASTER: {"filename": MASTER, "status": "added"}}  # no "patch"
+        where = ctx.locate(MASTER, 5, 9)
+        self.assertTrue(where["in_diff"])
+        self.assertEqual(where["hunks"], [(where["head_start"], where["head_end"])], "the whole block")
+        planned = review.build_comment({**EDIT}, where)
+        self.assertEqual((planned["mode"], planned["is_suggestion"]), ("line", True), "a one-click suggestion")
+
+    def test_a_changed_file_without_a_patch_is_not_assumed_to_be(self):
+        ctx = context()
+        ctx._files = {MASTER: {"filename": MASTER, "status": "modified"}}
+        self.assertFalse(ctx.locate(MASTER, 5, 9)["in_diff"])
+        self.assertEqual(review.build_comment({**EDIT}, ctx.locate(MASTER, 5, 9))["mode"], "file")
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class InvisibleCharacterTests(Flow):
+    def test_reveal(self):
+        self.assertEqual(review.reveal("a\u202eb"), "a⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧b")
+        self.assertEqual(review.reveal("zero\u200bwidth"), "zero⟦U+200B ZERO WIDTH SPACE⟧width")
+        self.assertIn("⟦U+0000", review.reveal("nul\u0000"))
+        for kept in ("1\ufe0f\u20e3 First", "👨\u200d💻", "tab\tand\nnewline", "naïve café — “quotes”", "数学 𝛼"):
+            self.assertEqual(review.reveal(kept), kept)
+
+    def test_the_confirmation_page_shows_them(self):
+        resp = self.start([{**EDIT, "replacement": "# Rays\n\nLight \u202etravels in straight lines.", "body": "ok\u200b"}])
+        self.assertContains(resp, "⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧")
+        self.assertContains(resp, "⟦U+200B ZERO WIDTH SPACE⟧")
+        self.assertContains(resp, "invisible characters")
+        self.assertNotContains(resp, "\u202e")
+        self.assertNotContains(self.start(), "invisible characters")
+
+    def test_the_commit_page_shows_them(self):
+        resp = self.start([{**EDIT, "replacement": "# Rays\n\nLight \u2066travels."}], url="/review/pr-7/commit/")
+        self.assertContains(resp, "⟦U+2066 LEFT-TO-RIGHT ISOLATE⟧")
+        self.assertContains(resp, "invisible characters")
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class SignInTests(Flow):
+    def test_sign_in_needs_the_sites_own_form(self):
+        strict = Client(enforce_csrf_checks=True)
+        confirm = self.start(client=strict)
+        review_id = confirm.context["review_id"]
+        self.assertEqual(strict.post(f"/review/{review_id}/authorize/").status_code, 403, "no token")
+        token = confirm.context["csrf_token"]
+        url = f"/review/{review_id}/authorize/"
+        self.assertEqual(strict.post(url, {"csrfmiddlewaretoken": token}, HTTP_ORIGIN="https://evil.example").status_code, 403)
+        self.assertEqual(strict.post(url, {"csrfmiddlewaretoken": token}).status_code, 302)
+
+    def test_a_review_id_is_no_use_in_another_browser(self):
+        theirs, mine = Client(), Client()
+        confirm = self.start(client=theirs)
+        self.start(client=mine)
+        self.assertEqual(mine.post(f"/review/{confirm.context['review_id']}/authorize/").status_code, 400)
+
+    def test_someone_elses_callback_link_does_nothing(self):
+        attacker, victim = Client(), Client()
+        confirm = self.start(client=attacker)
+        auth = attacker.post(f"/review/{confirm.context['review_id']}/authorize/")
+        state = parse_qs(urlsplit(auth["Location"]).query)["state"][0]
+        self.start(client=victim)
+        calls, mocks, fakes = self.github()
+        with mocks as m:
+            for name, fn in fakes.items():
+                m[name].side_effect = fn
+            resp = victim.get("/review/github/callback/", {"code": "attackers-code", "state": state})
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(calls, [], "nothing was sent to GitHub")
+
+    def test_pages_that_sign_in_cannot_be_framed_and_load_no_outside_scripts(self):
+        confirm = self.start()
+        self.assertEqual(confirm["X-Frame-Options"], "DENY")
+        self.assertIn("no-store", confirm["Cache-Control"])
+        for page in (confirm, self.start([EDIT], url="/review/pr-7/commit/"),
+                     self.client.get("/review/github/callback/", {"state": "x"})):
+            html = page.content.decode()
+            for outside in ("statcounter", "mermaid", "autofocus"):
+                self.assertNotIn(outside, html)
+        with mock.patch("pages.views.get_all_chapters", return_value=[]):
+            self.assertContains(self.client.get("/faq/"), "statcounter", msg_prefix="the site's own pages are as before")
+
+    def test_the_result_has_its_own_address_without_githubs_code(self):
+        landed, _ = self.finish(self.start())
+        self.assertEqual(landed.status_code, 302)
+        self.assertRegex(landed["Location"], r"^/review/done/[\w-]{20,}/$")
+        self.assertNotIn("c0de", landed["Location"])
+        page = self.client.get(landed["Location"])
+        self.assertContains(page, "Posted 1 comment to pull request #7")
+        self.assertContains(self.client.get(landed["Location"]), "Posted 1 comment", msg_prefix="a reload shows it again")
+        self.assertEqual(Client().get(landed["Location"]).status_code, 404, "only in the browser that posted it")
+
+    def test_the_authorization_is_removed_not_just_the_token(self):
+        _, calls = self.finish(self.start())
+        deletes = [c for c in calls if c[0] == "DELETE"]
+        self.assertEqual([c[1].rsplit("/", 1)[-1] for c in deletes], ["grant"])
+        self.assertEqual(deletes[0][2]["json"], {"access_token": "ghu_token"})
+        self.assertEqual(deletes[0][2]["auth"], ("Iv1.test", "s3cret"))
+
+    def test_the_token_is_revoked_if_the_authorization_cannot_be(self):
+        _, calls = self.finish(self.start(), grant_status=404)
+        self.assertEqual([c[1].rsplit("/", 1)[-1] for c in calls if c[0] == "DELETE"], ["grant", "token"])
+
+    def test_nothing_of_the_token_is_kept_or_logged(self):
+        with self.assertLogs("pages", level="DEBUG") as logs:
+            landed, _ = self.finish(self.start(), grant_status=500)
+        stored = repr([cache.get(k) for k in list(getattr(cache, "_cache", {}))])
+        for secret in ("ghu_token", "ghr_refresh", "s3cret"):
+            self.assertNotIn(secret, stored)
+            self.assertNotIn(secret, "\n".join(logs.output))
+            self.assertNotIn(secret, self.client.get(landed["Location"]).content.decode())
+
+    def test_https_behind_herokus_router(self):
+        """As on Heroku: the app is reached over http, and the router's header says the visitor used https."""
+        def sign_in():
+            strict = Client(enforce_csrf_checks=True, headers={"X-Forwarded-Proto": "https", "Host": "learn.example"})
+            confirm = strict.post("/review/pr-7/start/", {"draft": json.dumps({"items": [COMMENT]})})
+            resp = strict.post(f"/review/{confirm.context['review_id']}/authorize/",
+                               {"csrfmiddlewaretoken": confirm.context["csrf_token"]}, HTTP_ORIGIN="https://learn.example")
+            return confirm, resp
+
+        with self.settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https")):
+            confirm, resp = sign_in()
+            cookie = confirm.cookies["__Host-arena-review"]
+            self.assertTrue(cookie["secure"] and cookie["httponly"])
+            self.assertEqual((cookie["samesite"], cookie["path"], cookie["domain"]), ("Lax", "/", ""))
+            self.assertEqual(resp.status_code, 302, "the sign-in form passes the same-origin check")
+        with self.settings(SECURE_PROXY_SSL_HEADER=None):
+            confirm, resp = sign_in()
+            self.assertNotIn("__Host-arena-review", confirm.cookies)
+            self.assertEqual(resp.status_code, 403, "without the setting Django takes the visitor's https page for another origin")
+
+    def test_settings_trust_the_routers_header_on_heroku_only(self):
+        import importlib
+        import warnings
+
+        from config import settings as module
+
+        def load(**env):
+            keep = {k: os.environ.get(k) for k in ("DYNO", "DEBUG", "SECRET_KEY")}
+            try:
+                for k in keep:
+                    os.environ.pop(k, None)
+                os.environ.update(env)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    return getattr(importlib.reload(module), "SECURE_PROXY_SSL_HEADER", None)
+            finally:
+                for k, v in keep.items():
+                    os.environ.pop(k, None)
+                    if v is not None:
+                        os.environ[k] = v
+                importlib.reload(module)
+
+        self.assertEqual(load(DYNO="web.1"), ("HTTP_X_FORWARDED_PROTO", "https"))
+        self.assertIsNone(load(), "a visitor could forge the header where no router sets it")
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class CommitBranchTests(Flow):
+    def commit_to(self, ref):
+        review._github_get.return_value = {"head": {"ref": ref, "sha": HEAD_SHA, "repo": {"full_name": "o/r"}}}
+        confirm = self.start([EDIT], url="/review/pr-7/commit/")
+        return self.finish(confirm, ref=ref)[1]
+
+    def test_a_branch_name_cannot_point_the_commit_at_another_branch(self):
+        """git allows # and % in a branch's name; in a URL, "main#x" unquoted is the branch main."""
+        for ref, quoted in [("main#x", "main%23x"), ("a%2Fb", "a%252Fb"), ("fix/rays", "fix/rays"), ("x?ref=main", "x%3Fref%3Dmain")]:
+            calls = self.commit_to(ref)
+            touched = [c[1] for c in calls if "/git/ref" in c[1]]
+            self.assertEqual(len(touched), 2, ref)
+            for url in touched:
+                self.assertTrue(url.endswith("/heads/" + quoted), (ref, url))
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class LimitTests(Flow):
+    def test_budget(self):
+        budget = review._Budget(3, 60)
+        for _ in range(3):
+            self.assertGreater(budget.left("a"), 0)
+            budget.spend("a")
+        self.assertLessEqual(budget.left("a"), 0)
+        self.assertEqual(budget.left("b"), 3, "each address has its own")
+        with mock.patch.object(review.time, "monotonic", return_value=review.time.monotonic() + 61):
+            self.assertEqual(budget.left("a"), 3, "and gets it back after the period")
+
+    def test_one_address_cannot_flood_the_reviews_waiting_to_be_posted(self):
+        first = self.start()
+        for _ in range(int(review._STARTS.limit) - 1):
+            self.assertEqual(self.start().status_code, 200)
+        self.assertEqual(self.start().status_code, 429)
+        self.assertEqual(self.start(url="/review/pr-7/commit/").status_code, 429)
+        self.assertEqual(self.client.post("/review/pr-7/start/", {"draft": "{"}, REMOTE_ADDR="10.9.9.9").status_code, 400,
+                         "another address is not held up")
+        self.assertIsNotNone(cache.get(review._pending_key(first.context["review_id"])), "the first review is still there")
+
+    def test_the_address_is_the_one_herokus_router_adds(self):
+        request = mock.Mock(META={"HTTP_X_FORWARDED_FOR": "1.1.1.1, 2.2.2.2,203.0.113.7", "REMOTE_ADDR": "10.0.0.1"})
+        self.assertEqual(review._client(request), "203.0.113.7", "what a client sends in the header comes before it")
+        self.assertEqual(review._client(mock.Mock(META={"REMOTE_ADDR": "10.0.0.1"})), "10.0.0.1")
+
+    def test_rendering_is_rationed_by_the_time_it_takes(self):
+        slow = mock.Mock(_render_markdown=lambda text: review._RENDERING.spend("127.0.0.1", 6) or "<p>x</p>")
+        with mock.patch.object(review, "_site", return_value=slow):
+            post = lambda: self.client.post("/pr-preview/pr-7/api/review/render/", {"text": "x"}, content_type="application/json")
+            self.assertEqual([post().status_code, post().status_code, post().status_code], [200, 200, 429])

@@ -1,0 +1,75 @@
+{% extends 'base.html' %}
+
+{% block title %}Post your review to PR #{{ pr }} - ARENA{% endblock %}
+
+{% block extra_css %}{% include "previews/styles.html" %}{% endblock %}
+
+{# No analytics or other scripts from elsewhere on the pages that sign in to GitHub #}
+{% block third_party_scripts %}{% endblock %}
+
+{% block content %}
+<div class="review-page">
+    <p class="review-eyebrow">Review from the website preview</p>
+    <h1>Post {{ planned|length }} comment{{ planned|length|pluralize }} to
+        <a href="{{ pr_url }}" target="_blank" rel="noopener noreferrer">pull request #{{ pr }}</a>?</h1>
+    <p class="review-lede">
+        This is exactly what will be posted, as you, on commit <code>{{ head_sha|slice:":7" }}</code>.
+        {% if n_suggestions %}The author can apply the {{ n_suggestions }} suggestion{{ n_suggestions|pluralize }} with one click.{% endif %}
+    </p>
+
+    {% if hidden_characters %}
+    <p class="review-note review-note-warn">
+        This contains invisible characters, which can make text read differently from what it says. They are
+        written out below, like ⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧. If you didn't put them there, go back and remove them.
+    </p>
+    {% endif %}
+    {% if summary %}
+    <section class="review-card">
+        <header class="review-card-head"><span class="review-badge review-badge-summary">Review summary</span></header>
+        <div class="review-card-text">{{ summary|linebreaksbr }}</div>
+    </section>
+    {% endif %}
+
+    {% for item in planned %}
+    <section class="review-card">
+        <header class="review-card-head">
+            <span class="review-card-where" title="{{ item.path }}">
+                {{ item.file }} · line{% if item.lines.0 != item.lines.1 %}s {{ item.lines.0 }}–{{ item.lines.1 }}{% else %} {{ item.lines.0 }}{% endif %}
+            </span>
+            {% if item.mode == "line" and item.is_suggestion %}
+            <span class="review-badge review-badge-suggestion" title="Shows on the PR with a “Commit suggestion” button">Suggestion · one-click commit</span>
+            {% elif item.mode == "line" %}
+            <span class="review-badge review-badge-line">Line comment</span>
+            {% elif item.is_suggestion %}
+            <span class="review-badge review-badge-file" title="GitHub only allows one-click suggestions on lines the PR changes">Suggested change · outside the PR's diff</span>
+            {% else %}
+            <span class="review-badge review-badge-file" title="GitHub only allows line comments on lines the PR changes">File comment · outside the PR's diff</span>
+            {% endif %}
+        </header>
+        {% if item.quote %}<blockquote class="review-card-quote">{{ item.quote|linebreaksbr }}</blockquote>{% endif %}
+        {% if item.body %}<div class="review-card-text">{{ item.body|linebreaksbr }}</div>{% endif %}
+        {% if item.diff %}
+        <div class="review-diff">{% for sign, line in item.diff %}<div class="review-diff-line review-diff-{% if sign == '+' %}add{% elif sign == '-' %}del{% else %}ctx{% endif %}"><span class="review-diff-sign">{{ sign }}</span>{{ line }}</div>{% endfor %}</div>
+        {% endif %}
+    </section>
+    {% endfor %}
+
+    <form method="post" action="/review/{{ review_id }}/authorize/" class="review-actions">
+        {% csrf_token %}
+        {% if posting_enabled %}
+        <button type="submit" class="review-button review-button-primary">
+            <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+            Sign in with GitHub and post
+        </button>
+        {% else %}
+        <button type="submit" class="review-button review-button-primary" disabled>Sign in with GitHub and post</button>
+        <p class="review-note review-note-warn">Posting isn't set up on this site yet (it needs the GitHub App's credentials).</p>
+        {% endif %}
+        {% if back_url %}<a class="review-button" href="{{ back_url }}">Back to the preview</a>{% endif %}
+    </form>
+    <p class="review-note">
+        GitHub will ask you to let “ARENA preview reviews” post pull-request comments for you. That permission is used
+        for this one review and removed straight after, so GitHub asks again each time; this site never keeps it.
+    </p>
+</div>
+{% endblock %}

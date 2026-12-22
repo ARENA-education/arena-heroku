@@ -36,6 +36,12 @@ if ON_HEROKU and SECRET_KEY == "dev-only":
 
 ALLOWED_HOSTS = ["*"]  # TODO - tighten later
 
+# Heroku's router ends TLS and tells the app which scheme the visitor used; it always sets this header itself, so a
+# visitor can't forge it. Without this Django can take an https request for http: then the review sign-in's cookie
+# is not marked Secure, and its form fails Django's same-origin check.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if ON_HEROKU else None
+CSRF_COOKIE_SECURE = ON_HEROKU
+
 
 # Application definition
 
@@ -52,6 +58,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    "pages.previews.hosts.SplitPreviewOriginMiddleware",
     # Pages are ~1 MB of HTML and Heroku doesn't compress; gzip cuts that ~8x
     "django.middleware.gzip.GZipMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -67,7 +74,7 @@ ROOT_URLCONF = "config.urls"
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [BASE_DIR / "pages" / "templates"],
+        "DIRS": [BASE_DIR / "pages" / "templates", BASE_DIR / "pages" / "previews" / "templates"],
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [
@@ -125,6 +132,18 @@ USE_I18N = True
 USE_TZ = True
 
 
+# Reviews in progress from PR previews (pages/previews/review.py): kept between "Submit" and GitHub's redirect back,
+# which can land on another worker process, so in files rather than per-process memory.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": os.environ.get("REVIEW_CACHE_DIR", "/tmp/arena-review-cache"),
+        # When full, Django throws a third of the entries away at random: room enough that the limit on how many
+        # reviews one address can start (review._STARTS) keeps anyone from pushing other people's out
+        "OPTIONS": {"MAX_ENTRIES": 3000},
+    }
+}
+
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
@@ -132,6 +151,7 @@ STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 STATICFILES_DIRS = [
     BASE_DIR / "pages" / "static",
+    BASE_DIR / "pages" / "previews" / "static",  # PR previews: everything of theirs is under static/previews/
 ]
 
 # WhiteNoise compressed & content-hashed static storage

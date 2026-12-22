@@ -1,0 +1,31 @@
+"""The routes of PR previews: the preview's pages and APIs (/pr-preview/...) and the main site's review pages
+(/review/...). pages/urls.py puts these before its own catch-all chapter routes."""
+
+from django.urls import path
+
+from .. import views as site
+from . import preview, review
+
+urlpatterns = [
+    # Comments and suggested edits (review.py): read on the preview, posted from the main site. Before the
+    # section API, whose <chapter_id>/<section_id> would match api/review/....
+    path("pr-preview/pr-<int:pr>/api/review/source/", review.source_api, name="review_source"),
+    path("pr-preview/pr-<int:pr>/api/review/comments/", review.comments_api, name="review_comments"),
+    path("pr-preview/pr-<int:pr>/api/review/master/", review.master_api, name="review_master"),
+    path("pr-preview/pr-<int:pr>/api/review/render/", review.render_api, name="review_render"),
+    path("review/pr-<int:pr>/start/", review.start, name="review_start"),
+    path("review/pr-<int:pr>/commit/", review.commit_start, name="review_commit"),
+    path("review/<str:review_id>/authorize/", review.authorize, name="review_authorize"),
+    path("review/github/callback/", review.github_callback, name="review_callback"),
+    path("review/done/<str:result_id>/", review.result, name="review_result"),
+    # The preview itself: the same chapter pages, rendered from the content repo's `pr-preview` branch
+    path("pr-preview/pr-<int:pr>/", preview.preview_index, name="preview_index"),
+    path("pr-preview/pr-<int:pr>/api/<str:chapter_id>/<str:section_id>/", site.section_api, name="preview_section_api"),
+    path("pr-preview/pr-<int:pr>/<str:chapter_id>/", site.chapter_view, name="preview_chapter"),
+    path("pr-preview/pr-<int:pr>/<str:chapter_id>/<str:section_id>/", site.chapter_view, name="preview_section"),
+    path(
+        "pr-preview/pr-<int:pr>/<str:chapter_id>/<str:section_id>/<str:subsection_id>/",
+        site.chapter_view,
+        name="preview_subsection",
+    ),
+]
