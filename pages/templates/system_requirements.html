@@ -31,26 +31,27 @@
       <table class="sysreq-table">
         <thead>
           <tr>
-            <th>Day</th><th>🖥️ GPU</th><th>⏱️ GPU</th><th>⏱️ CPU</th><th>☁️ Colab</th><th>💾 Download</th><th>🐏 RAM</th><th>🔑 Keys</th><th>💵 API</th>
+            <th>Day</th><th>🖥️ GPU</th><th>⏱️ GPU</th><th>⏱️ CPU</th><th>☁️ Colab</th><th>💾 Download</th><th>🐏 RAM</th><th>🔑 Keys</th><th>💵 API</th><th>⏱️ API</th>
           </tr>
         </thead>
         {% for g in groups %}
         <tbody data-chapter="{{ g.id }}">
-          <tr class="sysreq-chap"><td colspan="9">{{ g.title }}</td></tr>
+          <tr class="sysreq-chap"><td colspan="10">{{ g.title }}</td></tr>
           {% for row in g.rows %}
           <tr class="sysreq-row" tabindex="0" aria-expanded="false"
               data-gpu="{{ row.gpu_level }}" data-colab="{{ row.colab }}" data-paid="{{ row.paid_keys|yesno:'1,0' }}">
             <td class="sysreq-day"><span class="sysreq-num">{{ row.number }}</span><a href="{{ row.url }}">{{ row.title }}</a></td>
-            <td>{{ row.cells.gpu }}</td>
-            <td class="sysreq-nw">{{ row.cells.runtime_gpu|default:"–" }}</td>
-            <td>{{ row.cells.runtime_cpu|default:"–" }}</td>
-            <td class="sysreq-colab" title="{{ row.cells.colab_note }}">{{ row.cells.colab }}</td>
-            <td>{{ row.cells.download }}</td>
+            <td class="sysreq-{{ row.cells.levels.gpu }}">{{ row.cells.gpu_text|default:row.cells.gpu }}</td>
+            <td class="sysreq-nw">{{ row.cells.runtime_gpu_text|default:row.cells.runtime_gpu|default:"–" }}</td>
+            <td>{{ row.cells.runtime_cpu_text|default:row.cells.runtime_cpu|default:"–" }}</td>
+            <td class="sysreq-colab sysreq-{{ row.cells.levels.colab }}" title="{{ row.cells.colab_note }}">{{ row.cells.colab_text|default:row.cells.colab }}</td>
+            <td class="sysreq-{{ row.cells.levels.download }}">{{ row.cells.download_text|default:row.cells.download }}</td>
             <td class="sysreq-nw">{{ row.cells.ram|default:"–" }}</td>
-            <td>{{ row.cells.keys }}</td>
-            <td class="sysreq-nw">{{ row.cells.api_cost|default:"–" }}</td>
+            <td>{{ row.cells.keys_short|default:row.cells.keys }}</td>
+            <td class="sysreq-nw sysreq-{{ row.cells.levels.api_cost }}">{{ row.cells.api_cost|default:"–" }}</td>
+            <td class="sysreq-nw">{{ row.cells.runtime_api|default:"–" }}</td>
           </tr>
-          <tr class="sysreq-details" hidden><td colspan="9">{{ row.details|safe }}</td></tr>
+          <tr class="sysreq-details" hidden><td colspan="10">{{ row.details|safe }}</td></tr>
           {% endfor %}
         </tbody>
         {% endfor %}

@@ -670,7 +670,7 @@ def _requirements_list_md(day: dict) -> str:
 def _inject_requirements(text: str, number: str | None) -> str:
     """Put the day's "System Requirements" dropdown just before its "# Introduction" heading."""
     day = _system_requirements().get(str(number)) if number else None
-    if not day:
+    if not day or day.get("unmeasured") or not day.get("details_md"):  # (a day not measured yet gets no dropdown)
         return text
     chips = "".join(
         f'<span class="sysreq-chip"><b>{html.escape(c["label"])}</b>{html.escape(c["text"])}</span>'
@@ -705,17 +705,17 @@ def system_requirements(request):
             if section.get("is_group") or number not in days:
                 continue
             day = days[number]
-            req = day["requirements"]
+            req = day.get("requirements") or {}
             rows.append(
                 {
                     "number": number,
                     "url": f"/{chapter['id']}/{section['id']}/",
                     "title": section.get("title", ""),
                     "cells": day["cells"],
-                    "details": _render_markdown(_requirements_list_md(day)),
-                    "gpu_level": req["gpu"],
-                    "colab": req["colab"]["status"],
-                    "paid_keys": any(k["name"] in PAID_KEYS for k in req["keys"]),
+                    "details": _render_markdown(_requirements_list_md(day)) if day.get("details_md") else "<p>Not measured yet.</p>",
+                    "gpu_level": req.get("gpu", ""),
+                    "colab": req.get("colab", {}).get("status", "untested"),
+                    "paid_keys": any(k["name"] in PAID_KEYS for k in req.get("keys", [])),
                 }
             )
         if rows:
