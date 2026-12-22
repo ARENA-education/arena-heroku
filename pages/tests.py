@@ -720,3 +720,43 @@ class DevPagesTests(SimpleTestCase):
         self.assertContains(resp, '<a href="/system-requirements/" class="nav-link">Requirements</a>', html=True)
         self.assertContains(resp, 'class="nav-link nav-link-contribute"')
         self.assertContains(resp, 'href="/dev/"')
+
+
+class TestEnvironmentTests(SimpleTestCase):
+    """The tests also run on Heroku, with the app's config vars set, so they must not see them: with MAIN_SITE_URL
+    and PREVIEW_SITE_URL in the environment, 23 tests failed (a preview page asked for on the test client's host is
+    a redirect there)."""
+
+    def test_the_run_does_not_see_the_sites_config(self):
+        from config.test_runner import SITE_CONFIG
+
+        self.assertEqual([name for name in SITE_CONFIG if name in os.environ], [])
+
+    def test_runner_takes_the_sites_config_out_and_puts_it_back(self):
+        from django.test.runner import DiscoverRunner
+
+        from config.test_runner import Runner
+
+        env = {"MAIN_SITE_URL": "https://learn.example", "PREVIEW_SITE_URL": "https://preview.example", "GH_TOKEN": "t"}
+        runner = Runner()
+        with mock.patch.dict(os.environ, {**env, "UNRELATED": "kept"}), \
+             mock.patch.object(DiscoverRunner, "setup_test_environment"), \
+             mock.patch.object(DiscoverRunner, "teardown_test_environment"):
+            runner.setup_test_environment()
+            self.assertEqual([name for name in env if name in os.environ], [])
+            self.assertEqual(os.environ["UNRELATED"], "kept")
+            runner.teardown_test_environment()
+            self.assertEqual({name: os.environ[name] for name in env}, env)
+
+    def test_every_variable_the_site_reads_is_accounted_for(self):
+        """A variable the site reads from the environment is either taken out for the tests or read only at start-up:
+        one that is neither would let a test pass here and fail on Heroku."""
+        from config.test_runner import AT_START_UP, SITE_CONFIG
+
+        root = Path(views.__file__).resolve().parent.parent
+        sources = [p for folder in ("pages", "config") for p in (root / folder).rglob("*.py")
+                   if "tests" not in p.parts and p.name not in ("tests.py", "test_runner.py")]
+        read = {name for p in sources for name in re.findall(r"""os\.environ(?:\.get\(|\[)\s*["'](\w+)""", p.read_text())}
+        self.assertGreater(len(read), 10)
+        self.assertEqual(sorted(read - set(SITE_CONFIG) - set(AT_START_UP)), [])
+        self.assertEqual(sorted(set(SITE_CONFIG) - read), [], "listed, but the site no longer reads it")

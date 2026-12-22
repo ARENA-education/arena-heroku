@@ -71,6 +71,9 @@ MIDDLEWARE = [
 
 ROOT_URLCONF = "config.urls"
 
+# Takes the deployed site's config vars out of the environment while the tests run (they also run on Heroku)
+TEST_RUNNER = "config.test_runner.Runner"
+
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
