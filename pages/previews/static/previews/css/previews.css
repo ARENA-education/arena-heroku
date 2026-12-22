@@ -919,6 +919,37 @@ html.diff-unsync .diff-col-head {
 
 .review-note-warn { color: var(--rv-warn); }
 
+/* On a page that says nothing was posted: what the preview sent, to copy into a report */
+.review-report { margin: var(--spacing-lg) 0; }
+.review-report-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.review-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font: 500 0.8125rem var(--font-body);
+    cursor: pointer;
+}
+.review-copy:hover { border-color: var(--rv-accent); color: var(--rv-accent); }
+.review-page pre.review-report-text {
+    max-height: 22em;
+    margin: 0 0 8px;
+    padding: 10px 12px;
+    overflow: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-bg-secondary);
+    color: var(--color-text);
+    font: 0.75rem/1.5 var(--font-mono);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    resize: vertical;
+}
+
 .review-errors {
     margin: var(--spacing-md) 0;
     padding-left: 1.2em;
@@ -966,6 +997,13 @@ html.diff-unsync .diff-col-head {
 
 /* An edit shown in place of the block it replaces (review.js) */
 .rv-article .rv-replaced { display: none; }
+/* A block that one of your edits removes: still there, struck out */
+.rv-article .rv-removed {
+    background: var(--rv-gone);
+    box-shadow: -10px 0 0 var(--rv-gone), 10px 0 0 var(--rv-gone);
+    text-decoration: line-through;
+    text-decoration-color: var(--rv-gone-edge);
+}
 .markdown-content .rv-card.rv-edited {
     padding: 2px 12px;
     margin: 0 -12px 8px;

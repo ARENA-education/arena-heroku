@@ -149,6 +149,9 @@ On a preview page (`static/previews/js/review.js`):
   **Changes** tab lists only what you changed. A chip says whether the edit can
   be a one-click suggestion: GitHub only allows those (and line comments) on
   lines in the PR's diff.
+- Emptying the editor is an edit too: it removes the block. The block stays on
+  the page, struck out, and it is posted as a suggestion with nothing in it
+  (GitHub then removes the lines it is on).
 - A saved edit stands in for its block: prose as it will read, a code cell as
   its source, each with your changes marked. With "Show my edits on the page"
   off (the Review panel), the block stays and the edit's card shows the whole
@@ -158,6 +161,9 @@ On a preview page (`static/previews/js/review.js`):
   inline as **Pending**, until you submit it from the **Review** button at the
   bottom: that opens a confirmation page on the main site, then GitHub sign-in,
   then posts. The PR's comments are shown under the blocks they're on.
+- If the site can't post a review, the page that says so also shows what the
+  preview sent, in a box with a **Copy** button (to put in a report of a
+  fault), and a link back to the preview. The draft is still in the browser.
 
 How a block finds its lines: next to each preview page the content repo
 publishes the same page with a marker before every block (a paragraph, a list,
@@ -355,7 +361,7 @@ shut):
 | A PR branch named `main#x` (with **Commit** on) | The branch's name is quoted in every URL |
 | Flooding "Submit", or slow markdown to the render API | Each address gets 60 submits in 10 minutes and 10 seconds of rendering a minute (in each worker) |
 | A GitHub comment whose code block the site would draw as a diagram and run | Comments' code blocks are never given to the diagram renderer |
-| Scripts from other sites on the sign-in pages | The confirm and result pages load none (no analytics, no diagram renderer) |
+| Scripts from other sites on the sign-in pages | The confirm and result pages load none: no analytics, no diagram renderer, no maths renderer (a test checks that every script there is the site's own) |
 
 What is left, knowingly: a preview page can change the draft kept in the
 reviewer's browser (it is the same origin), so the confirm page is where a

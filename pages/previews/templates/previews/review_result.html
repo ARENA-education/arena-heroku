@@ -6,6 +6,7 @@
 
 {# No analytics or other scripts from elsewhere on the pages that sign in to GitHub #}
 {% block third_party_scripts %}{% endblock %}
+{% block math_scripts %}{% endblock %}
 
 {% block content %}
 <div class="review-page">
@@ -30,6 +31,19 @@
     <p class="review-eyebrow">Nothing was posted</p>
     <h1>{{ error }}</h1>
     {% endif %}
+    {% if report %}
+    <section class="review-report">
+        <div class="review-report-head">
+            <strong>What you were submitting</strong>
+            <button type="button" class="review-copy" data-copy="review-report-text" title="Copy all of it">
+                <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M0 6.75C0 5.78.78 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .14.11.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Zm5-5C5 .78 5.78 0 6.75 0h7.5C15.22 0 16 .78 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .14.11.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg>
+                <span>Copy</span>
+            </button>
+        </div>
+        <pre id="review-report-text" class="review-report-text" tabindex="0">{{ report }}</pre>
+        <p class="review-note">{% if not done %}Your comments and edits are still in your browser, on the preview: nothing is lost. {% endif %}If this looks like a fault in the site, copy this and send it with the message above, in the <code>#errata</code> channel on Slack or as an issue on GitHub.</p>
+    </section>
+    {% endif %}
     <div class="review-actions">
         {% if commit.url %}<a class="review-button review-button-primary" href="{{ commit.url }}">See the commit on GitHub&nbsp;↗</a>{% endif %}
         {% if back_url %}<a class="review-button{% if not commit.url %} review-button-primary{% endif %}" href="{{ back_url }}">Back to the preview</a>{% endif %}
@@ -37,4 +51,29 @@
         {% elif pr_url %}<a class="review-button review-button-primary" href="{{ pr_url }}">Open the pull request&nbsp;↗</a>{% endif %}
     </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+{% if report %}
+<script>
+  // The Copy button of the box above
+  document.addEventListener("click", function (ev) {
+    var button = ev.target.closest && ev.target.closest("[data-copy]");
+    if (!button) return;
+    var box = document.getElementById(button.getAttribute("data-copy")), label = button.querySelector("span");
+    function said(text) { label.textContent = text; setTimeout(function () { label.textContent = "Copy"; }, 2500); }
+    function bySelecting() {
+      var range = document.createRange(), selection = window.getSelection(), copied = false;
+      range.selectNodeContents(box);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      try { copied = document.execCommand("copy"); } catch (e) { /* not allowed */ }
+      said(copied ? "Copied" : "Selected: press Ctrl/⌘ + C");
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(box.textContent).then(function () { said("Copied"); }, bySelecting);
+    } else { bySelecting(); }
+  });
+</script>
+{% endif %}
 {% endblock %}
