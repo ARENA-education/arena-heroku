@@ -2841,13 +2841,32 @@ details.sysreq-card[open] .sysreq-card-title::before {
     font-size: 0.8rem;
 }
 .sysreq-table tr.sysreq-row { cursor: pointer; }
-.sysreq-table tr.sysreq-row:hover td,
-.sysreq-table tr.sysreq-row[aria-expanded="true"] td { background: var(--color-surface-hover); }
+.sysreq-table tr.sysreq-row:hover td:not([class*="sysreq-l"]),
+.sysreq-table tr.sysreq-row[aria-expanded="true"] td:not([class*="sysreq-l"]) { background: var(--color-surface-hover); }
 .sysreq-table tr.sysreq-details td { background: var(--color-bg-secondary); }
 .sysreq-table tr.sysreq-details ul { margin: 0; }
 .sysreq-num { font-weight: 600; margin-right: 6px; }
 .sysreq-nw { white-space: nowrap; }
-.sysreq-colab { text-align: center; font-size: 1.1em; }
+.sysreq-colab { white-space: nowrap; }
+/* Requirement levels: pastel cell backgrounds (and the legend's swatches) instead of emoji squares */
+[data-theme="light"] {
+    --sysreq-l0: #f2f3f5; --sysreq-l1: #dff5e5; --sysreq-l2: #fff4c7; --sysreq-l3: #ffe2c6; --sysreq-l4: #ffd6d6; --sysreq-lq: #ece6fb;
+}
+[data-theme="dark"] {
+    --sysreq-l0: #24272c; --sysreq-l1: #17351f; --sysreq-l2: #3a3212; --sysreq-l3: #43290f; --sysreq-l4: #451b1b; --sysreq-lq: #2a2342;
+}
+.sysreq-l0 { background: var(--sysreq-l0); }
+.sysreq-l1 { background: var(--sysreq-l1); }
+.sysreq-l2 { background: var(--sysreq-l2); }
+.sysreq-l3 { background: var(--sysreq-l3); }
+.sysreq-l4 { background: var(--sysreq-l4); }
+.sysreq-lq { background: var(--sysreq-lq); }
+.sysreq-table tr.sysreq-row:hover td[class*="sysreq-l"],
+.sysreq-table tr.sysreq-row[aria-expanded="true"] td[class*="sysreq-l"] { filter: brightness(0.96); }
+.sysreq-swatch {
+    display: inline-block; padding: 0 0.45em; border-radius: 4px; border: 1px solid var(--color-border, #d0d7de);
+    white-space: nowrap;
+}
 .sysreq-empty { color: var(--color-text-secondary); }
 /* inline code in the card wraps at line ends, not mid-word (unless a name is longer than the line) */
 .sysreq-card code { word-break: normal; overflow-wrap: break-word; }
