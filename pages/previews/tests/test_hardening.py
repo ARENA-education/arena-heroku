@@ -118,7 +118,9 @@ class BeforeApiTests(Flow):
 
     def test_bad_requests(self):
         self.assertEqual(self.client.get(self.URL, {"path": MASTER, "start": "x", "end": 9}).status_code, 400)
-        self.assertEqual(self.client.get(self.URL, {"path": "infrastructure/chapters/other/master_9_9.py", "start": 1, "end": 3}).status_code, 404)
+        with mock.patch("pages.views.get_all_chapters", return_value=[]):  # (the 404 page lists the chapters)
+            other = self.client.get(self.URL, {"path": "infrastructure/chapters/other/master_9_9.py", "start": 1, "end": 3})
+        self.assertEqual(other.status_code, 404)
         self.assertEqual(self.client.post(self.URL, {"path": MASTER, "start": 5, "end": 9}).status_code, 405)
 
     def test_github_not_answering_is_said(self):
