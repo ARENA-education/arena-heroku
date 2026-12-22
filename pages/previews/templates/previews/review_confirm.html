@@ -52,7 +52,7 @@
         {% if item.quote %}<blockquote class="review-card-quote">{{ item.quote|linebreaksbr }}</blockquote>{% endif %}
         {% if item.body %}<div class="review-card-text">{{ item.body|linebreaksbr }}</div>{% endif %}
         {% if item.diff %}
-        <div class="review-diff">{% for sign, line in item.diff %}<div class="review-diff-line review-diff-{% if sign == '+' %}add{% elif sign == '-' %}del{% else %}ctx{% endif %}"><span class="review-diff-sign">{{ sign }}</span><span class="review-diff-text">{{ line }}</span></div>{% endfor %}</div>
+        <div class="review-diff{% if item.prose %} review-diff-prose{% endif %}">{% for row in item.rows %}<div class="review-diff-line review-diff-{% if row.sign == '+' %}add{% elif row.sign == '-' %}del{% else %}ctx{% endif %}{% if row.formula %} review-diff-formula{% elif row.block %} review-diff-inblock{% endif %}"{% if row.block %} data-maths="{{ row.block }}"{% endif %}><span class="review-diff-sign">{{ row.sign }}</span><span class="review-diff-text">{{ row.text }}</span></div>{% endfor %}</div>
         {% endif %}
     </section>
     {% endfor %}

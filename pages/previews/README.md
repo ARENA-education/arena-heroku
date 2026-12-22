@@ -161,10 +161,15 @@ On a preview page (`static/previews/js/review.js`):
   inline as **Pending**, until you submit it from the **Review** button at the
   bottom: that opens a confirmation page on the main site, then GitHub sign-in,
   then posts. The PR's comments are shown under the blocks they're on.
-- The confirmation page draws the `$...$` in a changed line as maths, as it
-  will look, with a tick box, **Show maths as typed**, for the text itself
-  (`static/previews/js/maths.js`). Only those lines are drawn: the rest of the
-  page stays text. The renderer is KaTeX 0.16.9, the version the site's other
+- The confirmation page draws the maths in a change, as it will look, with a
+  tick box, **Show maths as typed**, for the text itself
+  (`static/previews/js/maths.js`). A changed line with its own `$...$` is drawn
+  where it is. A change inside display maths that takes several lines (`$$` on
+  lines of their own) has no `$` on the changed line, so `review.display` gives
+  the page the whole formula as it was and as it will be, and those are drawn in
+  place of its lines. Only changes to prose are drawn (a `$` in a code cell
+  isn't maths, and the commit page, which shows whole files, draws none); the
+  rest of the page stays text. The renderer is KaTeX 0.16.9, the version the site's other
   pages load from a CDN, kept in `static/previews/vendor/katex-0.16.9/` so that
   the pages which sign in to GitHub run nothing from another site. Its two
   files are the ones in the npm package (checked against the registry's hash),

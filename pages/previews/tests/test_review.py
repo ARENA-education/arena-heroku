@@ -126,6 +126,62 @@ class LocateAndBuildTests(SimpleTestCase):
         self.assertEqual((planned["mode"], planned["lines"]), ("line", (6, 6)))
         self.assertEqual(planned["comment"]["body"], "```suggestion\n```")
 
+    def formula_where(self, lines):
+        return {"path": MASTER, "lines": lines, "cell_type": "markdown", "anchored": True, "head_start": 10,
+                "merged_start": 10, "hunks": [(1, 99)]}
+
+    def shown(self, old, new):
+        item = {"kind": "suggestion", "replacement": "\n".join(new)}
+        return review.display(item, review.build_comment(item, self.formula_where(old)))
+
+    def test_a_change_inside_display_maths_shows_the_whole_formula_before_and_after(self):
+        """The changed line of a $$ ... $$ block has no $ on it, so it can't be drawn by itself (an edit to one
+        showed as text however the page's tick box was set). The page gets the whole formula, as it was and as it
+        will be, and which of the lines of text each stands for."""
+        old = ["$$", "\\text{RMSNorm}(x) = \\frac{x}{r} \\odot w", "$$"]
+        shown = self.shown(old, ["$$", "\\text{RMSNorm}(\\mathbf{x}) = \\frac{\\mathbf{x}}{r} \\odot \\mathbf{w}", "$$"])
+        self.assertEqual(shown["diff"], [(" ", "$$"), ("-", old[1]), ("+", "\\text{RMSNorm}(\\mathbf{x}) = \\frac{\\mathbf{x}}{r} \\odot \\mathbf{w}"), (" ", "$$")])
+        rows = [(r["sign"], r["text"], r["block"], r.get("formula", False)) for r in shown["rows"]]
+        self.assertEqual(rows, [
+            (" ", "$$", "o0", False),
+            ("-", old[1], "o0", False),
+            ("-", "$$" + old[1] + "$$", "o0", True),
+            ("+", "\\text{RMSNorm}(\\mathbf{x}) = \\frac{\\mathbf{x}}{r} \\odot \\mathbf{w}", "n0", False),
+            ("+", "$$\\text{RMSNorm}(\\mathbf{x}) = \\frac{\\mathbf{x}}{r} \\odot \\mathbf{w}$$", "n0", True),
+            (" ", "$$", "o0", False),
+        ])
+        self.assertTrue(shown["prose"])
+
+    def test_one_line_of_a_long_formula_changed_still_shows_it_whole(self):
+        old = ["Before.", "", "$$", "\\begin{aligned}", "a &= b \\\\", "c &= d", "\\end{aligned}", "$$", "", "After."]
+        new = old[:5] + ["c &= e"] + old[6:]
+        formulas = [r for r in self.shown(old, new)["rows"] if r.get("formula")]
+        self.assertEqual([(r["sign"], r["text"]) for r in formulas], [
+            ("-", "$$\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}$$"),
+            ("+", "$$\\begin{aligned}\na &= b \\\\\nc &= e\n\\end{aligned}$$"),
+        ])
+        rows = self.shown(old, new)["rows"]
+        self.assertTrue(all(r["block"] for r in rows), "the lines around it shown as text are lines of the formula too")
+
+    def test_formulas_added_removed_and_in_a_quote(self):
+        added = self.shown(["Text."], ["Text.", "", "$$", "x = 1", "$$"])["rows"]
+        self.assertEqual([(r["sign"], r["text"]) for r in added if r.get("formula")], [("+", "$$x = 1$$")])
+        removed = self.shown(["Text.", "", "$$", "x = 1", "$$"], ["Text."])["rows"]
+        self.assertEqual([(r["sign"], r["text"]) for r in removed if r.get("formula")], [("-", "$$x = 1$$")])
+        cut = self.shown(["$$", "x = 1 \\\\", "y = 2", "$$"], ["$$", "x = 1 \\\\", "$$"])["rows"]
+        self.assertEqual([(r["sign"], r["text"]) for r in cut if r.get("formula")],
+                         [("-", "$$x = 1 \\\\\ny = 2$$"), ("+", "$$x = 1 \\\\$$")], "a line taken out: what is left is shown too")
+        quoted = self.shown(["> $$", "> x = 1", "> $$"], ["> $$", "> x = 2", "> $$"])["rows"]
+        self.assertEqual([r["text"] for r in quoted if r.get("formula")], ["$$x = 1$$", "$$x = 2$$"])
+        one_line = self.shown(["$$x = 1$$"], ["$$x = 2$$"])["rows"]
+        self.assertFalse(any(r.get("formula") or r["block"] for r in one_line), "a formula on one line is drawn where it is")
+
+    def test_in_a_code_cell_nothing_is_a_formula(self):
+        item = {"kind": "suggestion", "replacement": "$$\ny = 2\n$$"}
+        where = {**self.formula_where(["$$", "x = 1", "$$"]), "cell_type": "code"}
+        shown = review.display(item, review.build_comment(item, where))
+        self.assertFalse(shown["prose"] or any(r.get("formula") or r["block"] for r in shown["rows"]))
+
     def test_suggestion_whose_text_has_fences_gets_a_longer_fence(self):
         where = context().locate(MASTER, 5, 9)
         item = {"kind": "suggestion", "replacement": "# Rays\n\n```python\nx\n```"}

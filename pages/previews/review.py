@@ -578,16 +578,70 @@ def _refused(request, pr: int, error: str, status: int = 400):
     }, status=status)
 
 
+def display_maths(lines: list[str]) -> list[tuple[int, int]]:
+    """(first, last) line of each $$ ... $$ in `lines` that takes more than one line."""
+    blocks, opened = [], None
+    for i, line in enumerate(lines):
+        if line.count("$$") % 2:  # it opens one or closes one (a line with both, $$x$$, is a formula by itself)
+            if opened is None:
+                opened = i
+            else:
+                blocks.append((opened, i))
+                opened = None
+    return blocks
+
+
+def _formula(lines: list[str]) -> str:
+    """What is between the $$ of a block of display maths (in a blockquote, without the quote marks)."""
+    if all(line.lstrip().startswith(">") for line in lines):
+        lines = [re.sub(r"^\s*>\s?", "", line) for line in lines]
+    return "\n".join(lines).split("$$", 1)[1].rsplit("$$", 1)[0].strip("\n")
+
+
 def display(item: dict, planned: dict) -> dict:
-    """How the confirmation page shows one comment: its lines, what it says, and the change it suggests."""
+    """How the confirmation page shows one comment: its lines, what it says, and the change it suggests.
+
+    `diff` is the change as lines of text: (sign, line). `rows` is the same for the page, which draws maths
+    (static/previews/js/maths.js) unless asked for it as typed. A line with its own $...$ is drawn where it is. A
+    change inside display maths that takes several lines ($$ on a line of its own, usually) can't be: the changed
+    line has no $ on it. For those, `rows` also has the whole formula as it was and as it will be ("formula"), and
+    marks the lines of text they stand for ("block"). Only for prose: a $ in a code cell isn't maths."""
     where = planned["where"]
     lines = planned["lines"]
-    diff = []
+    diff, rows = [], []
     if planned["is_suggestion"]:
         old, new = where["lines"], new_lines(item)
         a, b, c, d = changed_span(old, new)
         diff = ([(" ", l) for l in old[max(0, a - 1) : a]] + [("-", l) for l in old[a:b]]
                 + [("+", l) for l in new[c:d]] + [(" ", l) for l in old[b : b + 1]])
+        prose = where.get("cell_type") == "markdown"
+        was, now = (display_maths(old), display_maths(new)) if prose else ([], [])
+        # The formulas the change touches: where it removes or changes lines, and where it adds them (or, if it
+        # only removes lines, the one they went from)
+        was = [(s, e) for s, e in was if s < b and a <= e]
+        now = [(s, e) for s, e in now if (s < d and c <= e if c < d else s < c <= e)]
+
+        def formula(sign: str, side: str, source: list[str], blocks: list, k: int) -> None:
+            s, e = blocks[k]
+            rows.append({"sign": sign, "text": "$$" + reveal(_formula(source[s : e + 1])) + "$$", "block": f"{side}{k}",
+                         "formula": True})
+
+        def text(sign: str, side: str, source: list[str], blocks: list, first: int, last: int) -> None:
+            """Lines first..last-1 of `source`, each formula after the last of the lines shown that are in it."""
+            where_in = lambda i: next((k for k, (s, e) in enumerate(blocks) if s <= i <= e), None)
+            for i in range(first, last):
+                k = where_in(i)
+                rows.append({"sign": sign, "text": reveal(source[i]), "block": "" if k is None else f"{side}{k}"})
+                if sign != " " and k is not None and (i == last - 1 or where_in(i + 1) != k):
+                    formula(sign, side, source, blocks, k)
+
+        text(" ", "o", old, was, max(0, a - 1), a)
+        text("-", "o", old, was, a, b)
+        text("+", "n", new, now, c, d)
+        if c == d:
+            for k in range(len(now)):
+                formula("+", "n", new, now, k)
+        text(" ", "o", old, was, b, min(b + 1, len(old)))
     return {
         "file": where["path"].rsplit("/", 1)[-1],
         "path": where["path"],
@@ -597,6 +651,8 @@ def display(item: dict, planned: dict) -> dict:
         "quote": reveal(item.get("quote", "").strip()),
         "body": reveal(item.get("body", "").strip()),
         "diff": [(sign, reveal(line)) for sign, line in diff],
+        "rows": rows,
+        "prose": planned["is_suggestion"] and where.get("cell_type") == "markdown",
     }
 
 
@@ -935,7 +991,8 @@ def start(request, pr: int):
             for text in (item.get("body", ""), item.get("quote", ""), item.get("replacement") or "")
         ),
         "planned": (shown := [display(item, p) for item, p in zip(draft["items"], planned)]),
-        "maths": any("$" in line for item in shown for _, line in item["diff"]),  # drawn, on the page (maths.js)
+        # (drawn on the page, by maths.js, which is loaded only if there is some)
+        "maths": any("$" in row["text"] for item in shown if item["prose"] for row in item["rows"]),
         "n_suggestions": sum(p["is_suggestion"] and p["mode"] == "line" for p in planned),
         "posting_enabled": posting_enabled(),
         "back_url": _safe_back_url(request, request.POST.get("back", "")),
@@ -997,7 +1054,6 @@ def commit_start(request, pr: int):
         }, REVIEW_TTL)
     response = render(request, "previews/review_commit_confirm.html", {
         "hidden_characters": any(_HIDDEN_RE.search(i["replacement"]) for i in items),
-        "maths": any("$" in line for f in files for _, line in f["diff"]),
         "pr": pr, "pr_url": f"{web_url()}/{repo()}/pull/{pr}", "review_id": review_id, "files": files,
         "problems": problems, "n_edits": len(edits), "message": message, "head_ref": head.get("ref", ""),
         "posting_enabled": posting_enabled(), "back_url": back,

@@ -112,20 +112,34 @@ class MathsTests(Flow):
     SCRIPTS = ["previews/vendor/katex-0.16.9/katex.min.js", "previews/vendor/katex-0.16.9/auto-render.min.js", "previews/js/maths.js"]
 
     def test_a_change_with_maths_in_it_gets_the_renderer_and_the_tick_box(self):
-        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
-            html = self.start([self.MATHS], url=url).content.decode()
-            self.assertIn('<input type="checkbox" id="review-maths-typed">', html, url)
-            at = [html.index(f'<script src="/static/{script}"></script>') for script in self.SCRIPTS]
-            self.assertEqual(at, sorted(at), "the renderer, then what uses it")
-            self.assertIn('<span class="review-diff-text">Light travels $c \\cdot t$ in straight lines.</span>', html,
-                          "the line as typed is on the page: the script adds the drawn one beside it")
-            self.assertEqual([src for src in re.findall(r"<script[^>]*\ssrc=[\"']([^\"']+)", html) if not src.startswith("/static/")], [])
+        html = self.start([self.MATHS]).content.decode()
+        self.assertIn('<input type="checkbox" id="review-maths-typed">', html)
+        at = [html.index(f'<script src="/static/{script}"></script>') for script in self.SCRIPTS]
+        self.assertEqual(at, sorted(at), "the renderer, then what uses it")
+        self.assertIn('<div class="review-diff review-diff-prose">', html)
+        self.assertIn('<span class="review-diff-text">Light travels $c \\cdot t$ in straight lines.</span>', html,
+                      "the line as typed is on the page: the script adds the drawn one beside it")
+        self.assertEqual([src for src in re.findall(r"<script[^>]*\ssrc=[\"']([^\"']+)", html) if not src.startswith("/static/")], [])
 
     def test_a_change_without_maths_loads_none_of_it(self):
-        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
-            html = self.start([EDIT], url=url).content.decode()
-            self.assertNotIn("katex.min.js", html)
-            self.assertNotIn("review-maths-typed", html)
+        html = self.start([EDIT]).content.decode()
+        self.assertNotIn("katex.min.js", html)
+        self.assertNotIn("review-maths-typed", html)
+
+    def test_the_commit_page_shows_maths_as_typed(self):
+        """It shows whole files' changes, code and prose together, and a $ in code isn't maths."""
+        html = self.start([self.MATHS], url="/review/pr-7/commit/").content.decode()
+        self.assertIn("Light travels $c \\cdot t$ in straight lines.", html)
+        self.assertNotIn("katex.min.js", html)
+        self.assertNotIn("review-maths-typed", html)
+
+    def test_a_dollar_in_a_code_cell_is_not_maths(self):
+        code = {"kind": "suggestion", "path": MASTER, "start": 15, "end": 16, "replacement": 'def ray(x):\n    return f"${x} and $5"'}
+        resp = self.start([code])
+        self.assertFalse(resp.context["maths"])
+        html = resp.content.decode()
+        self.assertIn('<div class="review-diff">', html)
+        self.assertNotIn("katex.min.js", html)
 
     def test_the_renderer_is_the_copy_that_was_checked(self):
         """KaTeX 0.16.9 as its authors published it: these are the hashes their documentation gives for the two
