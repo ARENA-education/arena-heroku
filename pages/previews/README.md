@@ -365,8 +365,11 @@ main site's other pages still load scripts from other sites.
 - **In the diff view**, comment cards sit in the PR's column and take part in
   its alignment spacers, so the columns can drift a little.
 
-- **The chapter list comes from main.** `config.yaml` is not previewed, so a PR
-  that adds, renames or reorders sections shows main's navigation.
+- **A PR's own `config.yaml` is used only if it changes it.** Then the preview
+  takes its chapters and days from the PR's copy (`chapters()` in `preview.py`),
+  so a new day or a new chapter has its pages; a copy that can't be parsed
+  falls back to main's list. Header images and the system-requirements table
+  are main's either way.
 - **Only the pages and the Colab links.** The right sidebar's download /
   copy-context / chat features read `/api/raw/…`, i.e. main's files, even
   inside a preview.

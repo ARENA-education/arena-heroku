@@ -16,6 +16,7 @@ import threading
 from urllib.parse import unquote
 
 import requests
+import yaml
 from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.cache import cache_control
@@ -77,9 +78,85 @@ def get_preview(pr: int) -> dict:
         # (<page>.srcmap.md, see parse_subsections), and the master files the markers point into
         "source_maps": str_list("source_maps"),
         "masters": str_list("masters"),
+        # Whether the PR changes config.yaml (a new day, a new chapter...): then the preview's list of chapters and
+        # days is the PR's (see chapters)
+        "config": manifest.get("config") is True,
         "base_path": f"/pr-preview/pr-{pr}",
         "pr_url": f"https://github.com/{owner}/{repo}/pull/{pr}",
     }
+
+
+CONFIG_PATH = "infrastructure/core/config.yaml"
+_MAX_CONFIG_CHARS = 1_000_000
+_configs: dict[str, dict | None] = {}  # sha256 of a preview's config.yaml -> its chapters (None: unusable)
+_configs_lock = threading.Lock()
+
+
+def chapters(preview: dict) -> dict | None:
+    """
+    The chapters and days of a preview whose PR changes config.yaml: {chapter_id: chapter}, as pages/chapters.py
+    builds them from main's. None for a PR that leaves config.yaml alone, and for a config that can't be used (the
+    preview then has main's list, as the live site does).
+
+    The site's list of days is main's, so without this a day that a PR adds has no page in its preview: the page is
+    published, but nothing leads to it.
+    """
+    if not preview.get("config"):
+        return None
+    from .. import chapters as site_chapters
+
+    try:
+        text = _site()._fetch_text(raw_url(preview["pr"], CONFIG_PATH))
+    except (Http404, requests.RequestException) as e:
+        logger.warning("Preview: PR #%s lists a config.yaml that can't be read: %s", preview["pr"], e)
+        return None
+    key = hashlib.sha256(text.encode()).hexdigest()
+    with _configs_lock:
+        if key in _configs:
+            return _configs[key]
+    try:
+        if len(text) > _MAX_CONFIG_CHARS:
+            raise ValueError("too long")
+        built = site_chapters.chapters_from_config(yaml.safe_load(text))
+        # It is a PR author's file: check what the pages rely on, rather than find out while rendering one
+        for chapter in built.values():
+            for section in chapter["sections"]:
+                if not isinstance(section.get("id"), str):
+                    raise ValueError("a section without an id")
+    except Exception as e:  # noqa: BLE001 (anything a malformed file can raise)
+        logger.warning("Preview: PR #%s has a config.yaml that can't be used (%s); showing main's list", preview["pr"], e)
+        built = None
+    with _configs_lock:
+        _configs[key] = built
+        while len(_configs) > 50:
+            del _configs[next(iter(_configs))]
+    return built
+
+
+def all_chapters(preview: dict) -> list[dict]:
+    """As pages.chapters.get_all_chapters, for a preview."""
+    from .. import chapters as site_chapters
+
+    own = chapters(preview)
+    return _site().get_all_chapters() if own is None else site_chapters.chapter_list(own)
+
+
+def get_chapter(preview: dict, chapter_id: str) -> dict | None:
+    """As pages.chapters.get_chapter, for a preview."""
+    own = chapters(preview)
+    if own is None:
+        return _site().get_chapter(chapter_id)
+    chapter = own.get(chapter_id)
+    return None if chapter is None else {**chapter, "sections": [dict(s) for s in chapter["sections"]]}
+
+
+def get_section(preview: dict, chapter_id: str, section_id: str) -> dict | None:
+    """As pages.chapters.get_section, for a preview."""
+    own = chapters(preview)
+    if own is None:
+        return _site().get_section(chapter_id, section_id)
+    chapter = get_chapter(preview, chapter_id)
+    return next((s for s in chapter["sections"] if s["id"] == section_id), None) if chapter else None
 
 
 # A link that opens one of the content repo's notebooks in Colab:
@@ -211,7 +288,7 @@ def preview_index(request, pr: int):
     site = _site()
     preview = get_preview(pr)
     changed = []
-    for chapter in site.get_all_chapters():
+    for chapter in all_chapters(preview):
         for section in chapter["sections"]:
             if section.get("path") in preview["pages"]:
                 changed.append({"chapter": chapter, "section": section})
