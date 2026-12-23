@@ -72,7 +72,11 @@
         {% endif %}
         {% if back_url %}<a class="review-button" href="{{ back_url }}">Back to the preview</a>{% endif %}
         {% if report %}<button type="button" class="review-button review-copy-edits" data-copy="review-draft-text" title="Copies everything in this review as text: keep it as a backup, or paste it into Restore… on a preview"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M0 6.75C0 5.78.78 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .14.11.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Zm5-5C5 .78 5.78 0 6.75 0h7.5C15.22 0 16 .78 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .14.11.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg> <span>Copy my edits</span></button>{% endif %}
+        {% if report and n_edits %}<button type="submit" form="review-patch-form" class="review-button review-download-patch" title="The edits of this review as a patch file, to apply on the pull request's branch with git apply (comments aren't part of one)"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M2.75 14A1.75 1.75 0 0 1 1 12.25v-2.5a.75.75 0 0 1 1.5 0v2.5c0 .14.11.25.25.25h10.5a.25.25 0 0 0 .25-.25v-2.5a.75.75 0 0 1 1.5 0v2.5A1.75 1.75 0 0 1 13.25 14Z"/><path fill="currentColor" d="M7.25 7.69V2a.75.75 0 0 1 1.5 0v5.69l1.97-1.97a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 6.78a.75.75 0 0 1 1.06-1.06Z"/></svg> Download as .patch</button>{% endif %}
     </form>
+    {% if report and n_edits %}<form id="review-patch-form" method="post" action="/review/pr-{{ pr }}/patch/" hidden>
+        <textarea name="draft">{{ report }}</textarea><input type="hidden" name="back" value="{{ back_url }}">
+    </form>{% endif %}
     {% if report %}<pre id="review-draft-text" hidden>{{ report }}</pre>{% endif %}
     <p class="review-note">
         GitHub will ask you to let “ARENA preview reviews” post pull-request comments for you. That permission is used

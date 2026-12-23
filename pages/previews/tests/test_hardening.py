@@ -104,6 +104,72 @@ class PathTests(SimpleTestCase):
 
 
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class PatchTests(Flow):
+    """"Download as .patch": a review's edits as a patch file against the pull request's head."""
+
+    URL = "/review/pr-7/patch/"
+
+    def test_the_edits_of_a_review_as_a_patch(self):
+        resp = self.start([EDIT, COMMENT], url=self.URL)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Disposition"], 'attachment; filename="pr-7-edits.patch"')
+        self.assertTrue(resp["Content-Type"].startswith("text/x-patch"))
+        self.assertEqual(resp["X-Content-Type-Options"], "nosniff")
+        note, diff = resp.content.decode().split("\n\n", 1)
+        self.assertEqual(note.split("\n"), [
+            f"Edits from the website preview of ARENA-education/ARENA_materials#7, against commit {HEAD_SHA}.",
+            "Apply them on the pull request's branch with:  git apply <this file>",
+            "(1 comment of the review is not in it.)",
+        ])
+        quotes = "'" * 3
+        self.assertEqual(diff.split("\n"), [
+            f"diff --git a/{MASTER} b/{MASTER}", f"--- a/{MASTER}", f"+++ b/{MASTER}", "@@ -3,7 +3,7 @@",
+            " r" + quotes, " # Rays", " ", "-Light travels in **straight** lines.", "+Light travels in straight lines.", " " + quotes, " ",
+            " # ! CELL TYPE: code", "",
+        ])
+
+    def test_applied_to_the_file_at_the_head_it_gives_the_edited_file(self):
+        """(read as `git apply` reads it: each hunk's lines found where it says, the - lines out and the + lines in)"""
+        removal = {"kind": "suggestion", "path": MASTER, "start": 15, "end": 16, "replacement": "def ray(x, y):\n    return x + y\n\nprint(ray(1, 2))"}
+        diff = self.start([EDIT, removal], url=self.URL).content.decode().split("\n\n", 1)[1].split("\n")
+        result, at = [], 0
+        for line in diff:
+            if (hunk := re.match(r"@@ -(\d+)", line)):
+                result += HEAD[at:int(hunk.group(1)) - 1]
+                at = int(hunk.group(1)) - 1
+            elif line[:1] in (" ", "-") and not line.startswith("---"):
+                self.assertEqual(HEAD[at], line[1:])
+                result += [line[1:]] if line[0] == " " else []
+                at += 1
+            elif line.startswith("+") and not line.startswith("+++"):
+                result.append(line[1:])
+        result += HEAD[at:]
+        self.assertEqual(result, HEAD[:5] + ["Light travels in straight lines."] + HEAD[6:12] + ["def ray(x, y):", "    return x + y", "", "print(ray(1, 2))"])
+
+    def test_no_patch_without_edits_or_without_a_change(self):
+        only_comments = self.start([COMMENT], url=self.URL)
+        self.assertContains(only_comments, "There are no edits to put in a patch", status_code=400)
+        same = {**EDIT, "replacement": "# Rays\n\nLight travels in **straight** lines."}
+        self.assertContains(self.start([same], url=self.URL), "don&#x27;t change anything", status_code=400)
+        self.assertEqual(self.client.get(self.URL).status_code, 405)
+        self.assertContains(self.client.post(self.URL, {"draft": "not json"}), "couldn&#x27;t be read", status_code=400)
+
+    def test_the_pages_offer_it(self):
+        confirm = self.start([EDIT]).content.decode()
+        self.assertIn('<form id="review-patch-form" method="post" action="/review/pr-7/patch/" hidden>', confirm)
+        self.assertIn('form="review-patch-form"', confirm)
+        held = re.search(r'<textarea name="draft">(.*?)</textarea>', confirm, re.S).group(1)
+        import html
+
+        self.assertEqual(json.loads(html.unescape(held)), {"items": [EDIT]})
+        self.assertNotIn("review-patch-form", self.start([COMMENT]).content.decode(), "nothing to download for comments alone")
+        with mock.patch.dict(os.environ, {"MAIN_SITE_URL": "https://learn.example", "PREVIEW_SITE_URL": "https://previews.example"}):
+            preview = {"pr": 7, "masters": [MASTER], "pr_url": "x"}
+            request = self.client.get("/").wsgi_request if False else None
+            self.assertEqual(review.page_config(preview, object())["patchUrl"], "https://learn.example/review/pr-7/patch/")
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
 class BeforeApiTests(Flow):
     """What the editor's "Undo the PR's change" asks the site: a part of the page as it was before the pull request."""
 
