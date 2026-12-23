@@ -101,11 +101,13 @@
   }
   // What goes in this browser's storage: the draft, without the edits that are a checkout's files
   function stored() {
-    if (!audit) return JSON.stringify(draft);
+    if (!audit) return JSON.stringify(draft, kept);
     return JSON.stringify({
       items: draft.items.filter(function (i) { return !i.file; }), summary: draft.summary, submittedAt: draft.submittedAt,
-    });
+    }, kept);
   }
+  // (what showing an edit works out about it, against the page as it is now, is this tab's: see placeItem)
+  function kept(key, value) { return key === "merge" || key === "applied" ? undefined : value; }
   var lastSaved = null;  // the draft as this tab last wrote (or read) it
   var draft = loadDraft();
   try { lastSaved = localStorage.getItem(DRAFT_KEY); } catch (e) { /* storage off */ }
@@ -698,8 +700,12 @@
         // above to copy from
         var fromCurrent = existing && existing.conflict;
         var code = src.cell_type === "code";
+        // ...merged with the edit (merge.js): where both changed the same lines, a conflict to settle in the editor
+        var merging = fromCurrent && existing.kind === "suggestion" && existing.original != null && existing.replacement != null &&
+          window.arenaReviewMerge ? window.arenaReviewMerge.merge(existing.original, existing.replacement.replace(/\s+$/, ""), original, !code) : null;
         ed = window.arenaReviewEditor.create({
-          text: existing && existing.replacement != null && !fromCurrent ? existing.replacement : original,
+          merge: !!merging,
+          text: merging ? merging.text : existing && existing.replacement != null && !fromCurrent ? existing.replacement : original,
           original: original,
           mode: code ? "python" : "markdown",
           // Prose (long lines) wraps; code scrolls sideways
@@ -721,7 +727,11 @@
         if (fromCurrent) {
           var earlier = el("div", "rv-earlier");
           var earlierHead = el("div", "rv-earlier-head");
-          earlierHead.appendChild(el("span", null, "Your earlier version (made before the pull request changed this part):"));
+          earlierHead.appendChild(el("span", null, merging
+            ? (merging.conflicts ? "The pull request changed the same lines as your edit in " + merging.conflicts +
+                (merging.conflicts === 1 ? " place" : " places") + ", marked below: take a side for each, or rewrite it. "
+              : "Your edit, merged into the part as the pull request has it now. ") + "Your edit as you made it:"
+            : "Your earlier version (made before the pull request changed this part):"));
           var useIt = el("button", "rv-link", "Use my earlier version");
           useIt.type = "button";
           useIt.addEventListener("click", function () { show("edit"); ed.setValue(existing.replacement); ed.focus(); });
@@ -802,6 +812,13 @@
       if (inPlace) {
         if (!ed) return;
         item.replacement = ed.getValue().replace(/\s+$/, "");
+        if (window.arenaReviewMerge && window.arenaReviewMerge.unresolved(item.replacement)) {
+          var left = ed.conflicts();
+          error.textContent = left ? "Settle the " + (left === 1 ? "conflict" : left + " conflicts") + " first: take a side for each, or rewrite it."
+            : "A conflict's marker line is still in the text (<<<<<<< or >>>>>>>): remove it.";
+          show("edit");
+          return;
+        }
         // What it replaces, and how it renders: to show it in place, and to find its lines again after the PR moves
         item.original = original;
         item.cellType = source && source.cell_type || "markdown";
@@ -888,8 +905,8 @@
     var card = el("div", "rv-card rv-pending");
     card.setAttribute("data-rv-item", item.id);
     var head = el("div", "rv-card-head");
-    head.appendChild(el("span", "rv-chip " + (item.conflict ? "rv-chip-conflict" : "rv-chip-pending"),
-      item.conflict ? "Conflict" : item.file ? "In your checkout" : "Pending"));
+    head.appendChild(el("span", "rv-chip " + (item.conflict ? "rv-chip-conflict" : item.applied ? "rv-chip-applied" : "rv-chip-pending"),
+      item.conflict ? "Conflict" : item.applied ? "In the PR now" : item.file ? "In your checkout" : "Pending"));
     head.appendChild(el("span", "rv-card-title", item.raw ? fileName(item.path) + " · " + item.what
       : item.kind === "suggestion" ? "Your edit" : "Your comment"));
     var inPlace = shownInPlace(item);
@@ -918,25 +935,52 @@
       " as text: to keep, or to paste into \u201cRestore…\u201d on a preview";
     copy.addEventListener("click", function () {
       var one = {};
-      Object.keys(item).forEach(function (k) { if (k !== "showOriginal" && k !== "file") one[k] = item[k]; });
+      Object.keys(item).forEach(function (k) { if (["showOriginal", "file", "merge", "applied"].indexOf(k) < 0) one[k] = item[k]; });
       var text = JSON.stringify({ items: [one], summary: "" });
       var done = function () { copy.textContent = "Copied"; setTimeout(function () { copy.textContent = "Copy"; }, 1500); };
       if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { prompt("Copy this:", text); });
       else prompt("Copy this:", text);
     });
-    var del = el("button", "rv-link rv-link-danger", item.file ? "Revert" : "Delete");
+    var del = el("button", "rv-link rv-link-danger", item.file ? "Revert" : item.applied ? "Clear" : "Delete");
     del.type = "button";
     if (item.file) del.title = "Puts this back as the pull request has it, in the file in your checkout";
     var tools = el("span", "rv-card-tools");
-    if (!item.raw) {
-      tools.appendChild(edit);
-      tools.appendChild(copy);
-    }
+    if (!item.raw && !item.applied) tools.appendChild(edit);
+    if (!item.raw) tools.appendChild(copy);
     tools.appendChild(del);
     head.appendChild(tools);
     card.appendChild(head);
     if (item.quote) card.appendChild(el("blockquote", "rv-quote", item.quote));
-    if (item.conflict) {
+    if (item.applied) {
+      card.appendChild(el("div", "rv-applied", "The pull request now has this change, so there is nothing left to post. Clear it."));
+    } else if (item.conflict && item.merge) {
+      // The edit merged into the part as the pull request has it now (merge.js)
+      var note = el("div", item.merge.conflicts ? "rv-error" : "rv-merge-note");
+      var act = el("button", "rv-btn rv-btn-primary rv-merge-act");
+      act.type = "button";
+      if (item.merge.conflicts) {
+        note.textContent = "The pull request has changed the same lines as your edit, in " + item.merge.conflicts +
+          (item.merge.conflicts === 1 ? " place" : " places") + ". ";
+        act.textContent = "Resolve\u2026";
+        act.title = "Opens the merge in the editor: each conflict has buttons to take the pull request's lines, yours, or both";
+        act.addEventListener("click", function () { card.remove(); openComposer(cell, item.kind, item.quote || "", item); });
+      } else {
+        note.textContent = "The pull request has changed this part too, but not where you did: your edit still fits. ";
+        act.textContent = "Keep my edit on the new text";
+        act.title = "Your edit becomes an edit of the part as the pull request has it now (shown below)";
+        act.addEventListener("click", function () { rebase(item, item.merge.text); });
+      }
+      note.appendChild(act);
+      card.appendChild(note);
+      if (!item.merge.conflicts && window.arenaReviewEditor) {
+        var fitted = window.arenaReviewEditor.diffView({
+          original: item.merge.theirs, text: item.merge.text, mode: item.cellType === "code" ? "python" : "markdown",
+          firstLine: item.merge.start, context: 3,
+        });
+        fitted.classList.add("rv-ed-folded");
+        card.appendChild(resizable(fitted));
+      }
+    } else if (item.conflict) {
       card.appendChild(el("div", "rv-error", "The pull request has changed this part since you made your edit. " +
         "Click Edit: you'll edit the pull request's current text, with your earlier version beside it to copy from. Or delete your edit."));
     }
@@ -947,7 +991,7 @@
       card.appendChild(el("div", "rv-panel-small", "This change isn't to one part of the page, so it is shown as the " +
         "file's lines (from line " + item.firstLine + "). Edit it in the file."));
       card.appendChild(editView(item));
-    } else if (item.kind === "suggestion" && item.replacement != null) {
+    } else if (item.kind === "suggestion" && item.replacement != null && !(item.merge && !item.merge.conflicts)) {
       if (inPlace) {
         var src = el("details", "rv-source");
         src.appendChild(el("summary", null, item.replacement === "" ? "Your edit removes this part · what it was"
@@ -1193,6 +1237,8 @@
   // lines: if each wrote down the lines it found, each write would wake the other to find its own lines again,
   // for ever, with both tabs' pages frozen by it.
   function placeItem(item) {
+    item.applied = false;
+    item.merge = null;
     // The block whose lines hash the same as when the edit was made: its text is unchanged, wherever it moved to
     if (item.hash) {
       var same = cells.filter(function (c) { return c.path === item.path && c.hash === item.hash; });
@@ -1219,7 +1265,13 @@
     var hits = [];
     if (at(item.start)) hits = [item.start];
     else for (var j = 1; j + orig.length - 1 <= lines.length; j++) if (at(j)) hits.push(j);
-    if (hits.length !== 1) { item.conflict = true; return cell || nearestCell(item, orig); }
+    if (hits.length !== 1) {
+      // What the part is now: the block most like what the edit was made on. (Not the block that now starts on
+      // the edit's old line: after a commit that is some other part of the page.) Like enough, and the edit is
+      // merged into it; only roughly like, and the edit's card goes by it, to be redone by hand.
+      var like = nearestCell(item, orig, true);
+      return displaced(item, like && like.score >= MERGEABLE ? like.cell : null, (like && like.cell) || cell, hits.length);
+    }
     item.conflict = false;
     if (item.start !== hits[0]) {
       item.start = hits[0];
@@ -1237,9 +1289,63 @@
     return null;
   }
 
+  // An edit whose part the pull request has changed since it was made (`their`: what that part is now, if it can
+  // be told). Either the pull request now has the edit, and nothing is left to do (item.applied); or the edit is
+  // merged into the part as it is now (merge.js), which goes cleanly or leaves conflicts to settle (item.merge).
+  var MERGEABLE = 0.5;  // the share of words a block must have in common with what an edit was made on, to be the same part
+  function displaced(item, their, beside, copies) {
+    item.conflict = true;
+    var M = window.arenaReviewMerge;
+    if (item.kind !== "suggestion" || item.replacement == null || !M) return their || beside;
+    var made = item.replacement.replace(/\s+$/, ""), now = null;
+    try { now = their && localSource(their); } catch (e) { /* no text to compare with */ }
+    if (now && now.stale) now = null;
+    var theirs = now ? now.lines.join("\n") : null;
+    if (theirs === null) {
+      // No part of the page resembles what the edit was made on. If the edit's own text is in the file, once, the
+      // pull request has it; if the edit removed the part, it is removed.
+      var lines = masters[item.path], madeLines = newLines(made), at = [];
+      if (!madeLines.length) {
+        if (!copies && !beside) { item.conflict = false; item.applied = true; }
+        return beside;
+      }
+      if (made.replace(/\s/g, "").length < 20) return beside;  // (too little to know it by)
+      for (var j = 0; j + madeLines.length <= lines.length && at.length < 2; j++) {
+        var k = 0;
+        while (k < madeLines.length && lines[j + k] === madeLines[k]) k++;
+        if (k === madeLines.length) at.push(j + 1);
+      }
+      if (at.length === 1) { item.conflict = false; item.applied = true; return cellAt(item.path, at[0]) || beside; }
+      return beside;
+    }
+    var merged = M.merge(item.original, made, theirs, item.cellType !== "code");
+    if (!merged.conflicts && merged.text.replace(/\s+$/, "") === theirs.replace(/\s+$/, "")) {
+      // Merging the edit in changes nothing: the pull request has made the same change
+      item.conflict = false;
+      item.applied = true;
+      return their;
+    }
+    item.merge = { text: merged.text, conflicts: merged.conflicts, theirs: theirs, start: their.start, end: their.end, hash: their.hash };
+    return their;
+  }
+  // The edit as it comes out of a merge, on the part as the pull request has it now: an ordinary pending edit
+  function rebase(item, text) {
+    var m = item.merge;
+    item.start = m.start;
+    item.end = m.end;
+    if (m.hash) item.hash = m.hash; else delete item.hash;
+    item.original = m.theirs;
+    item.replacement = text.replace(/\s+$/, "");
+    item.conflict = false;
+    item.merge = null;
+    draft.submittedAt = null;
+    saveDraft();
+    renderCards();
+  }
+
   // For an edit whose text the PR has changed: the block on this page whose source shares most words with it
   function words(text) { return (text.toLowerCase().match(/[a-z0-9_]+/g) || []); }
-  function nearestCell(item, orig) {
+  function nearestCell(item, orig, scored) {
     var lines = masters[item.path], mine = {}, best = null, bestScore = 0.3;
     if (!lines) return null;
     words(orig.join(" ")).forEach(function (w) { mine[w] = 1; });
@@ -1253,7 +1359,7 @@
       var score = both / (n + Object.keys(theirs).length - both);
       if (score > bestScore) { best = c; bestScore = score; }
     });
-    return best;
+    return scored ? best && { cell: best, score: bestScore } : best;
   }
 
   function renderCards() {
@@ -1280,7 +1386,7 @@
 
   // An edit is shown in place of its block: prose as it will read (the site renders it), a code cell as its source
   function shownInPlace(item) {
-    return item.kind === "suggestion" && showEdits && !item.conflict && !item.partial && !item.raw &&
+    return item.kind === "suggestion" && showEdits && !item.conflict && !item.applied && !item.partial && !item.raw &&
       (item.cellType !== "code" || (item.original != null && !!window.arenaReviewEditor));
   }
   var highlighted = {};  // item id -> {key, html}: the edit with its changes marked, worked out once
@@ -1424,7 +1530,7 @@
         a.type = "button";
         if (item.conflict) a.classList.add("rv-panel-conflict");
         a.title = item.conflict ? "The pull request has changed this part: click to go to it and redo or delete your edit" : "";
-        a.appendChild(el("span", "rv-panel-kind", item.conflict ? "Conflict" : item.kind === "suggestion" ? "Edit" : "Comment"));
+        a.appendChild(el("span", "rv-panel-kind", item.conflict ? "Conflict" : item.applied ? "In the PR" : item.kind === "suggestion" ? "Edit" : "Comment"));
         a.appendChild(el("span", "rv-panel-file", fileName(item.path) + " · L" + item.start));
         var text = (item.body || item.replacement || (item.kind === "suggestion" ? "(removes this part)" : ""))
           .replace(/\s+/g, " ").slice(0, 80);
@@ -1447,7 +1553,20 @@
       if (nConflicts) {
         panel.appendChild(el("p", "rv-error", nConflicts + " of your edits " + (nConflicts === 1 ? "is a conflict" : "are conflicts") +
           " (in red): the pull request changed that text after you edited it. Click " + (nConflicts === 1 ? "it" : "one") +
-          " to go to it, then Edit to redo it on the new text, or Delete. You can commit once there are none."));
+          " to go to it: its card merges your edit into the new text, or lets you settle where the two disagree. You can commit once there are none."));
+      }
+      var nApplied = draft.items.filter(function (i) { return i.applied; }).length;
+      if (nApplied) {
+        var done = el("p", "rv-panel-small", nApplied + " of your edits " + (nApplied === 1 ? "is" : "are") + " in the pull request now, and won't be posted again. ");
+        var clearDone = el("button", "rv-link", "Clear " + (nApplied === 1 ? "it" : "them"));
+        clearDone.type = "button";
+        clearDone.addEventListener("click", function () {
+          draft.items = draft.items.filter(function (i) { return !i.applied; });
+          saveDraft();
+          renderCards();
+        });
+        done.appendChild(clearDone);
+        panel.appendChild(done);
       }
       if (nEdits) {
         var toggleLabel = el("label", "rv-panel-toggle");
@@ -1492,7 +1611,7 @@
     copyBtn.title = "Copies everything in this draft as text: keep it as a backup, or paste it into another browser";
     copyBtn.addEventListener("click", function () {
       // (in an audit: as a draft of the site's, which "Restore…" takes on the live preview too)
-      var text = audit ? JSON.stringify(sendable()) : JSON.stringify(draft);
+      var text = audit ? JSON.stringify(sendable()) : stored();
       var done = function () { copyBtn.textContent = "Copied"; setTimeout(function () { copyBtn.textContent = "Copy my edits"; }, 1500); };
       if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { prompt("Copy this:", text); });
       else prompt("Copy this:", text);
@@ -1634,7 +1753,7 @@
 
   function commitEdits() {
     postForm(config.commitUrl, {
-      items: draft.items.filter(function (i) { return i.kind === "suggestion"; }).map(function (i) {
+      items: draft.items.filter(function (i) { return i.kind === "suggestion" && !i.applied; }).map(function (i) {
         var o = { id: i.id, kind: "suggestion", path: i.path, start: i.start, end: i.end, replacement: i.replacement };
         ["hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
         return o;
@@ -1668,7 +1787,7 @@
   function sendable() {
     return {
       summary: draft.summary || "",
-      items: draft.items.filter(function (i) { return !i.raw; }).map(function (i) {
+      items: draft.items.filter(function (i) { return !i.raw && !i.applied; }).map(function (i) {
         // With what its block was (hash, original): the site places it by that, not by line numbers that may be
         // from before the pull request's last push
         var o = { kind: i.kind, path: i.path, start: i.start, end: i.end };
@@ -1732,7 +1851,7 @@
       fromOtherTab = null;
       var now = null;
       try { now = localStorage.getItem(DRAFT_KEY); } catch (e) { return; }
-      if (now === lastSaved || now === JSON.stringify(draft)) return;
+      if (now === lastSaved || now === stored()) return;
       lastSaved = now;
       draft = loadDraft();
       renderCards();

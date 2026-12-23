@@ -250,6 +250,48 @@ change as a diff, for a suggestion).
 | Markers left out when comparing with main | `strip_source_markers()` in `preview.py` |
 | Split preview origin | `hosts.py` |
 
+### When the pull request changes under a pending edit
+
+A draft can outlive the build it was made on: the author pushes, the preview is
+rebuilt, and the reviewer comes back with edits still pending. Each edit knows
+what its part's text was when it was made, so on the new build it is one of:
+
+- **Pending, as before.** The part is unchanged, wherever it has moved to: the
+  edit follows it.
+- **In the PR now.** The pull request has the edit's text (it was committed, or
+  the author made the same change). Nothing is left to post: it isn't sent with
+  a review, and the panel offers to clear it.
+- **Conflict: your edit still fits.** The author changed the part too, in
+  another place. The card shows the edit as it would be on the new text, and one
+  click ("Keep my edit on the new text") makes it an ordinary pending edit again.
+- **Conflict: the same lines.** "Resolve…" opens the editor on the merge, with
+  each conflict written as git writes one:
+
+  ```
+  <<<<<<< The pull request now
+  the lines as the pull request has them
+  =======
+  the lines as your edit had them
+  >>>>>>> Your edit
+  ```
+
+  The two sides are tinted apart, and on the conflict's first line are **Take
+  the PR's**, **Take mine** and **Take both**. It is text like the rest: it can
+  be rewritten by hand, and undo takes a choice back. Saving waits until no
+  marker is left.
+- **Conflict, to redo by hand.** No part of the page is enough like what the
+  edit was made on (the author rewrote or removed it): the card gives the edit's
+  text to copy from, as before.
+
+The merge is `merge.js`, a three-way merge as git does one: whatever the edit
+changed in the part's old text is applied to its new text, wherever the commit
+didn't change the same lines. In prose, where a paragraph is one line, the same
+is tried on words before giving up, and taken only if the two changes are at
+least three words apart: two rewordings that touch are for a person to read.
+Which part an edit's part has become is the block that shares at least half its
+words with it (`placeItem` in `review.js`); nothing a page works out about an
+edit this way is written to the draft until the reviewer acts on it.
+
 ### Credentials: a GitHub App, used once per review
 
 Posting is done **as the reviewer**, with a GitHub App's user-to-server token,

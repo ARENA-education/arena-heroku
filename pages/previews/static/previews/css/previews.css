@@ -1353,3 +1353,45 @@ html.diff-unsync .diff-col-head {
 .rv-panel-backup a.rv-link { text-decoration: none; }
 .rv-panel-backup a.rv-link:hover { text-decoration: underline; }
 .rv-raw .rv-panel-small { margin: 0 0 6px; }
+
+
+/* ---------------------------------------------------------------------------------------------------------------
+   An edit merged into a part the pull request has changed since (merge.js): its card, and conflicts in the editor
+   --------------------------------------------------------------------------------------------------------------- */
+:root {
+    --rv-conf-mark: rgba(100, 116, 139, 0.22);
+    --rv-conf-theirs: rgba(59, 130, 246, 0.16);
+    --rv-conf-mine: rgba(22, 163, 74, 0.2);
+}
+[data-theme="dark"] {
+    --rv-conf-mark: rgba(148, 163, 184, 0.24);
+    --rv-conf-theirs: rgba(96, 165, 250, 0.2);
+    --rv-conf-mine: rgba(74, 222, 128, 0.18);
+}
+
+.rv-chip-applied { background: #15803d; color: #fff; }
+.rv-applied { margin: 6px 0; color: var(--color-text-secondary); font-size: 0.8125rem; }
+.rv-merge-note { margin: 6px 0; font-size: 0.8125rem; }
+.rv-merge-act { margin-left: 6px; padding: 2px 10px; font-size: 0.75rem; }
+
+.rv-ed-line.rv-ed-conf-mark { background: var(--rv-conf-mark); font-weight: 600; }
+.rv-ed-line.rv-ed-conf-theirs { background: var(--rv-conf-theirs); }
+.rv-ed-line.rv-ed-conf-mine { background: var(--rv-conf-mine); }
+.rv-ed-num.rv-ed-conf-mark, .rv-ed-num.rv-ed-conf-theirs, .rv-ed-num.rv-ed-conf-mine { box-shadow: inset 3px 0 0 #64748b; }
+.rv-ed-num.rv-ed-conf-theirs { box-shadow: inset 3px 0 0 #3b82f6; }
+.rv-ed-num.rv-ed-conf-mine { box-shadow: inset 3px 0 0 #16a34a; }
+
+/* The buttons that take a side, on a conflict's first line (over the editor's text box, which is as wide as it) */
+.rv-ed-choices { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
+.rv-ed-choice { position: absolute; right: 10px; display: flex; gap: 6px; align-items: center; height: 1.55em; pointer-events: auto; }
+.rv-ed-choice button {
+    padding: 0 9px;
+    border: 1px solid var(--color-border, #cbd5e1);
+    border-radius: 999px;
+    background: var(--color-bg-primary, #fff);
+    color: var(--color-text-primary, #0f172a);
+    font: 600 0.6875rem var(--font-body);
+    line-height: 1.5;
+    cursor: pointer;
+}
+.rv-ed-choice button:hover { border-color: var(--rv-accent); color: var(--rv-accent); }

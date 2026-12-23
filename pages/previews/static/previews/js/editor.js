@@ -319,8 +319,15 @@
       if (text === "") diff = { lines: [{ orig: -2, was: null, cut: [] }], tail: original.slice() };
       var tokens = byLine(tokenize(text, opts.mode));
       var html = [], nums = [], counts = { added: 0, changed: 0, removed: diff.tail.length };
+      // A merge's conflicts (merge.js): the marker lines, the pull request's side and the edit's are tinted apart
+      var conflicts = opts.merge && window.arenaReviewMerge ? window.arenaReviewMerge.conflictsIn(lines) : [], side = {};
+      conflicts.forEach(function (c) {
+        for (var k = c.start; k <= c.end; k++) {
+          side[k] = k === c.start || k === c.middle || k === c.end ? " rv-ed-conf-mark" : k < c.middle ? " rv-ed-conf-theirs" : " rv-ed-conf-mine";
+        }
+      });
       for (var j = 0; j < lines.length; j++) {
-        var d = diff.lines[j], cls = "rv-ed-line", range = null, mark = "";
+        var d = diff.lines[j], cls = "rv-ed-line" + (side[j] || ""), range = null, mark = side[j] || "";
         if (d.orig >= 0) {
           if (opts.isPrLine && opts.isPrLine(d.orig)) { cls += " rv-ed-pr"; mark = " rv-ed-pr"; }
         } else if (d.was != null) {
@@ -345,8 +352,9 @@
       patch(back, shown, html);
       patch(gutter, numbers, nums);
       shown = html; numbers = nums;
-      state = { lines: lines, diff: diff, counts: counts };
+      state = { lines: lines, diff: diff, counts: counts, conflicts: conflicts };
       if (opts.wrap) level();
+      layChoices();
       ta.scrollTop = 0; ta.scrollLeft = 0;  // it is as big as its text: only the page (or the box, sideways) scrolls
     }
     // Only the lines that changed are replaced (typing in a long block repaints one line)
@@ -359,6 +367,43 @@
       var heights = [], k;
       for (k = 0; k < back.children.length; k++) heights.push(back.children[k].getBoundingClientRect().height);
       for (k = 0; k < gutter.children.length; k++) gutter.children[k].style.height = heights[k] + "px";
+      if (state) layChoices();
+    }
+
+    // ---- a merge's conflicts: on each one's first line, the buttons that take a side
+    var choices = null;
+    function layChoices() {
+      if (!opts.merge) return;
+      if (!choices) {
+        choices = el("div", "rv-ed-choices");
+        choices.addEventListener("click", function (ev) {
+          var b = ev.target.closest("[data-take]");
+          if (b) take(+b.getAttribute("data-conflict"), b.getAttribute("data-take"));
+        });
+        root.appendChild(choices);
+      }
+      var top = root.getBoundingClientRect().top, html = "";
+      state.conflicts.forEach(function (c, k) {
+        var line = back.children[c.start];
+        if (!line) return;
+        html += '<div class="rv-ed-choice" style="top:' + (line.getBoundingClientRect().top - top) + 'px">' +
+          '<button type="button" data-conflict="' + k + '" data-take="theirs" title="Keep these lines as the pull request has them now">Take the PR\u2019s</button>' +
+          '<button type="button" data-conflict="' + k + '" data-take="mine" title="Keep these lines as your edit had them">Take mine</button>' +
+          '<button type="button" data-conflict="' + k + '" data-take="both" title="Keep both: the pull request\u2019s lines, then yours">Take both</button>' +
+          "</div>";
+      });
+      if (choices.innerHTML !== html) choices.innerHTML = html;
+    }
+    // One conflict settled: its marker lines go, and of its two sides what was chosen stays (undo brings it back)
+    function take(k, which) {
+      var c = state.conflicts[k];
+      if (!c) return;
+      var kept = window.arenaReviewMerge.taken(state.lines, c, which);
+      var from = offsetOf(c.start), to = offsetOf(c.end) + state.lines[c.end].length;
+      if (kept.length) { insert(kept.join("\n"), from, to); return; }
+      // Nothing is kept: the line break goes with the lines
+      if (to < ta.value.length) to += 1; else if (from > 0) from -= 1;
+      insert("", from, to);
     }
 
     // ---- typing
@@ -489,7 +534,8 @@
       else if (x > scroll.scrollLeft + scroll.clientWidth - 24) scroll.scrollLeft = x - scroll.clientWidth + 48;
     }
 
-    if (window.ResizeObserver && opts.wrap) new ResizeObserver(level).observe(back);
+    // (also what places a merge's buttons once the editor is on the page: it is painted before it is put there)
+    if (window.ResizeObserver && (opts.wrap || opts.merge)) new ResizeObserver(opts.wrap ? level : layChoices).observe(back);
     paint();
     return {
       root: root,
@@ -501,6 +547,8 @@
       // All of the text replaced, as if typed over it (so undo brings back what was there)
       replaceAll: function (text) { insert(text, 0, ta.value.length); },
       revealCaret: revealCaret,
+      // How many of a merge's conflicts are still to settle
+      conflicts: function () { if (waiting) { clearTimeout(waiting); repaint(); } return state.conflicts.length; },
       // The number of the first line, once the site has said where the block is in the pull request's file; and
       // the lines shaded again (opts.isPrLine may answer differently by then)
       setFirstLine: function (n) { opts.firstLine = n; shown = []; numbers = []; paint(); },
