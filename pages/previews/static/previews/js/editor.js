@@ -543,12 +543,12 @@
       getValue: function () { return ta.value; },
       setValue: function (text) { ta.value = text; closePop(); repaint(); },
       counts: function () { if (waiting) { clearTimeout(waiting); repaint(); } return state.counts; },
+      // How many of a merge's conflicts are still to settle
+      conflicts: function () { if (waiting) { clearTimeout(waiting); repaint(); } return state.conflicts.length; },
       focus: function () { ta.focus({ preventScroll: true }); },
       // All of the text replaced, as if typed over it (so undo brings back what was there)
       replaceAll: function (text) { insert(text, 0, ta.value.length); },
       revealCaret: revealCaret,
-      // How many of a merge's conflicts are still to settle
-      conflicts: function () { if (waiting) { clearTimeout(waiting); repaint(); } return state.conflicts.length; },
       // The number of the first line, once the site has said where the block is in the pull request's file; and
       // the lines shaded again (opts.isPrLine may answer differently by then)
       setFirstLine: function (n) { opts.firstLine = n; shown = []; numbers = []; paint(); },
