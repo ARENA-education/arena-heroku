@@ -12,7 +12,7 @@ from django.test import Client, SimpleTestCase, override_settings
 
 from pages.previews import review
 
-from .test_review import HEAD, HEAD_SHA, MASTER, PLAIN_STATIC, context
+from .test_review import HEAD, HEAD_SHA, MASTER, MERGED, PLAIN_STATIC, context
 
 LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 ENV = {"GITHUB_APP_CLIENT_ID": "Iv1.test", "GITHUB_APP_CLIENT_SECRET": "s3cret", "MAIN_SITE_URL": "",
@@ -127,6 +127,48 @@ class BeforeApiTests(Flow):
         with mock.patch.object(review.ReviewContext, "before", side_effect=review.requests.ConnectionError("down")):
             resp = self.client.get(self.URL, {"path": MASTER, "start": 5, "end": 9})
         self.assertEqual((resp.status_code, resp.json()), (502, {"error": "Couldn't read the pull request from GitHub"}))
+
+
+class StalePageTests(Flow):
+    """A page loaded before the preview was last rebuilt has the older build's line numbers for its blocks (a
+    browser keeps a page for five minutes, and a tab can stay open for hours). Asked about a block by such lines,
+    the site says the page is out of date instead of answering for whatever those lines are now."""
+
+    def ask(self, url, start, end, digest=None):
+        params = {"path": MASTER, "start": start, "end": end}
+        if digest is not None:
+            params["hash"] = digest
+        with mock.patch.object(review, "_context_for", side_effect=lambda pr: context()):
+            return self.client.get(f"/pr-preview/pr-7/api/review/{url}/", params)
+
+    def test_a_block_asked_for_by_its_own_lines_is_answered(self):
+        digest = review.block_hash(MERGED[4:9])  # the markdown cell, lines 5-9, as its marker hashes it
+        resp = self.ask("source", 5, 9, digest)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["lines"], ["# Rays", "", "Light travels in **straight** lines."])
+        self.assertEqual(self.ask("before", 5, 9, digest).status_code, 200)
+
+    def test_lines_that_arent_the_blocks_any_more_are_not_answered_for(self):
+        digest = review.block_hash(MERGED[4:9])
+        for url in ("source", "before"):
+            # the preview has been rebuilt with two more lines above: the page still says lines 3-7
+            resp = self.ask(url, 3, 7, digest)
+            self.assertEqual(resp.status_code, 409, url)
+            self.assertTrue(resp.json()["stale"])
+            self.assertIn("older than the pull request's preview", resp.json()["error"])
+            # ...and likewise if the block's text is what changed
+            self.assertEqual(self.ask(url, 5, 9, "0" * 8).status_code, 409, url)
+
+    def test_a_page_that_gives_no_hash_is_answered_as_before(self):
+        # (pages of previews built before markers carried a hash, and this site's own earlier script)
+        self.assertEqual(self.ask("source", 5, 9).status_code, 200)
+        self.assertEqual(self.ask("source", 5, 9, "").status_code, 200)
+
+    def test_locate(self):
+        ctx = context()
+        with self.assertRaises(review.Stale):
+            ctx.locate(MASTER, 5, 9, "0" * 8)
+        self.assertEqual(ctx.locate(MASTER, 5, 9, review.block_hash(MERGED[4:9]))["head_start"], 4)
 
 
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
