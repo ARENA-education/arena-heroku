@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import threading
 from urllib.parse import unquote
@@ -27,6 +28,11 @@ logger = logging.getLogger(__name__)
 # A source-map marker in a preview page: `<!-- arena-src: <master path>#L<start>-L<end> h=<hash> -->` before a block
 # that came from those master-file lines, `<!-- arena-src: generated -->` before one the converter made (review.py)
 MARKER_RE = re.compile(r"<!-- arena-src: [^<>]*? -->")
+# ...and what one says, for the block it is before
+MARKER_PARTS_RE = re.compile(
+    r"<!-- arena-src: (?P<path>infrastructure/chapters/[A-Za-z0-9_./-]+\.py)#L(?P<start>\d+)-L(?P<end>\d+)"
+    r"(?: h=(?P<hash>[0-9a-f]+))? -->"
+)
 
 
 def _site():
@@ -50,13 +56,28 @@ def raw_url(pr: int, path: str) -> str:
     return f"{base.rstrip('/')}/pr-{pr}/{path}"
 
 
+def fetch_text(pr: int, path: str) -> str:
+    """
+    A file of a PR preview. With PR_PREVIEW_DIR set, previews are read from that directory on this machine instead
+    (laid out as the `pr-preview` branch is, pr-<N>/...): a preview built here, for an audit (audit.py).
+    """
+    local = os.environ.get("PR_PREVIEW_DIR")
+    if not local:
+        return _site()._fetch_text(raw_url(pr, path))
+    base = Path(local).resolve() / f"pr-{pr}"
+    file = (base / path).resolve()
+    if not file.is_relative_to(base) or not file.is_file():
+        raise Http404(f"Not in the preview of PR #{pr}: {path}")
+    return file.read_text(encoding="utf-8")
+
+
 def get_preview(pr: int) -> dict:
     """
     Load a PR preview's manifest (pr-<N>/preview.json) and return the template
     context describing it. Raises Http404 if there is no preview for this PR.
     """
     try:
-        manifest = json.loads(_site()._fetch_text(raw_url(pr, "preview.json")))
+        manifest = json.loads(fetch_text(pr, "preview.json"))
     except (requests.RequestException, ValueError) as exc:
         raise Http404(f"No preview for PR #{pr}") from exc
     if not isinstance(manifest, dict):
@@ -106,7 +127,7 @@ def chapters(preview: dict) -> dict | None:
     from .. import chapters as site_chapters
 
     try:
-        text = _site()._fetch_text(raw_url(preview["pr"], CONFIG_PATH))
+        text = fetch_text(preview["pr"], CONFIG_PATH)
     except (Http404, requests.RequestException) as e:
         logger.warning("Preview: PR #%s lists a config.yaml that can't be read: %s", preview["pr"], e)
         return None
@@ -200,7 +221,7 @@ def fetch_content(md_path: str, preview: dict) -> str:
     """
     site = _site()
     if md_path in preview["pages"]:
-        text = site._fetch_text(raw_url(preview["pr"], md_path))
+        text = fetch_text(preview["pr"], md_path)
     else:
         text = site._fetch_content(md_path)
     return colab_links(text, preview)
@@ -257,7 +278,7 @@ def parse_subsections(text: str, section: dict, preview: dict, prepare=lambda te
     if path not in preview.get("source_maps", []) or not path.endswith(".md"):
         return plain
     try:
-        marked_text = prepare(colab_links(site._fetch_text(raw_url(preview["pr"], path[:-3] + ".srcmap.md")), preview))
+        marked_text = prepare(colab_links(fetch_text(preview["pr"], path[:-3] + ".srcmap.md"), preview))
     except (Http404, requests.RequestException) as e:
         logger.warning("Preview: no source map for '%s': %s", path, e)
         return plain

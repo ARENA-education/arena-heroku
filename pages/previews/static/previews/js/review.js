@@ -29,6 +29,10 @@
   var MARKER = /^\s*arena-src: (?:(generated)|(infrastructure\/chapters\/[A-Za-z0-9_.\/-]+\.py)#L(\d+)-L(\d+)(?: h=([0-9a-f]+))?)\s*$/;
   var MASTER_PATH = /^infrastructure\/chapters\/([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*master_[A-Za-z0-9_.-]+\.py$/;  // as review.py's
   var DRAFT_KEY = "arena-review-draft:pr-" + config.pr;
+  // An audit on your own machine (audit.py): the preview's edits are the master files of a checkout, as they
+  // differ from the pull request's commit. The site reads them from the files and writes them there; only
+  // comments are a draft in this browser.
+  var audit = config.audit || null;
   var root = document.documentElement;
 
   // ------------------------------------------------------------------ small helpers
@@ -83,16 +87,25 @@
   }
   function newId() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
   function loadDraft() {
+    var d = cleanDraft(null);
     try {
-      return cleanDraft(JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"));
+      d = cleanDraft(JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"));
     } catch (e) { /* corrupt: start again */ }
-    return cleanDraft(null);
+    if (audit) d.items = d.items.filter(function (i) { return i.kind === "comment"; });
+    return d;
+  }
+  // What goes in this browser's storage: the draft, without the edits that are a checkout's files
+  function stored() {
+    if (!audit) return JSON.stringify(draft);
+    return JSON.stringify({
+      items: draft.items.filter(function (i) { return !i.file; }), summary: draft.summary, submittedAt: draft.submittedAt,
+    });
   }
   var lastSaved = null;  // the draft as this tab last wrote (or read) it
   var draft = loadDraft();
   try { lastSaved = localStorage.getItem(DRAFT_KEY); } catch (e) { /* storage off */ }
   function persist() {
-    var text = JSON.stringify(draft);
+    var text = stored();
     if (text === lastSaved) return;
     lastSaved = text;
     try { localStorage.setItem(DRAFT_KEY, text); } catch (e) { /* storage full or off */ }
@@ -100,6 +113,60 @@
   function saveDraft() {
     persist();
     renderBar();
+  }
+
+  // ------------------------------------------------------------------ an audit: the checkout's edits
+  var auditState = { items: [], problems: [], others: [], version: null };
+  var auditDown = false;   // the site on this machine isn't answering
+  var auditAsked = 0, auditTaken = 0;  // answers are taken in the order they were asked for
+  function takeAudit(state, asked) {
+    if (!state || state.same || !state.version) return;
+    if (asked) {
+      if (asked < auditTaken) return;
+      auditTaken = asked;
+    }
+    var flipped = {};
+    draft.items.forEach(function (i) { if (i.file && i.showOriginal) flipped[i.id] = true; });
+    auditState = state;
+    var files = (state.items || []).map(function (i) {
+      i.file = true;
+      if (flipped[i.id]) i.showOriginal = true;
+      return i;
+    });
+    draft.items = draft.items.filter(function (i) { return !i.file; }).concat(files);
+    renderCards();
+  }
+  // Ask the site to change a file of the checkout. Its answer is the checkout's edits as they are afterwards;
+  // a refusal (the file isn't as this page took it to be) comes with them too, and says why.
+  function auditPost(body) {
+    var asked = ++auditAsked;
+    return fetch(audit.url, {
+      method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json", "X-Audit-Token": audit.token },
+      body: JSON.stringify(body),
+    }).then(function (r) {
+      return r.text().then(function (text) {
+        var said = null;
+        try { said = JSON.parse(text); } catch (e) { /* a refusal in plain words */ }
+        if (said) takeAudit(said, asked);
+        if (!r.ok) throw new Error((said && said.error) || text || "HTTP " + r.status);
+        return null;  // (taken already)
+      });
+    }, function () { throw new Error("The site on this machine isn't answering: is the audit still running?"); });
+  }
+  var auditPolling = false;
+  function pollAudit() {
+    if (auditPolling || document.hidden) return;
+    auditPolling = true;
+    var asked = ++auditAsked;
+    fetch(audit.url + "?v=" + encodeURIComponent(auditState.version || ""), { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function (state) {
+        if (auditDown) { auditDown = false; renderBar(); }
+        takeAudit(state, asked);
+      })
+      .catch(function () { if (!auditDown) { auditDown = true; renderBar(); } })
+      .then(function () { auditPolling = false; });
   }
 
   // ------------------------------------------------------------------ cells: the article's blocks, by master cell
@@ -437,9 +504,14 @@
     var hint = el("span", "rv-hint", "⌘/Ctrl + Enter to add");
     var cancel = el("button", "rv-btn", "Cancel");
     cancel.type = "button";
-    var add = el("button", "rv-btn rv-btn-primary", existing ? "Update" : "Add to review");
+    var toFile = !!audit && inPlace;  // an edit in an audit is saved to the checkout's file
+    var add = el("button", "rv-btn rv-btn-primary", toFile ? "Save to file" : existing ? "Update" : "Add to review");
     add.type = "button";
     add.title = "⌘/Ctrl + Enter";
+    if (toFile) {  // (a file has nowhere to keep a reason)
+      body.hidden = true;
+      add.title = "Writes this part into the master file in your checkout (" + audit.worktree + ") · ⌘/Ctrl + Enter";
+    }
     if (!inPlace) actions.appendChild(hint);
     actions.appendChild(cancel);
     actions.appendChild(add);
@@ -614,9 +686,24 @@
         // What it replaces, and how it renders: to show it in place, and to find its lines again after the PR moves
         item.original = original;
         item.cellType = source && source.cell_type || "markdown";
-        if (original !== null && item.replacement === original.replace(/\s+$/, "")) {
+        if (original !== null && item.replacement === original.replace(/\s+$/, "") && !(toFile && existing)) {
           error.textContent = "You haven't changed the text yet.";
           show("edit");
+          return;
+        }
+        if (toFile) {
+          add.disabled = true;
+          auditPost({
+            action: "set", path: cell.path, start: cell.start, end: cell.end, replacement: item.replacement,
+            was: existing && !existing.raw ? existing.replacement : original,
+          }).then(function () {
+            card.remove();
+            stopEditing();
+            renderCards();
+          }).catch(function (err) {
+            add.disabled = false;
+            error.textContent = err.message;
+          });
           return;
         }
       } else if (!item.body) {
@@ -673,7 +760,7 @@
     if (item.original == null || !window.arenaReviewEditor) return el("pre", "rv-suggestion", item.replacement);
     var view = window.arenaReviewEditor.diffView({
       original: item.original, text: item.replacement, mode: item.cellType === "code" ? "python" : "markdown",
-      firstLine: item.start, context: changesOnly ? 3 : "all",
+      firstLine: item.firstLine || item.start, context: changesOnly ? 3 : "all",
     });
     if (changesOnly) view.classList.add("rv-ed-folded");
     return resizable(view);
@@ -682,8 +769,10 @@
     var card = el("div", "rv-card rv-pending");
     card.setAttribute("data-rv-item", item.id);
     var head = el("div", "rv-card-head");
-    head.appendChild(el("span", "rv-chip " + (item.conflict ? "rv-chip-conflict" : "rv-chip-pending"), item.conflict ? "Conflict" : "Pending"));
-    head.appendChild(el("span", "rv-card-title", item.kind === "suggestion" ? "Your edit" : "Your comment"));
+    head.appendChild(el("span", "rv-chip " + (item.conflict ? "rv-chip-conflict" : "rv-chip-pending"),
+      item.conflict ? "Conflict" : item.file ? "In your checkout" : "Pending"));
+    head.appendChild(el("span", "rv-card-title", item.raw ? fileName(item.path) + " · " + item.what
+      : item.kind === "suggestion" ? "Your edit" : "Your comment"));
     var inPlace = shownInPlace(item);
     if (inPlace) {
       var flip = el("button", "rv-link", item.showOriginal ? "Show my edit" : "Show original");
@@ -716,11 +805,14 @@
       if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { prompt("Copy this:", text); });
       else prompt("Copy this:", text);
     });
-    var del = el("button", "rv-link rv-link-danger", "Delete");
+    var del = el("button", "rv-link rv-link-danger", item.file ? "Revert" : "Delete");
     del.type = "button";
+    if (item.file) del.title = "Puts this back as the pull request has it, in the file in your checkout";
     var tools = el("span", "rv-card-tools");
-    tools.appendChild(edit);
-    tools.appendChild(copy);
+    if (!item.raw) {
+      tools.appendChild(edit);
+      tools.appendChild(copy);
+    }
     tools.appendChild(del);
     head.appendChild(tools);
     card.appendChild(head);
@@ -729,7 +821,14 @@
       card.appendChild(el("div", "rv-error", "The pull request has changed this part since you made your edit. " +
         "Click Edit: you'll edit the pull request's current text, with your earlier version beside it to copy from. Or delete your edit."));
     }
-    if (item.kind === "suggestion" && item.replacement != null) {
+    if (item.raw) {
+      // A change to the file that isn't one block's (a cell's header lines, two blocks at once, a new cell): shown
+      // as the file's lines. It can be taken back here, and edited in the file.
+      card.classList.add("rv-raw");
+      card.appendChild(el("div", "rv-panel-small", "This change isn't to one part of the page, so it is shown as the " +
+        "file's lines (from line " + item.firstLine + "). Edit it in the file."));
+      card.appendChild(editView(item));
+    } else if (item.kind === "suggestion" && item.replacement != null) {
       if (inPlace) {
         var src = el("details", "rv-source");
         src.appendChild(el("summary", null, item.replacement === "" ? "Your edit removes this part · what it was"
@@ -747,6 +846,14 @@
       openComposer(cell, item.kind, item.quote || "", item);
     });
     del.addEventListener("click", function () {
+      if (item.file) {
+        if (!confirm("Put this back as the pull request has it? Your change to " + fileName(item.path) + " is discarded.")) return;
+        del.disabled = true;
+        auditPost(item.raw ? { action: "revert", path: item.path, op: item.op }
+          : { action: "revert", path: item.path, start: item.start, end: item.end })
+          .catch(function (err) { del.disabled = false; toast(err.message); });
+        return;
+      }
       draft.items = draft.items.filter(function (i) { return i !== item; });
       saveDraft();
       card.remove();
@@ -1052,12 +1159,19 @@
 
   // An edit is shown in place of its block: prose as it will read (the site renders it), a code cell as its source
   function shownInPlace(item) {
-    return item.kind === "suggestion" && showEdits && !item.conflict && !item.partial &&
+    return item.kind === "suggestion" && showEdits && !item.conflict && !item.partial && !item.raw &&
       (item.cellType !== "code" || (item.original != null && !!window.arenaReviewEditor));
   }
   var highlighted = {};  // item id -> {key, html}: the edit with its changes marked, worked out once
+  // An edit read from the checkout is on the block the site says: its lines are this preview's
+  function fileCell(item) {
+    for (var i = 0; i < cells.length; i++) {
+      if (cells[i].path === item.path && cells[i].start === item.start && cells[i].end === item.end) return cells[i];
+    }
+    return null;
+  }
   function renderItem(item) {
-      var cell = placeItem(item);
+      var cell = item.file ? fileCell(item) : placeItem(item);
       if (!cell) return;
       if (shownInPlace(item) && !item.showOriginal && item.replacement === "") {
         cell.els.forEach(function (e) { e.classList.add("rv-removed"); });
@@ -1146,7 +1260,20 @@
     top.appendChild(close);
     panel.appendChild(top);
 
-    if (draft.submittedAt) {
+    if (audit) {
+      var here = el("div", "rv-panel-note rv-panel-audit");
+      here.appendChild(el("span", null, "Auditing in " + audit.worktree + ". Edits are what your master files change " +
+        "since the pull request's commit " + audit.head + ": make them here or in your editor."));
+      panel.appendChild(here);
+      if (auditDown) panel.appendChild(el("p", "rv-error", "The site on this machine isn't answering: is the audit still running? (git audit-pr " + config.pr + " starts it again.)"));
+      (auditState.problems || []).forEach(function (text) { panel.appendChild(el("p", "rv-error", text)); });
+      if ((auditState.others || []).length) {
+        var others = auditState.others;
+        panel.appendChild(el("p", "rv-panel-small", "Also changed in your checkout, and not shown on these pages: " +
+          others.slice(0, 4).map(fileName).join(", ") + (others.length > 4 ? " and " + (others.length - 4) + " more" : "") + "."));
+      }
+    }
+    if (draft.submittedAt && !audit) {
       var note = el("div", "rv-panel-note");
       note.appendChild(el("span", null, "You submitted this draft " + timeAgo(draft.submittedAt) + ". If it posted, clear it here."));
       var clear = el("button", "rv-btn", "Clear draft");
@@ -1161,9 +1288,12 @@
       help.innerHTML =
         "<p><b>Hover</b> over any part of the page to <b>comment</b> on it or <b>edit</b> it; " +
         "or <b>select text</b> to comment on just that.</p>" +
-        "<p>Your edits show on the page straight away and are kept in this browser until you commit them " +
-        "to the pull request (if you can push to it) or submit them as a review of suggestions. " +
-        "Comments go in the review.</p>";
+        (audit
+          ? "<p>An edit is saved to the master file in your checkout, as an unstaged change; and a change you make " +
+            "to a master file in your editor shows here as an edit. Comments are kept in this browser.</p>"
+          : "<p>Your edits show on the page straight away and are kept in this browser until you commit them " +
+            "to the pull request (if you can push to it) or submit them as a review of suggestions. " +
+            "Comments go in the review.</p>");
       panel.appendChild(help);
     } else {
       var list = el("ol", "rv-panel-list");
@@ -1240,7 +1370,8 @@
     copyBtn.type = "button";
     copyBtn.title = "Copies everything in this draft as text: keep it as a backup, or paste it into another browser";
     copyBtn.addEventListener("click", function () {
-      var text = JSON.stringify(draft);
+      // (in an audit: as a draft of the site's, which "Restore…" takes on the live preview too)
+      var text = audit ? JSON.stringify(sendable()) : JSON.stringify(draft);
       var done = function () { copyBtn.textContent = "Copied"; setTimeout(function () { copyBtn.textContent = "Copy my edits"; }, 1500); };
       if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { prompt("Copy this:", text); });
       else prompt("Copy this:", text);
@@ -1255,8 +1386,13 @@
         var d = cleanDraft(JSON.parse(text));
         if (!d.items.length) throw new Error("not a draft");
         var have = {}; draft.items.forEach(function (i) { have[i.id] = true; });
-        d.items.forEach(function (i) { if (!have[i.id]) draft.items.push(i); });
+        var edits = [];
+        d.items.forEach(function (i) {
+          if (audit && i.kind === "suggestion") edits.push(i);
+          else if (!have[i.id]) draft.items.push(i);
+        });
         saveDraft(); renderCards();
+        if (edits.length) restoreToFiles(edits);
       } catch (e) { alert("That isn't a copied draft."); }
     });
     backup.appendChild(copyBtn);
@@ -1266,12 +1402,37 @@
       patchBtn.type = "button";
       patchBtn.title = "Your edits as a patch file, to apply on the pull request's branch with git apply (comments aren't part of one)";
       patchBtn.addEventListener("click", function () { postForm(config.patchUrl, sendable()); });
-      backup.appendChild(patchBtn);
+      if (!audit) backup.appendChild(patchBtn);
+    }
+    if (audit) {
+      var diffLink = el("a", "rv-link", "Download as .patch");
+      diffLink.href = audit.patchUrl;
+      diffLink.title = "Everything your checkout changes since the pull request's commit (git diff " + audit.head + ")";
+      backup.appendChild(diffLink);
     }
     backup.appendChild(restoreBtn);
     panel.appendChild(backup);
 
     var actions = el("div", "rv-actions");
+    if (audit) {
+      // Nothing is posted from an audit: the edits are files, to commit; a file's edits are never thrown away here
+      if (n > nEdits) {
+        var drop = el("button", "rv-btn rv-btn-quiet", "Discard comments");
+        drop.type = "button";
+        drop.addEventListener("click", function () {
+          if (!confirm("Discard your " + (n - nEdits) + " pending comments? (Your files are left as they are.)")) return;
+          draft.items = draft.items.filter(function (i) { return i.file; });
+          saveDraft();
+          renderCards();
+        });
+        actions.appendChild(drop);
+      }
+      panel.appendChild(el("p", "rv-panel-small", "To send these to the pull request: commit and push your files' " +
+        "changes (after git audit-done), or use \u201cCopy my edits\u201d and \u201cRestore…\u201d on the live preview " +
+        "to post them as suggestions and comments."));
+      panel.appendChild(actions);
+      return;
+    }
     if (n) {
       var discard = el("button", "rv-btn rv-btn-quiet", "Discard all");
       discard.type = "button";
@@ -1310,6 +1471,26 @@
   }
   function onThisPage(item) {
     return !!(article && article.querySelector('[data-rv-item="' + item.id + '"]'));
+  }
+
+  // A pasted draft's edits, in an audit: each is written to its file, one after another. One whose part isn't in
+  // this preview as it was (the draft is of another commit) is left out, and said.
+  function restoreToFiles(edits) {
+    var failed = 0, at = 0;
+    function next() {
+      if (at >= edits.length) {
+        toast(failed ? (edits.length - failed) + " of the " + edits.length + " edits were written to your files. " + failed +
+          " couldn't be: the part isn't in this preview as it was when the edit was made, or your checkout has changed it already."
+          : edits.length + " edit" + (edits.length === 1 ? " was" : "s were") + " written to your files.");
+        return;
+      }
+      var i = edits[at++];
+      auditPost({
+        action: "set", path: i.path, start: i.start, end: i.end, hash: i.hash || "", was: i.original,
+        replacement: i.replacement || "",
+      }).catch(function () { failed++; }).then(next);
+    }
+    next();
   }
 
   function postForm(url, payload) {
@@ -1363,7 +1544,7 @@
   function sendable() {
     return {
       summary: draft.summary || "",
-      items: draft.items.map(function (i) {
+      items: draft.items.filter(function (i) { return !i.raw; }).map(function (i) {
         // With what its block was (hash, original): the site places it by that, not by line numbers that may be
         // from before the pull request's last push
         var o = { kind: i.kind, path: i.path, start: i.start, end: i.end };
@@ -1416,12 +1597,20 @@
   var area = document.getElementById("content-area");
   if (area) observer.observe(area, { childList: true, subtree: true });
   document.addEventListener("arena:content-rendered", function () { setTimeout(refresh, 0); });
+  if (audit) {
+    // The checkout's files are read again every second, while this tab is in view
+    setInterval(pollAudit, 1000);
+    document.addEventListener("visibilitychange", pollAudit);
+    pollAudit();
+  }
   window.addEventListener("storage", function (ev) {
     // Another tab changed the draft. Ignore it unless the draft is really different, so two open tabs
     // can't keep waking each other up
-    if (ev.key !== DRAFT_KEY || ev.newValue === lastSaved || ev.newValue === JSON.stringify(draft)) return;
+    if (ev.key !== DRAFT_KEY || ev.newValue === lastSaved || ev.newValue === stored()) return;
     lastSaved = ev.newValue;
+    var files = draft.items.filter(function (i) { return i.file; });
     draft = loadDraft();
+    draft.items = draft.items.concat(files);
     renderCards();
     renderBar();
   });
