@@ -1110,9 +1110,9 @@ html.diff-unsync .diff-col-head {
 .rv-merge-note { margin: 6px 0; font-size: 0.8125rem; }
 .rv-merge-act { margin-left: 6px; padding: 2px 10px; font-size: 0.75rem; }
 
-.rv-ed-line.rv-ed-conf-mark { background: var(--rv-conf-mark); font-weight: 600; }
-.rv-ed-line.rv-ed-conf-theirs { background: var(--rv-conf-theirs); }
-.rv-ed-line.rv-ed-conf-mine { background: var(--rv-conf-mine); }
+.rv-ed .rv-ed-line.rv-ed-conf-mark { background: var(--rv-conf-mark); font-weight: 600; }
+.rv-ed .rv-ed-line.rv-ed-conf-theirs { background: var(--rv-conf-theirs); }
+.rv-ed .rv-ed-line.rv-ed-conf-mine { background: var(--rv-conf-mine); }
 .rv-ed-num.rv-ed-conf-mark, .rv-ed-num.rv-ed-conf-theirs, .rv-ed-num.rv-ed-conf-mine { box-shadow: inset 3px 0 0 #64748b; }
 .rv-ed-num.rv-ed-conf-theirs { box-shadow: inset 3px 0 0 #3b82f6; }
 .rv-ed-num.rv-ed-conf-mine { box-shadow: inset 3px 0 0 #16a34a; }
