@@ -492,6 +492,12 @@ def _slugify(text: str) -> str:
     return slug
 
 
+def _subsection_id(index: int, title: str) -> str:
+    """The id of a page's subsection, as its address has it: "intro" for the first part of the page, and for the
+    others their title as a slug. `index` counts the parts between === NEW CHAPTER === lines, empty ones too."""
+    return "intro" if index == 0 else (_slugify(title) or f"section-{index}")
+
+
 def _parse_subsections(markdown_text: str) -> list[dict]:
     """
     Parse a markdown file into sub-sections based on the === NEW CHAPTER === delimiter.
@@ -519,13 +525,8 @@ def _parse_subsections(markdown_text: str) -> list[dict]:
         rendered_html = _render_markdown(part)
         headers = _extract_headers_from_html(rendered_html)
 
-        # Create a slug for the subsection
-        if i == 0:
-            slug = "intro"
-            display_title = "Introduction"  # Always show "Introduction" for first subsection
-        else:
-            slug = _slugify(title) or f"section-{i}"
-            display_title = title
+        slug = _subsection_id(i, title)
+        display_title = "Introduction" if i == 0 else title  # Always show "Introduction" for first subsection
 
         subsections.append(
             {

@@ -772,6 +772,10 @@ html.diff-unsync .diff-col-head {
 
 .rv-panel-item:hover { background: var(--color-surface-hover); }
 
+/* An edit on another page of the preview: a click goes there */
+.rv-panel-elsewhere .rv-panel-file::after { content: " \2197"; color: var(--color-text-muted); }
+.rv-panel-going { opacity: 0.6; cursor: progress; }
+
 .rv-panel-kind {
     grid-row: span 2;
     align-self: start;
