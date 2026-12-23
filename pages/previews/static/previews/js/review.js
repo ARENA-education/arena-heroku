@@ -296,6 +296,7 @@
   var hovered = null;
 
   function setHover(cell) {
+    stay();
     if (hovered === cell) return;
     if (hovered) hovered.els.forEach(function (e) { e.classList.remove("rv-hover"); });
     hovered = cell;
@@ -306,21 +307,37 @@
   function placeToolbar(cell) {
     if (!article) return;
     if (toolbar.parentNode !== article) article.appendChild(toolbar);
-    // Sits on the top edge of the block, at its right, in the gap above it rather than over its text
-    toolbar.style.top = Math.max(0, cell.els[0].offsetTop) + "px";
+    // Sits on the top edge of the block, at its right, in the gap above it rather than over its text. The edge is
+    // that of the first element with any height: a display equation's block starts with an empty paragraph, some
+    // pixels above the equation, and a toolbar hung from that can't be reached from the equation.
+    var first = cell.els[0];
+    for (var i = 0; i < cell.els.length; i++) {
+      if (cell.els[i].offsetHeight) { first = cell.els[i]; break; }
+    }
+    toolbar.style.top = Math.max(0, first.offsetTop) + "px";
     toolbar.classList.add("rv-visible");
+  }
+  // The pointer over nothing of a block (a margin, the strip between a block and its toolbar): the toolbar stays a
+  // moment, so that it can be reached across it
+  var leaving = null;
+  function stay() {
+    if (leaving) { clearTimeout(leaving); leaving = null; }
+  }
+  function leaveSoon() {
+    if (leaving || !hovered) return;
+    leaving = setTimeout(function () { leaving = null; setHover(null); }, 350);
   }
 
   document.addEventListener("mouseover", function (ev) {
     if (!article) return;
-    if (toolbar.contains(ev.target)) return;
+    if (toolbar.contains(ev.target)) { stay(); return; }
     if (selBubble.classList.contains("rv-visible")) return;
     var block = ev.target.closest && ev.target.closest("[data-rv-cell]");
     // (a block that one of your edits removes is changed from that edit's card, not edited again)
     if (block && article.contains(block) && !ev.target.closest(".rv-card") && !block.classList.contains("rv-removed")) {
       setHover(cells[+block.getAttribute("data-rv-cell")] || null);
     } else if (!ev.target.closest || (!ev.target.closest(".rv-toolbar") && !ev.target.closest(".rv-card"))) {
-      setHover(null);
+      leaveSoon();
     }
   });
   btnComment.addEventListener("click", function () { if (hovered) openComposer(hovered, "comment", ""); });
@@ -961,11 +978,14 @@
     head.appendChild(tools);
     card.appendChild(head);
     if (item.quote) card.appendChild(el("blockquote", "rv-quote", item.quote));
+<<<<<<< HEAD
     if (item.site && inPlace && item.cellType === "code" && !item.showOriginal) {
       var seen = siteView(item, cell);
       if (seen.error) card.appendChild(el("div", "rv-error", "This can't be shown as on the website: " + seen.error));
       else if (seen.html == null) card.appendChild(el("div", "rv-merge-note", "Building it as the website will show it\u2026 (the first time takes a few seconds)"));
     }
+=======
+>>>>>>> 2b29fa015d4c10d1ce56fd90770874e5789ff9d9
     if (item.applied) {
       card.appendChild(el("div", "rv-applied", "The pull request now has this change, so there is nothing left to post. Clear it."));
     } else if (item.conflict && item.merge) {

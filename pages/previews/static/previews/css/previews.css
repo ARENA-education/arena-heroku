@@ -1110,10 +1110,13 @@ html.diff-unsync .diff-col-head {
 .rv-merge-note { margin: 6px 0; font-size: 0.8125rem; }
 .rv-merge-act { margin-left: 6px; padding: 2px 10px; font-size: 0.75rem; }
 
+<<<<<<< HEAD
 /* A code edit shown as the website will show it (the converter's output, rendered as a page is) */
 .rv-edited-site { padding: 0; border: 0; background: none; }
 .rv-edited-site > :first-child { margin-top: 0; }
 
+=======
+>>>>>>> 2b29fa015d4c10d1ce56fd90770874e5789ff9d9
 .rv-ed .rv-ed-line.rv-ed-conf-mark { background: var(--rv-conf-mark); font-weight: 600; }
 .rv-ed .rv-ed-line.rv-ed-conf-theirs { background: var(--rv-conf-theirs); }
 .rv-ed .rv-ed-line.rv-ed-conf-mine { background: var(--rv-conf-mine); }
@@ -1399,3 +1402,118 @@ html.diff-unsync .diff-col-head {
 .rv-panel-backup a.rv-link { text-decoration: none; }
 .rv-panel-backup a.rv-link:hover { text-decoration: underline; }
 .rv-raw .rv-panel-small { margin: 0 0 6px; }
+
+
+/* ---------------------------------------------------------------------------------------------------------------
+   The banner's status (is this page of the pull request's latest commit?) and its fold button
+   --------------------------------------------------------------------------------------------------------------- */
+.preview-banner { padding-right: 44px; padding-left: 44px; }  /* (room for the fold button, the text still centred) */
+
+.preview-banner-short { display: none; font-weight: 600; font-size: 0.75rem; }
+
+.preview-banner-fold {
+    position: absolute;
+    top: 6px;
+    right: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid rgba(69, 26, 3, 0.35);
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.35);
+    color: inherit;
+    cursor: pointer;
+}
+.preview-banner-fold:hover { background: rgba(255, 255, 255, 0.65); }
+.preview-banner-fold svg { transition: transform 0.15s; }
+
+/* Folded: a thin strip, with what can't be missed (it is a preview; whether it is the latest) */
+.preview-banner-folded {
+    padding-top: 2px;
+    padding-bottom: 2px;
+    gap: 0 var(--spacing-md);
+    cursor: pointer;
+}
+.preview-banner-folded .preview-banner-title,
+.preview-banner-folded .preview-banner-links,
+.preview-banner-folded .preview-banner-controls,
+.preview-banner-folded .rv-banner-hint { display: none; }
+.preview-banner-folded .preview-banner-short { display: inline; }
+.preview-banner-folded .preview-banner-fold { top: 2px; width: 20px; height: 18px; border-color: transparent; background: none; }
+.preview-banner-folded .preview-banner-fold svg { transform: rotate(180deg); }
+
+.preview-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.5);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.35;
+    text-align: left;
+}
+.preview-status[hidden] { display: none; }
+.preview-status-brief { display: none; }
+.preview-banner-folded .preview-status { padding: 0 8px; }
+.preview-banner-folded .preview-status-full { display: none; }
+.preview-banner-folded .preview-status-brief { display: inline; }
+.preview-status-sha {
+    padding: 0 4px;
+    border-radius: 4px;
+    background: rgba(69, 26, 3, 0.12);
+    font: 600 0.6875rem var(--font-mono, ui-monospace, monospace);
+    color: inherit;
+}
+.preview-status-mark {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.preview-status-action {
+    flex: none;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 999px;
+    background: #fff;
+    color: #1e293b !important;
+    font: 600 0.6875rem var(--font-body);
+    line-height: 1.6;
+    text-decoration: none !important;
+    cursor: pointer;
+}
+.preview-status-action:hover { background: #f1f5f9; }
+
+/* Up to date: quiet */
+.preview-status-current .preview-status-mark { background: #15803d; }
+/* Rebuilding: a turning ring */
+.preview-status-building { background: #451a03; color: #fff; }
+.preview-status-building .preview-status-sha { background: rgba(255, 255, 255, 0.2); }
+.preview-status-building .preview-status-mark {
+    width: 10px;
+    height: 10px;
+    border: 2px solid rgba(255, 255, 255, 0.35);
+    border-top-color: #fff;
+    background: none;
+    animation: preview-status-turn 0.9s linear infinite;
+}
+@keyframes preview-status-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .preview-status-building .preview-status-mark { animation: none; } }
+/* A newer build is there to load */
+.preview-status-ready { background: #1d4ed8; color: #fff; }
+.preview-status-ready .preview-status-sha { background: rgba(255, 255, 255, 0.2); }
+/* The latest commit didn't build; the pull request can't be built */
+.preview-status-failed, .preview-status-conflict { background: #b91c1c; color: #fff; }
+.preview-status-failed .preview-status-sha, .preview-status-conflict .preview-status-sha { background: rgba(255, 255, 255, 0.2); }
+/* Behind, with nothing on the way */
+.preview-status-behind .preview-status-mark { background: #b45309; }
+/* Not known */
+.preview-status-unknown { background: none; font-weight: 500; font-style: italic; opacity: 0.8; }
+.preview-status-unknown .preview-status-mark { background: none; border: 1.5px solid currentColor; }

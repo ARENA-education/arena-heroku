@@ -1,11 +1,15 @@
-{# The banner at the top of every page of a PR preview (base.html) #}
+{% load static %}{# The banner at the top of every page of a PR preview (base.html) #}
 <!-- Shown only inside a PR preview (/pr-preview/pr-<N>/...). The diff
      controls are inert markup: static/previews/js/diff.js owns them. -->
-<div class="preview-banner" role="alert">
+<div class="preview-banner" role="alert" data-pr="{{ preview.pr }}" data-head="{{ preview.head_sha }}" data-status-url="{{ preview.base_path }}/api/status/">
   <span class="preview-banner-title">
     ⚠ Preview of pull request #{{ preview.pr }}{% if preview.title %} —
     <em title="{{ preview.title }}">{{ preview.title }}</em>{% endif %} — this is not the live site.
   </span>
+  {# What is left of the title while the bar is folded #}
+  <span class="preview-banner-short">⚠ Preview of PR #{{ preview.pr }}, not the live site</span>
+  {# Whether this page is of the pull request's latest commit (banner.js fills it in) #}
+  <span id="preview-status" class="preview-status" hidden></span>
   <span class="preview-banner-links">
     <a href="{{ preview.base_path }}/">Changed pages</a>
     <a href="/">Go to the live site&nbsp;↗</a>
@@ -17,15 +21,21 @@
     <label id="diff-hide-label" title="Fold what this PR leaves as on main; works with or without the side-by-side view"><input type="checkbox" id="diff-hide" /> hide unchanged</label>
     <span id="diff-status"></span>
   </span>
+  <button type="button" id="preview-banner-fold" class="preview-banner-fold" aria-expanded="true" title="Fold this bar away (a thin strip stays)">
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3.5 10.5 8 6l4.5 4.5"/></svg>
+  </button>
 </div>
 <script>
   // The banner is pinned (position: sticky) above the sticky nav. Its
-  // height varies (it wraps on narrow screens), so measure it and let the
-  // nav, sidebars and anchor jumps offset by it (--banner-height).
+  // height varies (it wraps on narrow screens, and it can be folded), so
+  // measure it and let the nav, sidebars and anchor jumps offset by it
+  // (--banner-height).
   (function () {
     var banner = document.querySelector(".preview-banner");
     var root = document.documentElement;
     root.classList.add("arena-preview");
+    // Folded or not is remembered, and set before the page is painted
+    try { if (localStorage.getItem("arena-preview-banner-folded") === "1") banner.classList.add("preview-banner-folded"); } catch (e) { /* storage off */ }
     var set = function () {
       root.style.setProperty("--banner-height", banner.offsetHeight + "px");
     };
@@ -34,3 +44,4 @@
     else window.addEventListener("resize", set);
   })();
 </script>
+<script src="{% static 'previews/js/banner.js' %}"></script>
