@@ -132,6 +132,7 @@ class SiteStatusTests(SimpleTestCase):
     def setUp(self):
         status._site_answers.clear()
         status._site_unknown.update(at=0.0, why="")
+        status._first_seen.clear()
 
     def said(self, running=RUNNING, main=LATEST, merged=120, compared="ahead", ahead=2):
         asked = []
@@ -206,40 +207,101 @@ class SiteStatusTests(SimpleTestCase):
             self.assertTrue(sent.args[0].endswith("/repos/ARENA-education/arena-heroku/commits/main"))
             self.assertNotIn("Authorization", sent.kwargs["headers"])
 
+    def nothing(self, code=403):
+        """GitHub saying nothing useful to a question without a token either, by its API or to git."""
+        return mock.patch.object(status.requests, "get", side_effect=self.refusing(code))
+
     def test_when_github_wont_say_the_commit_is_still_given_with_why(self):
         with mock.patch.object(status, "get_build_info", return_value={"commit": RUNNING}), \
              mock.patch.dict("os.environ", {"GH_TOKEN": "for-the-content-repo"}), \
              mock.patch.object(review, "_github_get", side_effect=self.refusing(403)) as with_token, \
-             mock.patch.object(status.requests, "get", side_effect=self.refusing(403)) as without, \
-             self.assertLogs(status.logger, "WARNING"):
+             self.nothing(429) as without, self.assertLogs(status.logger, "WARNING"):
             said = status.site_status(NOW)
             for _ in range(20):  # twenty tabs asking
                 again = status.site_status(NOW)
-        self.assertEqual((said["state"], said["commit"], said["main"], said["why"]), ("unknown", RUNNING, None, "GitHub answered 403"))
-        self.assertEqual((again["state"], again["why"]), ("unknown", "GitHub answered 403"))
-        self.assertEqual((with_token.call_count, without.call_count), (1, 1), "GitHub isn't asked again for a while")
+        why = "GitHub's API answered 403 with the site's token and 429 without one"
+        self.assertEqual((said["state"], said["commit"], said["main"], said["why"]), ("unknown", RUNNING, None, why))
+        self.assertEqual((again["state"], again["why"]), ("unknown", why))
+        self.assertEqual((with_token.call_count, without.call_count), (1, 2), "the API and git, once each: not again for a while")
 
     def test_without_a_token_there_is_nothing_to_leave_out(self):
         with mock.patch.object(status, "get_build_info", return_value={"commit": RUNNING}), \
              mock.patch.dict("os.environ", {"GH_TOKEN": ""}), \
              mock.patch.object(review, "_github_get", side_effect=self.refusing(403)), \
-             mock.patch.object(status.requests, "get") as get, self.assertLogs(status.logger, "WARNING"):
+             self.nothing() as get, self.assertLogs(status.logger, "WARNING"):
             said = status.site_status(NOW)
-        self.assertEqual((said["state"], said["why"], get.call_count), ("unknown", "GitHub answered 403", 0))
+        self.assertEqual((said["state"], said["why"]), ("unknown", "GitHub's API answered 403"))
+        self.assertEqual([call.args[0] for call in get.call_args_list], ["https://github.com/ARENA-education/arena-heroku.git/info/refs"],
+                         "the API isn't asked a second time; git is")
 
     def test_after_a_while_it_asks_again(self):
         with mock.patch.object(status, "get_build_info", return_value={"commit": LATEST}), \
-             mock.patch.object(review, "_github_get", side_effect=requests.ConnectionError("down")), self.assertLogs(status.logger, "WARNING"):
+             mock.patch.object(review, "_github_get", side_effect=requests.ConnectionError("down")), \
+             mock.patch.object(status.requests, "get", side_effect=requests.ConnectionError("down")), self.assertLogs(status.logger, "WARNING"):
             said = status.site_status(NOW)
-        self.assertEqual((said["state"], said["why"]), ("unknown", "no answer from GitHub (ConnectionError)"))
+        self.assertEqual((said["state"], said["why"]), ("unknown", "no answer from GitHub's API (ConnectionError)"))
         status._site_unknown["at"] -= status._keep_site() + 1
         self.assertEqual(self.said(running=LATEST)["state"], "current")
+
+    # ---- when the API won't say, git does: the branches a fetch begins with, which need no token
+    def by_git(self, main, running=RUNNING, calls=1):
+        """site_status() with the API refusing the token (403) and those without one (429), and git saying `main`."""
+        advert = (b"001e# service=git-upload-pack\n0000" +
+                  b"0153" + b"9" * 40 + b" HEAD\x00multi_ack thin-pack side-band symref=HEAD:refs/heads/main agent=git/github\n" +
+                  b"0040" + b"8" * 40 + b" refs/heads/main2\n" +
+                  b"003f" + main.encode() + b" refs/heads/main\n" +
+                  b"0046" + b"7" * 40 + b" refs/heads/maintenance\n" +
+                  b"0044" + b"6" * 40 + b" refs/pull/1/head\n0000")
+        asked = []
+
+        def get(url, **kwargs):
+            asked.append(url)
+            if url.endswith(".git/info/refs"):
+                self.assertEqual(kwargs["params"], {"service": "git-upload-pack"})
+                self.assertNotIn("headers", kwargs, "no token goes with it")
+                return mock.Mock(status_code=200, content=advert)
+            raise self.refusing(429)
+
+        with mock.patch.object(status, "get_build_info", return_value={"commit": running}), \
+             mock.patch.dict("os.environ", {"GH_TOKEN": "for-the-content-repo"}), \
+             mock.patch.object(review, "_github_get", side_effect=self.refusing(403)), \
+             mock.patch.object(status.requests, "get", side_effect=get):
+            said = [status.site_status(NOW) for _ in range(calls)]
+        self.asked = asked
+        return said[-1]
+
+    def test_when_the_api_wont_say_git_says_the_site_is_up_to_date(self):
+        with self.assertLogs(status.logger, "WARNING"):
+            said = self.by_git(main=RUNNING, calls=20)
+        self.assertEqual((said["state"], said["commit"], said["main"]), ("current", RUNNING, RUNNING))
+        self.assertEqual(said["api"], "GitHub's API answered 403 with the site's token and 429 without one", "and how the API failed is still told")
+        self.assertNotIn("why", said)
+        self.assertEqual(self.asked, ["https://api.github.com/repos/ARENA-education/arena-heroku/commits/main",
+                                      "https://github.com/ARENA-education/arena-heroku.git/info/refs"], "each asked once, for twenty tabs")
+
+    def test_by_git_a_newer_main_is_being_deployed_and_then_isnt(self):
+        with self.assertLogs(status.logger, "WARNING"):
+            said = self.by_git(main=LATEST)
+        self.assertEqual((said["state"], said["main"], said["since"], said["behind"]), ("deploying", LATEST, None, None),
+                         "main moved, as far as this process has seen, just now: Heroku is releasing it")
+        status._first_seen[LATEST] -= status.DEPLOYING + 1
+        said = self.by_git(main=LATEST)
+        self.assertEqual((said["state"], said["main"]), ("behind", LATEST), "ten minutes on and still not what runs")
+
+    def test_gits_list_is_read_for_the_branch_itself(self):
+        """(main2 and maintenance are other branches, and HEAD's line names main without being its line)"""
+        with self.assertLogs(status.logger, "WARNING"):
+            self.assertEqual(self.by_git(main=LATEST)["main"], LATEST)
+        status._site_answers.clear()
+        with mock.patch.object(status.requests, "get", return_value=mock.Mock(status_code=200, content=b"0000")):
+            self.assertIsNone(status._main_by_git(), "a list without the branch: not known")
 
     def test_not_known(self):
         self.assertEqual(self.said(running=None)["state"], "unknown")
         self.assertEqual(self.asked, [], "nothing to ask about")
         with mock.patch.object(status, "get_build_info", return_value={"commit": RUNNING}), \
-             mock.patch.object(review, "_github_get", side_effect=requests.ConnectionError("down")), self.assertLogs(status.logger, "WARNING"):
+             mock.patch.object(review, "_github_get", side_effect=requests.ConnectionError("down")), \
+             mock.patch.object(status.requests, "get", side_effect=requests.ConnectionError("down")), self.assertLogs(status.logger, "WARNING"):
             self.assertEqual(status.site_status(NOW)["state"], "unknown")
 
     @override_settings(STORAGES=PLAIN_STATIC)
