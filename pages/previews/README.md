@@ -187,11 +187,19 @@ tab opened before a deploy still runs the older scripts:
 The site's commit is the one in the home page's footer (`build_info.py`), and
 main's is asked of GitHub in the same status call (`site_status`) and kept a
 minute (15 minutes without `GH_TOKEN`, when GitHub's 60 questions an hour are
-for the pull requests). When GitHub doesn't answer, the bar names the running
-commit alone. The repository is public, so if GitHub refuses the site's token
-there (one made for the content repo only), the question is asked again
-without it; and after a question that got no answer, GitHub isn't asked again
-for that long.
+for the pull requests). The repository is public, so if GitHub refuses the
+site's token there (one made for the content repo only), the question is asked
+again without it.
+
+If the API still won't say (from Heroku's shared addresses a question without
+a token is usually answered 429), main is asked of git instead: the list of
+branches a fetch begins with (`<repo>.git/info/refs`, `_main_by_git`), which
+needs no token and isn't counted against the API's allowance. That tells "up
+to date" from not. How far behind and since when are then unknown, and
+"deploying" is the first ten minutes after the site first saw that commit of
+main. The status API's `site.api` says how the API failed. With neither, the
+bar names the running commit alone ("couldn't check main"), and after a
+question that got no answer GitHub isn't asked again for that long.
 
 The chevron at the bar's right folds it to a thin strip, which keeps "Preview
 of PR #N, not the live site" and the status in a few words; a click on the
