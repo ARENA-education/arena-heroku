@@ -129,6 +129,10 @@ RUNNING, LATEST = "c" * 40, "d" * 40
 class SiteStatusTests(SimpleTestCase):
     """Which commit of the site is running, and whether it is its main's latest: for the same banner."""
 
+    def setUp(self):
+        status._site_answers.clear()
+        status._site_unknown.update(at=0.0, why="")
+
     def said(self, running=RUNNING, main=LATEST, merged=120, compared="ahead", ahead=2):
         asked = []
 
@@ -180,6 +184,56 @@ class SiteStatusTests(SimpleTestCase):
                 status.site_status(NOW)
         self.assertEqual(kept, [60, 60, 900, 900])
         self.assertLessEqual(2 * 3600 / 900, 8, "without a token: at most 8 of GitHub's 60 questions an hour")
+
+    def refusing(self, code=403):
+        """GitHub refusing the site's token for this repository (a token made for the content repo alone)."""
+        return requests.HTTPError(response=mock.Mock(status_code=code))
+
+    def test_a_token_refused_for_the_sites_own_repository_is_left_out(self):
+        public = mock.Mock(status_code=200)
+        public.json.return_value = {"sha": RUNNING, "commit": {"committer": {"date": at(60)}}}
+        for code in (403, 401, 404):
+            status._site_answers.clear()
+            with mock.patch.object(status, "get_build_info", return_value={"commit": RUNNING}), \
+                 mock.patch.dict("os.environ", {"GH_TOKEN": "for-the-content-repo"}), \
+                 mock.patch.object(review, "_github_get", side_effect=self.refusing(code)), \
+                 mock.patch.object(status.requests, "get", return_value=public) as get:
+                said = status.site_status(NOW)
+                again = status.site_status(NOW)
+            self.assertEqual((said["state"], again["state"], said["main"]), ("current", "current", RUNNING), code)
+            self.assertEqual(get.call_count, 1, "and that answer is kept too")
+            sent = get.call_args
+            self.assertTrue(sent.args[0].endswith("/repos/ARENA-education/arena-heroku/commits/main"))
+            self.assertNotIn("Authorization", sent.kwargs["headers"])
+
+    def test_when_github_wont_say_the_commit_is_still_given_with_why(self):
+        with mock.patch.object(status, "get_build_info", return_value={"commit": RUNNING}), \
+             mock.patch.dict("os.environ", {"GH_TOKEN": "for-the-content-repo"}), \
+             mock.patch.object(review, "_github_get", side_effect=self.refusing(403)) as with_token, \
+             mock.patch.object(status.requests, "get", side_effect=self.refusing(403)) as without, \
+             self.assertLogs(status.logger, "WARNING"):
+            said = status.site_status(NOW)
+            for _ in range(20):  # twenty tabs asking
+                again = status.site_status(NOW)
+        self.assertEqual((said["state"], said["commit"], said["main"], said["why"]), ("unknown", RUNNING, None, "GitHub answered 403"))
+        self.assertEqual((again["state"], again["why"]), ("unknown", "GitHub answered 403"))
+        self.assertEqual((with_token.call_count, without.call_count), (1, 1), "GitHub isn't asked again for a while")
+
+    def test_without_a_token_there_is_nothing_to_leave_out(self):
+        with mock.patch.object(status, "get_build_info", return_value={"commit": RUNNING}), \
+             mock.patch.dict("os.environ", {"GH_TOKEN": ""}), \
+             mock.patch.object(review, "_github_get", side_effect=self.refusing(403)), \
+             mock.patch.object(status.requests, "get") as get, self.assertLogs(status.logger, "WARNING"):
+            said = status.site_status(NOW)
+        self.assertEqual((said["state"], said["why"], get.call_count), ("unknown", "GitHub answered 403", 0))
+
+    def test_after_a_while_it_asks_again(self):
+        with mock.patch.object(status, "get_build_info", return_value={"commit": LATEST}), \
+             mock.patch.object(review, "_github_get", side_effect=requests.ConnectionError("down")), self.assertLogs(status.logger, "WARNING"):
+            said = status.site_status(NOW)
+        self.assertEqual((said["state"], said["why"]), ("unknown", "no answer from GitHub (ConnectionError)"))
+        status._site_unknown["at"] -= status._keep_site() + 1
+        self.assertEqual(self.said(running=LATEST)["state"], "current")
 
     def test_not_known(self):
         self.assertEqual(self.said(running=None)["state"], "unknown")

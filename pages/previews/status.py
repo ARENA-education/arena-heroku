@@ -19,6 +19,7 @@ main has been deployed (`site_status`):
   behind     main has had a newer commit for a while: its release may have failed (the tests gate it), or nothing
              deploys main here
   other      the site is running a commit that isn't one of main's (a branch, a checkout with changes)
+  unknown    GitHub didn't say where main is: the banner still names the commit that is running
 and the page adds "reload": the site has been deployed since the page was loaded, so its scripts are the older ones.
 
 It asks GitHub with the site's read token (GH_TOKEN), and keeps each answer for some seconds: every open tab of a
@@ -28,6 +29,7 @@ preview asks the site twice a minute, and all of them share those answers.
 import datetime
 import logging
 import os
+import time
 
 import requests
 from django.http import Http404, JsonResponse
@@ -99,32 +101,63 @@ def status(preview: dict, now: datetime.datetime | None = None) -> dict:
     return {**said, "state": "building" if pushed is not None and pushed < STARTING else "behind"}
 
 
+_site_answers: dict[str, tuple[float, object]] = {}  # what GitHub said of this site's repository, asked without a token
+_site_unknown = {"at": 0.0, "why": ""}  # the last time it didn't say, and how
+
+
+def _ask_about_site(path: str):
+    """GitHub's answer about this site's own repository. The repository is public, and the site's token may be one
+    made for the content repository alone, which GitHub then refuses here: if it does, the question is asked once
+    more without the token."""
+    try:
+        return review._github_get(path, keep=_keep_site())
+    except requests.HTTPError as e:
+        refused = e.response is not None and e.response.status_code in (401, 403, 404)
+        if not (refused and os.environ.get("GH_TOKEN")):
+            raise
+    kept = _site_answers.get(path)
+    if kept and time.time() - kept[0] < _keep_site():
+        return kept[1]
+    resp = requests.get(f"{review.api_url()}{path}", timeout=10,
+                        headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+    resp.raise_for_status()
+    _site_answers[path] = (time.time(), resp.json())
+    return _site_answers[path][1]
+
+
 def site_status(now: datetime.datetime | None = None) -> dict:
     """The site's own state against its repository: {"state", "commit", "main", "since", "behind"} (see above).
     `commit` is what is running, `main` the branch's latest, `since` when that was committed (merged), `behind` how
-    many commits the site lacks."""
+    many commits the site lacks. With "unknown", "why" is what kept GitHub's answer from it."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     build = get_build_info()
     said = {"state": "unknown", "commit": build["commit"] if build else None, "main": None, "since": None, "behind": None}
     if not said["commit"]:
         return said
+    # After a question GitHub didn't answer, it isn't asked again for a while: every open tab asks the site twice
+    # a minute, and a site without a token has 60 questions an hour for everything
+    if time.time() - _site_unknown["at"] < _keep_site():
+        return {**said, "why": _site_unknown["why"]}
     repo = REPO_URL.removeprefix("https://github.com/")
     try:
-        head = review._github_get(f"/repos/{repo}/commits/{SITE_BRANCH}", keep=_keep_site())
+        head = _ask_about_site(f"/repos/{repo}/commits/{SITE_BRANCH}")
         main = said["main"] = head["sha"]
         if main == said["commit"]:
             return {**said, "state": "current"}
         said["since"] = head["commit"]["committer"]["date"]
         # Is main ahead of what is running (the usual: a merge not deployed yet), or is this something else?
-        compared = review._github_get(f"/repos/{repo}/compare/{said['commit']}...{main}", keep=_keep_site())
-    except requests.HTTPError as e:
-        if e.response is not None and e.response.status_code == 404:  # GitHub has no such commit: a local one
-            return {**said, "state": "other"}
-        logger.warning("site status: %s", e)
-        return said
+        try:
+            compared = _ask_about_site(f"/repos/{repo}/compare/{said['commit']}...{main}")
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:  # GitHub has no such commit: a local one
+                return {**said, "state": "other"}
+            raise
     except (requests.RequestException, KeyError, TypeError, ValueError) as e:
-        logger.warning("site status: %s", e)
-        return said
+        code = getattr(getattr(e, "response", None), "status_code", None)
+        why = f"GitHub answered {code}" if code else f"no answer from GitHub ({type(e).__name__})"
+        logger.warning("site status: %s (%s)", why, e)
+        _site_unknown.update(at=time.time(), why=why)
+        return {**said, "main": None, "since": None, "why": why}
     if compared.get("status") != "ahead":
         return {**said, "state": "other"}
     said["behind"] = compared.get("ahead_by")
