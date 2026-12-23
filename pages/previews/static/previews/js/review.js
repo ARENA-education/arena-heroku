@@ -383,10 +383,12 @@
     if (!sourceCache[key]) {
       var url = basePath + "/api/review/source/?" + new URLSearchParams({ path: cell.path, start: cell.start, end: cell.end, hash: cell.hash || "" });
       sourceCache[key] = fetch(url, { credentials: "same-origin" }).then(function (r) {
-        return r.json().then(function (j) {
-          if (!r.ok) {
-            var err = new Error(j.error || "HTTP " + r.status);
-            err.stale = !!j.stale;
+        return r.text().then(function (text) {
+          var j = null;
+          try { j = JSON.parse(text); } catch (e) { /* an error page, not an answer */ }
+          if (!r.ok || !j) {
+            var err = new Error((j && j.error) || "the site answered with an error page, HTTP " + r.status);
+            err.stale = !!(j && j.stale);
             throw err;
           }
           return j;
@@ -396,6 +398,53 @@
     }
     return sourceCache[key];
   }
+
+  // A block's lines, from the master file the page has already fetched: what the site's /api/review/source/ gives
+  // as "lines" (review.py's cell_content_range and cell_type_at), without asking it. {stale: true} if the lines
+  // the page's marker names aren't the block any more: the page is older than the preview's master file.
+  var STALE = "This page is older than the pull request's preview, which has been rebuilt since it was loaded: " +
+    "these aren't this part's lines any more.";
+  var WRAPPER_LINES = {};  // a markdown cell's wrapper lines, which aren't its text
+  ["r'''", "'''", 'r"""', '"""'].forEach(function (w) { WRAPPER_LINES[w] = 1; });
+  function localSource(cell) {
+    var lines = masters[cell.path];
+    if (!lines) return null;
+    if (cell.hash && sha1(lines.slice(cell.start - 1, cell.end).join("\n")).slice(0, cell.hash.length) !== cell.hash) return { stale: true };
+    var a = Math.max(cell.start, 1), b = Math.min(cell.end, lines.length);
+    function edge(line) { var t = line.trim(); return !t || WRAPPER_LINES[t] === 1; }
+    while (a <= b && edge(lines[a - 1])) a++;
+    while (b >= a && edge(lines[b - 1])) b--;
+    if (a > b) return null;
+    var type = "markdown";
+    for (var i = Math.min(a, lines.length) - 1; i >= 0; i--) {
+      if (lines[i].indexOf("# ! CELL TYPE: ") === 0) { type = lines[i].slice(15).trim(); break; }
+    }
+    return { local: true, lines: lines.slice(a - 1, b), merged_start: a, merged_end: b, cell_type: type, anchored: false, in_diff: false, hunks: [] };
+  }
+  // SHA-1 of a string's UTF-8 bytes, in hex (the hash a page's marker gives for its block: review.py's block_hash)
+  function sha1(text) {
+    var bytes = new TextEncoder().encode(text), n = bytes.length;
+    var words = new Uint32Array(((n + 8 >> 6) + 1) * 16);
+    for (var i = 0; i < n; i++) words[i >> 2] |= bytes[i] << (24 - (i % 4) * 8);
+    words[n >> 2] |= 0x80 << (24 - (n % 4) * 8);
+    words[words.length - 2] = Math.floor(n / 0x20000000);
+    words[words.length - 1] = (n << 3) >>> 0;
+    var h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0], w = new Uint32Array(80);
+    for (var at = 0; at < words.length; at += 16) {
+      var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+      for (var t = 0; t < 80; t++) {
+        if (t < 16) w[t] = words[at + t];
+        else { var x = w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]; w[t] = (x << 1) | (x >>> 31); }
+        var f = t < 20 ? ((b & c) | (~b & d)) + 0x5A827999 : t < 40 ? (b ^ c ^ d) + 0x6ED9EBA1
+          : t < 60 ? ((b & c) | (b & d) | (c & d)) + 0x8F1BBCDC : (b ^ c ^ d) + 0xCA62C1D6;
+        var sum = (((a << 5) | (a >>> 27)) + f + e + w[t]) | 0;
+        e = d; d = c; c = (b << 30) | (b >>> 2); b = a; a = sum;
+      }
+      h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0; h[4] = (h[4] + e) | 0;
+    }
+    return h.map(function (v) { return ("00000000" + (v >>> 0).toString(16)).slice(-8); }).join("");
+  }
+  window.arenaReviewSha1 = sha1;
 
   // The lines an edit puts in place of its block's: none, if its text is empty (as review.py's new_lines)
   function newLines(text) { return text === "" ? [] : text.split("\n"); }
@@ -418,6 +467,7 @@
     var chip = el("span", "rv-chip");
     var text = {
       loading: "Checking the PR's diff…",
+      unknown: "Couldn't check the PR's diff: it is placed when you submit",
       unchanged: "Edit the text below",
       good: kind === "suggestion" ? "✓ One-click suggestion" : "✓ Line comment on the PR",
       warn: kind === "suggestion" ? "Outside the PR's diff: posted as a change to apply by hand" : "Outside the PR's diff: posted as a file comment",
@@ -579,11 +629,13 @@
     function setChip(state) { chipSlot.innerHTML = ""; chipSlot.appendChild(whereChip(kind, state)); }
     function update() {
       if (!source) return;
-      if (!inPlace) { setChip(source.anchored && source.in_diff ? "good" : "warn"); return; }
+      var known = !source.local && !source.unchecked;  // (where the lines are in the pull request's diff)
+      if (!inPlace) { setChip(source.local ? "loading" : source.unchecked ? "unknown" : source.anchored && source.in_diff ? "good" : "warn"); return; }
       if (!ed) return;
       var oldL = source.lines, newL = newLines(ed.getValue().replace(/\s+$/, ""));
       var base = source.head_start || source.merged_start;
       if (newL.join("\n") === oldL.join("\n").replace(/\s+$/, "")) { setChip("unchanged"); }
+      else if (!known) { setChip(source.local ? "loading" : "unknown"); }
       else {
         var span = changedSpan(oldL, newL);
         setChip(source.anchored && inOneHunk(source.hunks, base + span[0], base + span[1] - 1) ? "good" : "warn");
@@ -646,7 +698,12 @@
       card.addEventListener("keyup", reveal);
       card.addEventListener("input", reveal);
     }
-    fetchSource(cell).then(function (src) {
+    // The block's text is on the page already (the master file's lines, fetched when the page loaded), so the
+    // editor opens on it at once. What the site adds a moment later is where those lines are in the pull
+    // request: for the chip, the shading of the PR's own lines, and the line numbers of the PR's file.
+    var started = false;
+    function start(src) {
+      started = true;
       source = src;
       var base = src.head_start || src.merged_start;
       where.textContent = linesLabel(base, src.head_end || src.merged_end);
@@ -665,7 +722,11 @@
           // Prose (long lines) wraps; code scrolls sideways
           wrap: !code && src.lines.some(function (l) { return l.length > 90; }),
           firstLine: base,
-          isPrLine: function (k) { return !!src.anchored && inOneHunk(src.hunks, base + k, base + k); },
+          // (of `source` as it is when asked: the pull request's diff arrives after the editor has opened)
+          isPrLine: function (k) {
+            var first = source.head_start || source.merged_start;
+            return !!source.anchored && inOneHunk(source.hunks, first + k, first + k);
+          },
           // (after each repaint, which in a very long block waits for a pause in the typing: the caret is
           // looked for among the lines as painted)
           onChange: function () { update(); reveal(); },
@@ -689,24 +750,59 @@
         ed.focus();
       }
       update();
-    }).catch(function (err) {
+    }
+    // This page was loaded before the preview was last rebuilt: its blocks' line numbers are the older build's
+    function outOfDate(message) {
       where.textContent = linesLabel(cell.start, cell.end);
       chipSlot.innerHTML = "";
-      if (err.stale) {
-        // This page was loaded before the preview was last rebuilt: its blocks' line numbers are the older build's
-        error.textContent = err.message + " ";
-        var reload = el("button", "rv-link", "Reload the page");
-        reload.type = "button";
-        reload.addEventListener("click", function () { location.reload(); });
-        error.appendChild(reload);
-        add.disabled = true;  // (a comment too: it would be put on the older build's lines)
-        if (inPlace) slot.innerHTML = "";
-        return;
+      error.textContent = message + " ";
+      var reload = el("button", "rv-link", "Reload the page");
+      reload.type = "button";
+      reload.addEventListener("click", function () { location.reload(); });
+      error.appendChild(reload);
+      add.disabled = true;  // (a comment too: it would be put on the older build's lines)
+      if (inPlace && !(ed && ed.getValue() !== opened)) { slot.innerHTML = ""; ed = null; }  // (what you have typed stays, to copy)
+    }
+    var here = null;
+    try { here = localSource(cell); } catch (e) { /* the site's answer will do */ }
+    if (here && here.stale) outOfDate(STALE);
+    else {
+      if (here) {
+        try { start(here); } catch (err) {
+          error.textContent = "Couldn't open the editor (" + err.message + ").";
+          add.disabled = true;
+        }
       }
-      error.textContent = "Couldn't load this part of the PR from GitHub (" + err.message + "). " +
-        (inPlace ? "Try again in a moment." : "You can still add the comment.");
-      if (inPlace) { add.disabled = true; slot.innerHTML = ""; }
-    });
+      fetchSource(cell).then(function (src) {
+        if (!document.contains(card)) return;
+        if (!started) { start(src); return; }
+        if (src.lines.join("\n") !== original) { outOfDate(STALE); return; }
+        // Where these lines are in the pull request
+        source = src;
+        var base = src.head_start || src.merged_start;
+        where.textContent = linesLabel(base, src.head_end || src.merged_end);
+        if (ed) {
+          ed.setFirstLine(base);
+          undoPr.hidden = !(src.anchored && src.in_diff);
+        }
+        update();
+      }).catch(function (err) {
+        if (!document.contains(card)) return;
+        if (err.stale) { outOfDate(err.message); return; }
+        if (started) {
+          // The text is here, and an edit or comment is placed by the site again when it is submitted: only the
+          // chip can't say how
+          source = Object.assign({}, source, { local: false, unchecked: true });
+          update();
+          return;
+        }
+        where.textContent = linesLabel(cell.start, cell.end);
+        chipSlot.innerHTML = "";
+        error.textContent = "Couldn't load this part of the PR from GitHub (" + err.message + "). " +
+          (inPlace ? "Try again in a moment." : "You can still add the comment.");
+        if (inPlace) { add.disabled = true; slot.innerHTML = ""; }
+      });
+    }
 
     function close() {
       card.remove();
