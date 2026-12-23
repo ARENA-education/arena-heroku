@@ -189,7 +189,18 @@ On a preview page (`static/previews/js/review.js`):
   `templates/previews/maths.html` and the hashes in the test.
 - The confirmation page has **Copy my edits**: the review as the preview
   sent it, as text, to keep or to paste into **Restore…** on a preview (in
-  another browser, or at another address of the site).
+  another browser, or at another address of the site). Each card there, and
+  each pending card on a preview, has a **Copy** for that one edit. The text is
+  JSON, `{"items": [...], "summary": "..."}`; an item has `kind` (`suggestion`
+  or `comment`), `path` and `start`/`end` (the block's lines in the preview's
+  master file), `hash` and `original` (the block's lines when the edit was
+  made, to find it again after the PR moves), `replacement` (an edit's text;
+  empty removes the block), `body`, `quote`, `id` and `cellType`. Restore…
+  adds the items whose `id` the draft doesn't have yet.
+- In an edit shown as it will read, the words that changed are marked. A
+  sentence that was rewritten is one stretch struck out and one added, not
+  single words in turn: an unchanged stretch between two changes that is no
+  longer than either joins them (`tidyDiff` in review.js).
 - If the site can't post a review, the page that says so also shows what the
   preview sent, in a box with a **Copy** button (to put in a report of a
   fault), and a link back to the preview. The draft is still in the browser.

@@ -247,6 +247,9 @@ class ReportTests(Flow):
             self.assertIsNotNone(held, url)
             self.assertNotIn("<b>bends</b>", held.group(1))
             self.assertEqual(json.loads(page.context["report"]), {"items": [sent]})
+        # ...and on the review's page each card can be copied by itself (copy.js takes it out of the same text)
+        two = self.start([sent, COMMENT]).content.decode()
+        self.assertEqual(re.findall(r'class="review-copy review-copy-one" data-copy="review-draft-text" data-copy-item="(\d+)"', two), ["0", "1"])
 
     def test_a_review_github_refuses_shows_it_too(self):
         confirm = self.start([COMMENT])

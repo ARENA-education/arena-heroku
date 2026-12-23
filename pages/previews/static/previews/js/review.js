@@ -703,10 +703,24 @@
     }
     var edit = el("button", "rv-link", "Edit");
     edit.type = "button";
+    // Just this one, in the form "Copy my edits" gives a whole draft in: "Restore…" takes it
+    var copy = el("button", "rv-link", "Copy");
+    copy.type = "button";
+    copy.title = "Copies this one " + (item.kind === "suggestion" ? "edit" : "comment") +
+      " as text: to keep, or to paste into \u201cRestore…\u201d on a preview";
+    copy.addEventListener("click", function () {
+      var one = {};
+      Object.keys(item).forEach(function (k) { if (k !== "showOriginal") one[k] = item[k]; });
+      var text = JSON.stringify({ items: [one], summary: "" });
+      var done = function () { copy.textContent = "Copied"; setTimeout(function () { copy.textContent = "Copy"; }, 1500); };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { prompt("Copy this:", text); });
+      else prompt("Copy this:", text);
+    });
     var del = el("button", "rv-link rv-link-danger", "Delete");
     del.type = "button";
     var tools = el("span", "rv-card-tools");
     tools.appendChild(edit);
+    tools.appendChild(copy);
     tools.appendChild(del);
     head.appendChild(tools);
     card.appendChild(head);
@@ -826,6 +840,59 @@
     while (j < m) ops.push(["+", j++]);
     return ops;
   }
+  // A word-by-word comparison keeps every word the two texts happen to share, so a sentence that was rewritten
+  // comes out as single words struck out and added in turn, which can't be read. So an unchanged stretch between
+  // two changes that is no longer than either of them isn't kept: it joins them, and the whole reads as one run
+  // of removed text followed by one run of added text. (The rule of diff-match-patch's "semantic clean-up", here
+  // on words; repeated until nothing joins, since a joined change is longer.) A word swapped in a sentence that
+  // is otherwise the same is still marked by itself: the unchanged words around it are longer than the change.
+  function tidyDiff(ops, oldTok, newTok) {
+    var runs = [];  // {same, old: [indices into oldTok], now: [indices into newTok]}
+    ops.forEach(function (op) {
+      var same = op[0] === "=", last = runs[runs.length - 1];
+      if (!last || last.same !== same) { last = { same: same, old: [], now: [] }; runs.push(last); }
+      if (op[0] !== "+") last.old.push(op[1]);
+      if (op[0] !== "-") last.now.push(op[op[0] === "=" ? 2 : 1]);
+    });
+    function size(tok, at) {  // in letters: spaces don't count
+      var n = 0;
+      for (var i = 0; i < at.length; i++) n += tok[at[i]].trim().length;
+      return n;
+    }
+    for (var joined = true; joined;) {
+      joined = false;
+      for (var k = 1; k < runs.length - 1; k++) {
+        var run = runs[k], before = runs[k - 1], after = runs[k + 1];
+        if (!run.same || before.same || after.same) continue;
+        var n = size(newTok, run.now);
+        if (n <= Math.max(size(oldTok, before.old), size(newTok, before.now)) &&
+            n <= Math.max(size(oldTok, after.old), size(newTok, after.now))) {
+          before.old = before.old.concat(run.old, after.old);
+          before.now = before.now.concat(run.now, after.now);
+          runs.splice(k, 2);
+          joined = true;
+          k--;
+        }
+      }
+    }
+    var out = [];
+    runs.forEach(function (run) {
+      if (run.same) { run.old.forEach(function (i, n) { out.push(["=", i, run.now[n]]); }); return; }
+      run.old.forEach(function (i) { out.push(["-", i]); });  // what was removed, then what was added
+      run.now.forEach(function (j) { out.push(["+", j]); });
+    });
+    return out;
+  }
+  // (for the site's own checks: the changes between two texts as [sign, text] runs)
+  window.arenaReviewWordDiff = function (before, after) {
+    var a = tokens(before), b = tokens(after), ops = diffTokens(a, b), out = [];
+    if (!ops) return null;
+    tidyDiff(ops, a, b).forEach(function (op) {
+      var text = op[0] === "+" ? b[op[1]] : a[op[1]], last = out[out.length - 1];
+      if (last && last[0] === op[0]) last[1] += text; else out.push([op[0], text]);
+    });
+    return out;
+  };
   function markChanges(block, originals) {
     var oldText = originals.map(function (e) { return textNodes(e).map(function (t) { return t.nodeValue; }).join(""); }).join(" ");
     var nodes = textNodes(block);
@@ -834,6 +901,7 @@
     var oldTok = tokens(oldText);
     var ops = diffTokens(oldTok, newTok);
     if (!ops) return;
+    ops = tidyDiff(ops, oldTok, newTok);
     // Per text node: its pieces in order, each kept, added, or removed (removed words go before the next token)
     var pieces = nodes.map(function () { return []; });
     var pendingDel = [];
