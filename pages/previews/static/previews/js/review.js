@@ -361,9 +361,16 @@
   function fetchSource(cell) {
     var key = cell.path + "#" + cell.start + "-" + cell.end;
     if (!sourceCache[key]) {
-      var url = basePath + "/api/review/source/?" + new URLSearchParams({ path: cell.path, start: cell.start, end: cell.end });
+      var url = basePath + "/api/review/source/?" + new URLSearchParams({ path: cell.path, start: cell.start, end: cell.end, hash: cell.hash || "" });
       sourceCache[key] = fetch(url, { credentials: "same-origin" }).then(function (r) {
-        return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j; });
+        return r.json().then(function (j) {
+          if (!r.ok) {
+            var err = new Error(j.error || "HTTP " + r.status);
+            err.stale = !!j.stale;
+            throw err;
+          }
+          return j;
+        });
       });
       sourceCache[key].catch(function () { delete sourceCache[key]; });
     }
@@ -598,7 +605,7 @@
       var label = undoPr.textContent;
       undoPr.disabled = true;
       undoPr.textContent = "Looking it up…";
-      var url = basePath + "/api/review/before/?" + new URLSearchParams({ path: cell.path, start: cell.start, end: cell.end });
+      var url = basePath + "/api/review/before/?" + new URLSearchParams({ path: cell.path, start: cell.start, end: cell.end, hash: cell.hash || "" });
       fetch(url, { credentials: "same-origin" }).then(function (r) {
         return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j; });
       }).then(function (before) {
@@ -665,6 +672,17 @@
     }).catch(function (err) {
       where.textContent = linesLabel(cell.start, cell.end);
       chipSlot.innerHTML = "";
+      if (err.stale) {
+        // This page was loaded before the preview was last rebuilt: its blocks' line numbers are the older build's
+        error.textContent = err.message + " ";
+        var reload = el("button", "rv-link", "Reload the page");
+        reload.type = "button";
+        reload.addEventListener("click", function () { location.reload(); });
+        error.appendChild(reload);
+        add.disabled = true;  // (a comment too: it would be put on the older build's lines)
+        if (inPlace) slot.innerHTML = "";
+        return;
+      }
       error.textContent = "Couldn't load this part of the PR from GitHub (" + err.message + "). " +
         (inPlace ? "Try again in a moment." : "You can still add the comment.");
       if (inPlace) { add.disabled = true; slot.innerHTML = ""; }
@@ -1069,6 +1087,12 @@
 
   // Where an edit belongs on the page now. It's kept by the line it started on; if the PR has moved on since, its
   // original text is looked for in the master file instead. Gone or ambiguous: it's a conflict.
+  //
+  // The lines it is found on are noted on the item, in this tab, and NOT written to the draft here: they are saved
+  // with the next thing you change. Showing the draft must never write it. Two tabs can be showing two builds of
+  // the preview (one loaded before the pull request was pushed to, one after), where the same block is on other
+  // lines: if each wrote down the lines it found, each write would wake the other to find its own lines again,
+  // for ever, with both tabs' pages frozen by it.
   function placeItem(item) {
     // The block whose lines hash the same as when the edit was made: its text is unchanged, wherever it moved to
     if (item.hash) {
@@ -1076,11 +1100,8 @@
       if (same.length === 1) {
         item.conflict = false;
         item.partial = false;
-        if (item.start !== same[0].start || item.end !== same[0].end) {
-          item.start = same[0].start;
-          item.end = same[0].end;
-          persist();
-        }
+        item.start = same[0].start;
+        item.end = same[0].end;
         return same[0];
       }
     }
@@ -1104,7 +1125,6 @@
     if (item.start !== hits[0]) {
       item.start = hits[0];
       item.end = hits[0] + orig.length - 1;
-      persist();
     }
     // The block that holds it. An edit can start partway into a block (one saved before blocks claimed their
     // opening ``` or <details> line): then it's shown as a card, not in place of the whole block.
@@ -1608,16 +1628,25 @@
     document.addEventListener("visibilitychange", pollAudit);
     pollAudit();
   }
+  // Another tab changed the draft: show it here too. Nothing here writes the draft back (see placeItem), so two
+  // tabs can't keep waking each other up; and however fast the other tab writes, this one takes the draft in a
+  // few times a second at most, as it is by then.
+  var fromOtherTab = null;
   window.addEventListener("storage", function (ev) {
-    // Another tab changed the draft. Ignore it unless the draft is really different, so two open tabs
-    // can't keep waking each other up
-    if (ev.key !== DRAFT_KEY || ev.newValue === lastSaved || ev.newValue === stored()) return;
-    lastSaved = ev.newValue;
-    var files = draft.items.filter(function (i) { return i.file; });
-    draft = loadDraft();
-    draft.items = draft.items.concat(files);
-    renderCards();
-    renderBar();
+    if (ev.key !== DRAFT_KEY || ev.newValue === lastSaved) return;
+    if (fromOtherTab) return;
+    fromOtherTab = setTimeout(function () {
+      fromOtherTab = null;
+      var now = null;
+      try { now = localStorage.getItem(DRAFT_KEY); } catch (e) { return; }
+      if (now === lastSaved || now === stored()) return;
+      lastSaved = now;
+      var files = draft.items.filter(function (i) { return i.file; });
+      draft = loadDraft();
+      draft.items = draft.items.concat(files);
+      renderCards();
+      renderBar();
+    }, 150);
   });
 
   // Say in the banner that the page can be reviewed

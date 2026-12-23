@@ -350,6 +350,15 @@ class Moved(Exception):
     """The block a comment or edit was made on isn't in the preview any more: the pull request changed its text."""
 
 
+class Stale(Exception):
+    """A page asked about a block by line numbers that aren't that block's any more: the page was loaded before
+    the preview was last rebuilt (the pull request was pushed to, or main moved), and a browser keeps a page for a
+    few minutes."""
+
+    message = ("This page is older than the pull request's preview, which has been rebuilt since it was loaded: "
+               "these aren't this part's lines any more.")
+
+
 def block_hash(lines: list[str]) -> str:
     """The hash a page's marker gives for a block's master lines (the content repo's converter computes the same)."""
     return hashlib.sha1("\n".join(lines).encode()).hexdigest()[:8]
@@ -424,9 +433,12 @@ class ReviewContext:
             raise Moved(item["path"])
         return start, end
 
-    def locate(self, path: str, start: int, end: int) -> dict:
-        """Where a cell (merged lines from its marker) is in the PR's head, and how a comment on it can be posted."""
+    def locate(self, path: str, start: int, end: int, digest: str | None = None) -> dict:
+        """Where a cell (merged lines from its marker) is in the PR's head, and how a comment on it can be posted.
+        `digest` is the hash the page's marker gave for the cell: if its lines aren't those any more, Stale."""
         merged, head, line_map = self.sources(path)
+        if digest and block_hash(merged[max(start, 1) - 1 : end]) != digest:
+            raise Stale(path)
         content = cell_content_range(merged, start, end)
         if content is None:
             raise Http404("Empty cell")
@@ -456,11 +468,11 @@ class ReviewContext:
         return result
 
 
-    def before(self, path: str, start: int, end: int) -> dict:
+    def before(self, path: str, start: int, end: int, digest: str | None = None) -> dict:
         """What a cell's lines (merged lines from its marker) were before the pull request, for "put it back as it
         was": {"lines": [...]} (with "new" if the PR added them all, so there is nothing to put back),
         {"unchanged": True} if the PR doesn't change them, or {"reason": "..."} if it can't be told."""
-        where = self.locate(path, start, end)
+        where = self.locate(path, start, end, digest)
         if not where["anchored"]:
             return {"reason": "main has changed these lines since the pull request was last updated"}
         changed = self.files().get(path)
@@ -921,7 +933,9 @@ def source_api(request, pr: int):
     except ValueError:
         return HttpResponseBadRequest("start and end must be line numbers")
     try:
-        where = context.locate(request.GET.get("path", ""), start, end)
+        where = context.locate(request.GET.get("path", ""), start, end, request.GET.get("hash") or None)
+    except Stale:
+        return JsonResponse({"error": Stale.message, "stale": True}, status=409)
     except requests.RequestException as e:
         logger.warning("review source for PR #%s: %s", pr, e)
         return JsonResponse({"error": "Couldn't read the pull request from GitHub"}, status=502)
@@ -938,7 +952,9 @@ def before_api(request, pr: int):
     except ValueError:
         return HttpResponseBadRequest("start and end must be line numbers")
     try:
-        return JsonResponse(context.before(request.GET.get("path", ""), start, end))
+        return JsonResponse(context.before(request.GET.get("path", ""), start, end, request.GET.get("hash") or None))
+    except Stale:
+        return JsonResponse({"error": Stale.message, "stale": True}, status=409)
     except requests.RequestException as e:
         logger.warning("review before for PR #%s: %s", pr, e)
         return JsonResponse({"error": "Couldn't read the pull request from GitHub"}, status=502)
