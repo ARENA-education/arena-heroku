@@ -21,6 +21,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
+from markdown.preprocessors import Preprocessor
 from openai import OpenAI
 
 from .build_info import get_build_info
@@ -51,7 +52,7 @@ SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
 
 # Bump this string whenever _render_markdown logic changes so that cached
 # entries from a previous code version are automatically invalidated.
-_RENDER_VERSION = "2026-11-12-v7-list-interrupts-paragraph"
+_RENDER_VERSION = "2026-12-15-v8-commonmark-list-indent"
 
 # Render cache: sha256(version + raw_text) -> parsed subsections list. Bounded:
 # every edit to a page (and every PR preview) adds a new key, and nothing else
@@ -210,12 +211,92 @@ class _ListInterruptsParagraph(BlockProcessor):
         blocks[:0] = [block[:start].rstrip("\n"), block[start:]]
 
 
+class _CommonMarkListIndent(Preprocessor):
+    """
+    Nest lists the way CommonMark does, by re-indenting them to 4 spaces per level.
+
+    CommonMark (GitHub, Jupyter, VS Code) nests a line under a list item when it is
+    indented to the item's text: 2 spaces under "- a", 3 under "1. a". Python-Markdown
+    needs 4 per level, so it flattens such lists and drops an item's indented
+    paragraphs out of the list. This moves the nested items, and the blocks that start
+    inside an item after a blank line, to 4 spaces per level. An item's own wrapped
+    lines, text outside lists, and indented fences (and the rest of their list) are
+    left as they are; unindented fences and raw HTML are already stashed when this runs.
+    """
+
+    ITEM = re.compile(r"^ *([*+-]|\d+\.)( +|$)")
+    FENCE = re.compile(r"^ *(```|~~~)")
+    # Headings, thematic breaks and setext underlines end a list
+    BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|([*_-])(?: *\1){2,} *$|=+ *$|-+ *$)")
+
+    def run(self, lines):
+        out = []
+        items = []  # open items, outermost first: (content column, its new content column)
+        shift = None  # how far the lines of the current block inside an item move
+        chunk_col = None  # where the current blank-line-separated chunk starts, if 4+ spaces in
+        in_fence = False
+        prev_blank = True
+
+        for line in lines:
+            if in_fence or self.FENCE.match(line):
+                # An indented fence, which Python-Markdown doesn't parse as code in a list
+                # anyway: leave it, and what follows it, as it is
+                in_fence = in_fence != bool(self.FENCE.match(line))
+                items, shift, chunk_col, prev_blank = [], None, None, False
+                out.append(line)
+                continue
+            if not line.strip():
+                shift, prev_blank = None, True
+                out.append(line)
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            item = self.ITEM.match(line)
+            if item and indent >= (items[-1][0] if items else 0) + 4:
+                item = None  # indented code (or a wrapped line), not a list item
+            if self.BREAK.match(line):
+                items, shift = [], None
+            elif item:
+                while items and indent < items[-1][0]:
+                    items.pop()
+                marker, gap = item.group(1), len(item.group(2))
+                width = len(marker) + (gap if 1 <= gap <= 4 else 1)  # 5+ spaces: the text is indented code
+                base = items[-1][1] if items else 0
+                if items:  # a top-level item may keep its indent: anything under 4 works
+                    line = " " * base + line[indent:]
+                items.append((indent + width, base + 4))
+                shift = None  # the item's wrapped lines need no indent
+            elif shift is not None:
+                line = " " * max(0, indent + shift) + line[indent:]  # the rest of a block inside an item
+            elif not prev_blank:
+                pass  # a wrapped line of an item, which needs no indent
+            elif items and indent >= items[0][0]:  # a block inside an item, after a blank line
+                while indent < items[-1][0]:
+                    items.pop()
+                shift = items[-1][1] - items[-1][0]
+                line = " " * (indent + shift) + line[indent:]
+            else:
+                items = []  # unindented text after a blank line ends the list
+            col = len(line) - len(line.lstrip(" "))
+            if item and chunk_col is not None and col < chunk_col:
+                # Python-Markdown reads a chunk that starts 4+ spaces in as the previous item's
+                # content, so an item less indented than that must start a new chunk
+                out.append("")
+                prev_blank = True
+            if prev_blank:
+                chunk_col = col if col >= 4 else None
+            out.append(line)
+            prev_blank = False
+        return out
+
+
 class _CommonMarkListsExtension(Extension):
     def extendMarkdown(self, md_instance):
         # Priority 11: just above "paragraph" (10), below every other block processor
         md_instance.parser.blockprocessors.register(
             _ListInterruptsParagraph(md_instance.parser), "list_interrupts_paragraph", 11
         )
+        # Priority 15: after fenced code (25) and raw HTML (20) are stashed
+        md_instance.preprocessors.register(_CommonMarkListIndent(md_instance), "commonmark_list_indent", 15)
 
 
 def _protect_latex(text: str) -> tuple[str, dict]:
