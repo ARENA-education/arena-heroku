@@ -1530,7 +1530,9 @@ html.diff-unsync .diff-col-head {
 .site-status-behind .preview-status-sha { background: rgba(255, 255, 255, 0.2); }
 .site-status-reload { background: #1d4ed8; color: #fff; }
 .site-status-reload .preview-status-sha { background: rgba(255, 255, 255, 0.2); }
-.site-status-other .preview-status-mark { background: none; border: 1.5px solid currentColor; }
+.site-status-other .preview-status-mark,
+.site-status-unknown .preview-status-mark { background: none; border: 1.5px solid currentColor; }
+.site-status-unknown { font-weight: 400; }
 .preview-banner-folded .site-status-quiet { display: none; }
 
 /* Not known */

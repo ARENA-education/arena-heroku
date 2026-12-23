@@ -125,6 +125,11 @@
       parts(full, ["Site ", sha(s.commit), " \u00b7 not a build of main"]);
       return ["", "The site is running a commit that isn't one of its main branch's (a branch, or a checkout with changes)."];
     },
+    unknown: function (s, full) {
+      parts(full, ["Site ", sha(s.commit), " \u00b7 couldn't check main"]);
+      return ["", "This is the commit of the site that is running. GitHub didn't say where the site's main branch is" +
+        (s.why ? " (" + s.why + ")" : "") + ", so it isn't known whether a newer one is waiting to be deployed."];
+    },
     reload: function (s, full) {
       parts(full, ["Site updated to ", sha(s.commit), " \u00b7 this page is from ", sha(s.page)]);
       return ["site updated", "The site has been deployed since this page was loaded, so the page's scripts are the older " +
@@ -174,7 +179,8 @@
   function takeSite(site) {
     if (!site || !site.commit || !pageSite) { showSite(null); return; }
     if (site.commit !== pageSite) { showSite({ state: "reload", commit: site.commit, page: pageSite }); return; }
-    showSite({ state: site.state, commit: site.commit, main: site.main, behind: site.behind, when: site.since ? ago(site.since) : "" });
+    showSite({ state: site.state, commit: site.commit, main: site.main, behind: site.behind, why: site.why || "",
+      when: site.since ? ago(site.since) : "" });
   }
   function take(said) {
     last = said;
