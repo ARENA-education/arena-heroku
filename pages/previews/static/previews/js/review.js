@@ -33,6 +33,7 @@
   // differ from the pull request's commit. The site reads them from the files and writes them there; only
   // comments are a draft in this browser.
   var audit = config.audit || null;
+  var fileItems = [];  // the checkout's edits, as last read
   var root = document.documentElement;
 
   // ------------------------------------------------------------------ small helpers
@@ -93,7 +94,8 @@
     try {
       d = cleanDraft(JSON.parse(localStorage.getItem(DRAFT_KEY) || "null"));
     } catch (e) { /* corrupt: start again */ }
-    if (audit) d.items = d.items.filter(function (i) { return i.kind === "comment"; });
+    // In an audit: the comments kept in the browser, with the edits last read from the checkout's files
+    if (audit) d.items = d.items.filter(function (i) { return i.kind === "comment"; }).concat(fileItems);
     return d;
   }
   // What goes in this browser's storage: the draft, without the edits that are a checkout's files
@@ -130,12 +132,12 @@
     var flipped = {};
     draft.items.forEach(function (i) { if (i.file && i.showOriginal) flipped[i.id] = true; });
     auditState = state;
-    var files = (state.items || []).map(function (i) {
+    fileItems = (state.items || []).map(function (i) {
       i.file = true;
       if (flipped[i.id]) i.showOriginal = true;
       return i;
     });
-    draft.items = draft.items.filter(function (i) { return !i.file; }).concat(files);
+    draft.items = draft.items.filter(function (i) { return !i.file; }).concat(fileItems);
     renderCards();
   }
   // Ask the site to change a file of the checkout. Its answer is the checkout's edits as they are afterwards;
@@ -1622,12 +1624,6 @@
   var area = document.getElementById("content-area");
   if (area) observer.observe(area, { childList: true, subtree: true });
   document.addEventListener("arena:content-rendered", function () { setTimeout(refresh, 0); });
-  if (audit) {
-    // The checkout's files are read again every second, while this tab is in view
-    setInterval(pollAudit, 1000);
-    document.addEventListener("visibilitychange", pollAudit);
-    pollAudit();
-  }
   // Another tab changed the draft: show it here too. Nothing here writes the draft back (see placeItem), so two
   // tabs can't keep waking each other up; and however fast the other tab writes, this one takes the draft in a
   // few times a second at most, as it is by then.
@@ -1639,11 +1635,9 @@
       fromOtherTab = null;
       var now = null;
       try { now = localStorage.getItem(DRAFT_KEY); } catch (e) { return; }
-      if (now === lastSaved || now === stored()) return;
+      if (now === lastSaved || now === JSON.stringify(draft)) return;
       lastSaved = now;
-      var files = draft.items.filter(function (i) { return i.file; });
       draft = loadDraft();
-      draft.items = draft.items.concat(files);
       renderCards();
       renderBar();
     }, 150);
@@ -1745,4 +1739,10 @@
   refresh();
   renderBar();
   fetchThreads();
+  if (audit) {
+    // The checkout's files are read again every second, while this tab is in view
+    setInterval(pollAudit, 1000);
+    document.addEventListener("visibilitychange", pollAudit);
+    pollAudit();
+  }
 })();
