@@ -501,6 +501,9 @@
       // All of the text replaced, as if typed over it (so undo brings back what was there)
       replaceAll: function (text) { insert(text, 0, ta.value.length); },
       revealCaret: revealCaret,
+      // The number of the first line, once the site has said where the block is in the pull request's file; and
+      // the lines shaded again (opts.isPrLine may answer differently by then)
+      setFirstLine: function (n) { opts.firstLine = n; shown = []; numbers = []; paint(); },
     };
   }
 

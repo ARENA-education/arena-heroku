@@ -33,6 +33,7 @@ Environment:
 import base64
 import collections
 import difflib
+import functools
 import hashlib
 import json
 import logging
@@ -52,6 +53,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
+from . import linediff
 from . import preview as previews
 
 logger = logging.getLogger(__name__)
@@ -215,8 +217,8 @@ class _LineMap:
         if merged == head:
             self.to_head = {i: i for i in range(1, len(merged) + 1)}
         else:
-            matcher = difflib.SequenceMatcher(None, merged, head, autojunk=False)
-            for tag, i1, i2, j1, _ in matcher.get_opcodes():
+            # (linediff, not difflib by itself: that takes a second over a long master file, on every request)
+            for tag, i1, i2, j1, _ in linediff.opcodes(merged, head):
                 if tag == "equal":
                     for k in range(i2 - i1):
                         self.to_head[i1 + k + 1] = j1 + k + 1
@@ -364,6 +366,11 @@ def block_hash(lines: list[str]) -> str:
     return hashlib.sha1("\n".join(lines).encode()).hexdigest()[:8]
 
 
+_sources: dict[tuple, tuple] = {}  # (repo, pr, path, head, hash of the merged text) -> ReviewContext.sources()
+_sources_lock = threading.Lock()
+_SOURCES_KEPT = 24  # master files (a megabyte or so each, with the map)
+
+
 class ReviewContext:
     """What's needed to place comments on one PR preview: its master files, merged and at the head, and its diff."""
 
@@ -390,15 +397,27 @@ class ReviewContext:
         """(merged lines, head lines, map between them) for one of the preview's master files."""
         self.check_path(path)
         if path not in self._maps:
-            merged = self._fetch_preview_text(path).splitlines()
-            if re.fullmatch(r"[0-9a-f]{40}", self.head_sha):
-                head = _github_get(  # a file at a commit never changes: kept for an hour
-                    f"/repos/{repo()}/contents/{path}?ref={self.head_sha}", accept="application/vnd.github.raw",
-                    keep=3600,
-                ).splitlines()
-            else:
-                head = merged
-            self._maps[path] = (merged, head, _LineMap(merged, head))
+            text = self._fetch_preview_text(path)
+            # What is worked out from a file's text is kept from one request to the next: every click on "Edit"
+            # asks for it. (The text itself is fetched again, cheaply, to see that the preview is still that one.)
+            key = (repo(), self.pr, path, self.head_sha, hashlib.sha1(text.encode()).hexdigest())
+            with _sources_lock:
+                kept = _sources.get(key)
+            if kept is None:
+                merged = text.splitlines()
+                if re.fullmatch(r"[0-9a-f]{40}", self.head_sha):
+                    head = _github_get(  # a file at a commit never changes: kept for an hour
+                        f"/repos/{repo()}/contents/{path}?ref={self.head_sha}", accept="application/vnd.github.raw",
+                        keep=3600,
+                    ).splitlines()
+                else:
+                    head = merged
+                kept = (merged, head, _LineMap(merged, head))
+                with _sources_lock:
+                    _sources[key] = kept
+                    while len(_sources) > _SOURCES_KEPT:
+                        del _sources[next(iter(_sources))]
+            self._maps[path] = kept
         return self._maps[path]
 
     def anchor(self, item: dict) -> tuple[int, int]:
@@ -924,7 +943,25 @@ def page_config(preview: dict, request) -> dict:
     }
 
 
+def _json_api(view):
+    """A view the preview's script calls: whatever goes wrong, the answer is JSON it can read ({"error": ...}), not
+    the site's "not found" or error page."""
+
+    @functools.wraps(view)
+    def answered(request, *args, **kwargs):
+        try:
+            return view(request, *args, **kwargs)
+        except Http404 as e:
+            return JsonResponse({"error": str(e) or "Not found"}, status=404)
+        except Exception:  # noqa: BLE001 (it is logged; the page gets something it can show)
+            logger.exception("review API %s", request.path)
+            return JsonResponse({"error": "The site hit an error answering this"}, status=500)
+
+    return answered
+
+
 @require_GET
+@_json_api
 def source_api(request, pr: int):
     """GET .../api/review/source/?path=&start=&end= : a cell's lines in the PR's head, and whether it's in the diff."""
     context = _context_for(pr)
@@ -943,6 +980,7 @@ def source_api(request, pr: int):
 
 
 @require_GET
+@_json_api
 def before_api(request, pr: int):
     """GET .../api/review/before/?path=&start=&end= : a cell's lines as they were before the pull request (see
     ReviewContext.before), for the editor's "Put back as it was"."""
@@ -961,6 +999,7 @@ def before_api(request, pr: int):
 
 
 @require_GET
+@_json_api
 def master_api(request, pr: int):
     """GET .../api/review/master/?path= : one of the preview's master files (as merged into main), so the page can
     work out which lines each of its blocks came from."""
@@ -1009,6 +1048,7 @@ def _json_body(request) -> dict:
 
 
 @require_GET
+@_json_api
 def comments_api(request, pr: int):
     """GET .../api/review/comments/ : the PR's review comments, placed on the preview's master-file lines."""
     context = _context_for(pr)

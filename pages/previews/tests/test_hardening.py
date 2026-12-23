@@ -237,6 +237,95 @@ class StalePageTests(Flow):
         self.assertEqual(ctx.locate(MASTER, 5, 9, review.block_hash(MERGED[4:9]))["head_start"], 4)
 
 
+class ApiAnswersTests(Flow):
+    """What the preview's script asks the site is always answered in JSON: a "not found" or an error is something
+    the page can show, not a page of HTML it can't read."""
+
+    def test_not_found_is_json(self):
+        with mock.patch.object(review, "_context_for", side_effect=lambda pr: context()):
+            blank = self.client.get("/pr-preview/pr-7/api/review/source/", {"path": MASTER, "start": 4, "end": 4})
+            other = self.client.get("/pr-preview/pr-7/api/review/master/", {"path": "infrastructure/chapters/x/master_9_9.py"})
+        for resp in (blank, other):
+            self.assertEqual(resp.status_code, 404)
+            self.assertEqual(resp["Content-Type"], "application/json")
+            self.assertTrue(resp.json()["error"])
+
+    def test_an_error_is_json(self):
+        with mock.patch.object(review, "_context_for", side_effect=RuntimeError("boom")), self.assertLogs(review.logger, "ERROR"):
+            for url in ("source", "before", "master", "comments"):
+                resp = self.client.get(f"/pr-preview/pr-7/api/review/{url}/", {"path": MASTER, "start": 5, "end": 9})
+                self.assertEqual((resp.status_code, resp["Content-Type"]), (500, "application/json"), url)
+                self.assertNotIn("boom", resp.content.decode(), "what went wrong is logged, not shown")
+
+
+class SourcesKeptTests(SimpleTestCase):
+    """Every click on Edit asks where a block is in the pull request: what that needs of a master file (its lines,
+    the pull request's, and which match) is worked out once for a build of the preview, not on each request."""
+
+    def setUp(self):
+        review._sources.clear()
+        self.merged = "\n".join(MERGED)
+        self.fetched = []
+        get = mock.patch.object(review, "_github_get", side_effect=lambda path, **kw: self.fetched.append(path) or "\n".join(HEAD))
+        get.start()
+        self.addCleanup(get.stop)
+        self.addCleanup(review._sources.clear)
+
+    def ctx(self):
+        made = review.ReviewContext({"pr": 7, "head_sha": HEAD_SHA, "masters": [MASTER]}, lambda path: self.merged)
+        made._files = {}  # (the pull request's diff isn't what is kept here)
+        return made
+
+    def test_the_second_request_reuses_the_first(self):
+        with mock.patch.object(review, "_LineMap", wraps=review._LineMap) as mapped:
+            first = self.ctx().sources(MASTER)
+            again = self.ctx().sources(MASTER)
+            self.assertIs(again[2], first[2])
+            self.assertEqual((mapped.call_count, len(self.fetched)), (1, 1))
+            self.assertEqual(self.ctx().locate(MASTER, 5, 9)["head_start"], 4)
+            # the preview is rebuilt: its master file is another text, so nothing kept for the old one is used
+            self.merged = "\n".join(["# a line more"] + MERGED)
+            self.assertEqual(self.ctx().locate(MASTER, 6, 10)["head_start"], 4)
+            self.assertEqual(mapped.call_count, 2)
+
+    def test_only_so_many_are_kept(self):
+        for k in range(review._SOURCES_KEPT + 5):
+            self.merged = "\n".join(MERGED + [f"# {k}"])
+            self.ctx().sources(MASTER)
+        self.assertEqual(len(review._sources), review._SOURCES_KEPT)
+
+
+class LineMapTests(SimpleTestCase):
+    def test_lines_are_matched_where_the_text_is_the_same_in_order(self):
+        import random
+
+        rng = random.Random(0)
+        for _ in range(300):
+            merged = [rng.choice(["", "a", "b", "c", "# %%", "x = 1"]) for _ in range(rng.randint(0, 40))]
+            head = list(merged)
+            for _ in range(rng.randint(0, 4)):
+                k = rng.randint(0, len(head))
+                head[k : k + rng.randint(0, 2)] = [rng.choice(["", "new", "a"]) for _ in range(rng.randint(0, 2))]
+            to_head = review._LineMap(merged, head).to_head
+            pairs = sorted(to_head.items())
+            self.assertTrue(all(merged[m - 1] == head[h - 1] for m, h in pairs))
+            self.assertEqual([h for _, h in pairs], sorted({h for _, h in pairs}), "in order, each line of the head once")
+            if merged == head:
+                self.assertEqual(len(pairs), len(merged))
+
+    def test_a_long_file_is_quick(self):
+        import time
+
+        merged = [line for k in range(20000) for line in (f"line {k}", "")]
+        head = list(merged)
+        head[10] = "changed"
+        head[-10] = "changed too"
+        began = time.monotonic()
+        mapped = review._LineMap(merged, head)
+        self.assertLess(time.monotonic() - began, 5)
+        self.assertEqual(len(mapped.to_head), len(merged) - 2)
+
+
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
 class MathsTests(Flow):
     """The confirmation pages draw the $...$ in a change as maths, with a tick box to see it as typed. The renderer
