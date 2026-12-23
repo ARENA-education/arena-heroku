@@ -16,6 +16,7 @@ import yaml
 from django.http import Http404
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
+from pages import views
 from pages.previews import audit
 from pages.previews import preview as previews
 from pages.previews import review
@@ -300,6 +301,10 @@ class AuditApiTests(SimpleTestCase):
         self.git = mock.patch.object(audit.Audit, "git", return_value="")
         self.git_calls = self.git.start()
         self.addCleanup(self.git.stop)
+        # (the site's "not found" page lists the chapters, which it would fetch from GitHub)
+        chapters = mock.patch.object(views, "get_all_chapters", return_value=[])
+        chapters.start()
+        self.addCleanup(chapters.stop)
         for kept in (audit._seen, audit._markers, audit._others, audit.Context._diffs):
             kept.clear()
         audit._audit = None
