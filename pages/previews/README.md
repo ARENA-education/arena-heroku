@@ -250,6 +250,42 @@ change as a diff, for a suggestion).
 | Markers left out when comparing with main | `strip_source_markers()` in `preview.py` |
 | Split preview origin | `hosts.py` |
 
+### A code edit, as the website will show it
+
+An edit to prose is shown in place as it will read. An edit to a **code cell**
+is shown as the master file's lines with the changes marked, because what such a
+cell becomes on a page is not its text: the lines of an `# EXERCISE` block are
+uncommented, a `# SOLUTION` goes to a dropdown, `# HIDE` and filters decide what
+is on the page at all. That is the content repo's converter's to say.
+
+So each code edit's card has **Show as on the website**. It runs the converter
+itself on the master file with the edit in it, and shows the part of the page
+that comes of the cell, rendered as any page is. **Show as a diff** switches
+back; the choice is per edit, and kept when the edit is edited again. If the
+converter can't build the cell (an `# EXERCISE` never closed, say), its own
+message is shown instead, which is what the pull request's check would say after
+a commit.
+
+Where it runs is the reader's browser, not this site:
+
+- `GET /pr-preview/pr-<N>/api/review/converter/` gives the page main's
+  `infrastructure/core/conversion/*.py`, `main.py`, the page template, and the
+  two lists (`config.yaml`, the preview's own if it has one, and
+  `system_requirements.yaml`): about 230 KB, read as the site reads a page of
+  main. The site executes none of it.
+- `convert-worker.js`, a web worker, loads [Pyodide](https://pyodide.org)
+  (Python built for browsers, from jsDelivr) with `pyyaml`, `tabulate` and
+  `markdown-it-py` (the last two from PyPI), writes those files and the edited
+  master file into its own in-memory disk, and runs `main.py --chapters=<day>`
+  with the source map on, as the content repo's check does. Nothing is loaded
+  until the view is first asked for: about five seconds then, one to two after.
+- The page cuts out of the result the blocks whose markers are the cell's
+  lines, and has the site render that markdown (`/api/review/render/`).
+
+It is main's converter: a pull request that changes the converter itself is
+shown with main's. A day that a pull request adds isn't in main's
+`system_requirements.yaml`, so its cells can't be shown this way until it is.
+
 ### When the pull request changes under a pending edit
 
 A draft can outlive the build it was made on: the author pushes, the preview is

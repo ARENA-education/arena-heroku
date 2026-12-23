@@ -49,7 +49,8 @@ import requests
 from django.core.cache import cache
 from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect, render
-from django.views.decorators.cache import never_cache
+from django.templatetags.static import static
+from django.views.decorators.cache import cache_control, never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
@@ -926,6 +927,15 @@ def _context_for(pr: int) -> ReviewContext:
     return ReviewContext(preview, lambda path: previews.fetch_text(pr, path))
 
 
+def _static_url(path: str) -> str:
+    """The URL of one of the site's static files, or "" if it isn't among the collected ones (what needs it is then
+    off, rather than every preview page failing)."""
+    try:
+        return static(path)
+    except ValueError:
+        return ""
+
+
 def page_config(preview: dict, request) -> dict:
     """What a preview page tells review.js (as JSON in the page): where to send a review, and what is switched on."""
     from . import audit
@@ -938,6 +948,9 @@ def page_config(preview: dict, request) -> dict:
         "commitUrl": f"{main}/review/pr-{preview['pr']}/commit/" if request and commits_enabled() else "",
         "patchUrl": f"{main}/review/pr-{preview['pr']}/patch/" if request else "",
         "prUrl": preview["pr_url"],
+        # To show an edit to a code cell as the website will: the converter's files, and the worker that runs them
+        "converterUrl": f"/pr-preview/pr-{preview['pr']}/api/review/converter/" if request else "",
+        "converterWorker": _static_url("previews/js/convert-worker.js") if request else "",
         # An audit on this machine (audit.py): edits are the checkout's files, not a draft in the browser
         "audit": audit.page_config(preview) if request else None,
     }
@@ -1012,6 +1025,49 @@ def master_api(request, pr: int):
         logger.warning("review master for PR #%s: %s", pr, e)
         return JsonResponse({"error": "Couldn't read the pull request from GitHub"}, status=502)
     return JsonResponse({"path": path, "lines": merged})
+
+
+CONVERTER_DIR = "infrastructure/core/conversion"
+# What the converter reads besides its own modules (config.yaml is the preview's own, if it has one)
+CONVERTER_FILES = ("infrastructure/core/main.py", "infrastructure/core/templates/streamlit_template.py",
+                   "infrastructure/core/system_requirements.yaml")
+_MODULE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.py")
+
+
+def _converter_modules() -> list[str]:
+    """The content repo's converter, as the paths of its modules on main (or in a local checkout)."""
+    for base in _site().LOCAL_ARENA_PATHS:
+        folder = base / CONVERTER_DIR
+        if folder.is_dir():
+            return sorted(f"{CONVERTER_DIR}/{f.name}" for f in folder.glob("*.py") if _MODULE_RE.fullmatch(f.name))
+    branch = os.environ.get("GH_BRANCH", "main")
+    listed = _github_get(f"/repos/{repo()}/contents/{CONVERTER_DIR}?ref={quote(branch, safe='')}", keep=300)
+    return sorted(
+        f"{CONVERTER_DIR}/{entry['name']}"
+        for entry in listed
+        if isinstance(entry, dict) and entry.get("type") == "file" and _MODULE_RE.fullmatch(str(entry.get("name", "")))
+    )
+
+
+@require_GET
+@cache_control(public=True, max_age=300)
+@_json_api
+def converter_api(request, pr: int):
+    """GET .../api/review/converter/ : the content repo's converter and what it reads, {"files": {path: text}}.
+
+    The page runs it in the reader's browser (convert-worker.js) to show an edit to a code cell as the website
+    will show it. It is main's converter, read as the site reads a page of main: nothing of it runs here."""
+    preview = previews.get_preview(pr)
+    site = _site()
+    try:
+        names = _converter_modules() + list(CONVERTER_FILES)
+        files = {name: site._fetch_content(name) for name in names}
+        config = previews.CONFIG_PATH
+        files[config] = previews.fetch_text(pr, config) if preview.get("config") else site._fetch_content(config)
+    except requests.RequestException as e:
+        logger.warning("converter for PR #%s: %s", pr, e)
+        return JsonResponse({"error": "Couldn't read the converter from GitHub"}, status=502)
+    return JsonResponse({"files": files})
 
 
 @csrf_exempt  # the preview origin holds no cookies or sign-in; this only renders the text it is sent

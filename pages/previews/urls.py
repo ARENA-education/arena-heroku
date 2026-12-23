@@ -14,6 +14,7 @@ urlpatterns = [
     path("pr-preview/pr-<int:pr>/api/review/comments/", review.comments_api, name="review_comments"),
     path("pr-preview/pr-<int:pr>/api/review/master/", review.master_api, name="review_master"),
     path("pr-preview/pr-<int:pr>/api/review/render/", review.render_api, name="review_render"),
+    path("pr-preview/pr-<int:pr>/api/review/converter/", review.converter_api, name="review_converter"),
     # An audit on this machine (audit.py): the preview's edits are a checkout's files
     path("pr-preview/pr-<int:pr>/api/audit/edits/", audit.edits_api, name="audit_edits"),
     path("pr-preview/pr-<int:pr>/api/audit/patch/", audit.patch, name="audit_patch"),
