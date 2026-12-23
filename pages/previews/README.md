@@ -126,6 +126,37 @@ banner cell, and a cell after the setup cell that fetches the PR's exercise
 files. That is the content repo's doing, see its `.github/PR-PREVIEWS.md`.
 The diff view compares text, so the rewritten links do not show up in it.
 
+## The banner: is this the latest build?
+
+Every page of a preview has a yellow bar saying it is a preview. It also says
+whether the page is of the pull request's **latest commit**, since a preview is
+rebuilt a couple of minutes after each push and a tab can stay open for hours:
+
+| In the bar | Means |
+|---|---|
+| Up to date with the PR | the preview is of the latest commit |
+| Rebuilding for `abc1234` | a newer commit was pushed and its check is queued, running, or has just passed (the preview follows within minutes) |
+| Newer build ready, **Reload** | the site's preview is newer than the page in this tab |
+| Latest commit didn't build, **Why** | the check that builds the pages failed for the newer commit; the link is its run |
+| Behind the PR | a newer commit, and nothing building: no check ran for it (it changes nothing a page is built from), or one passed long ago and no preview came |
+| Conflicts with main | the pull request doesn't merge, so GitHub runs no check for it |
+| Couldn't check | GitHub didn't answer |
+
+The page asks `/pr-preview/pr-<N>/api/status/` (`status.py`) twice a minute
+while its tab is in view, every ten seconds while a build is on its way. The
+site asks GitHub for the pull request's head commit and, if that isn't the
+preview's, for the workflow runs of that commit; each answer is kept 20
+seconds (two minutes without `GH_TOKEN`, to stay within GitHub's 60 questions
+an hour for a site with no token), and every open tab shares them.
+
+The chevron at the bar's right folds it to a thin strip, which keeps "Preview
+of PR #N, not the live site" and the status in a few words; a click on the
+strip opens it. Folded or not is remembered in the browser.
+
+A preview's pages are sent with `Cache-Control: no-cache` (`fresh` in
+`urls.py`), unlike the site's own, which a browser keeps five minutes: Reload
+must show the build the bar says is there.
+
 ## Comments and suggested edits
 
 A reviewer can comment on any part of a preview page, or suggest an edit to it,
@@ -544,13 +575,13 @@ main site's other pages still load scripts from other sites.
 - **Only the pages and the Colab links.** The right sidebar's download /
   copy-context / chat features read `/api/raw/…`, i.e. main's files, even
   inside a preview.
-- **Freshness.** raw.githubusercontent.com caches for about five minutes, and
-  this app's responses carry `max-age=300`; a push can take that long to show.
-  Each process also keeps what it fetched (`pages/github_cache.py`) and
-  revalidates it at most once a minute. When the content repo removes a
-  preview (PR closed, or no changed page left), the next revalidation gets a
-  404 and drops it, so the preview 404s here too. Other fetch errors (GitHub
-  down, rate limited) keep serving the last copy.
+- **Freshness.** raw.githubusercontent.com caches for up to about five minutes,
+  so a new build can take that long to reach this site after it is published;
+  the banner says "Rebuilding" meanwhile. Each process also keeps what it
+  fetched (`pages/github_cache.py`) and revalidates it at most once a minute.
+  When the content repo removes a preview (PR closed, or no changed page left),
+  the next revalidation gets a 404 and drops it, so the preview 404s here too.
+  Other fetch errors (GitHub down, rate limited) keep serving the last copy.
 - **Blocks are matched by content**, so inserting an exercise mid-section shows
   later renumbered headings as edited (true, but noisy). A solution with a
   removed sentence opens on the left only.
