@@ -12,6 +12,9 @@
               ? "dark"
               : "light";
         document.documentElement.setAttribute("data-theme", t);
+        // Long lines in code boxes: "auto", or the reader's choice in the right sidebar (wrap or scroll them all)
+        var w = localStorage.getItem("arena-code-wrap");
+        document.documentElement.setAttribute("data-code-wrap", w === "wrap" || w === "scroll" ? w : "auto");
       })();
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -314,6 +317,21 @@
             </svg>
             <span>Visit a chapter section to download content</span>
           </div>
+        </div>
+      </div>
+
+      <!-- Long lines in code boxes: wrapped, scrolled sideways, or decided box by box -->
+      <div class="right-sidebar-section code-wrap-section">
+        <div class="right-sidebar-header">
+          <span class="right-sidebar-title">Long lines in code</span>
+        </div>
+        <div class="code-wrap-options" id="code-wrap-options" role="radiogroup" aria-label="Long lines in code boxes">
+          <button type="button" class="code-wrap-option" role="radio" data-code-wrap-choice="auto"
+                  title="Code scrolls sideways; a box of output wraps, unless it is a table or laid out in columns">Auto</button>
+          <button type="button" class="code-wrap-option" role="radio" data-code-wrap-choice="wrap"
+                  title="Every long line wraps onto the next">Wrap</button>
+          <button type="button" class="code-wrap-option" role="radio" data-code-wrap-choice="scroll"
+                  title="No line wraps: a box with a long line scrolls sideways">Scroll</button>
         </div>
       </div>
 

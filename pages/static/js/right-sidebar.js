@@ -1227,3 +1227,35 @@ ${file.content}
         init();
     }
 })();
+
+// Long lines in code boxes: the reader's choice (auto, wrap, scroll), kept in this browser. base.html sets it on
+// <html> before the page is drawn; here the switch in the right sidebar shows it and changes it.
+(function () {
+  var options = document.getElementById("code-wrap-options");
+  if (!options) return;
+  var root = document.documentElement;
+  function show() {
+    var now = root.getAttribute("data-code-wrap") || "auto";
+    options.querySelectorAll("[data-code-wrap-choice]").forEach(function (b) {
+      b.setAttribute("aria-checked", b.getAttribute("data-code-wrap-choice") === now ? "true" : "false");
+    });
+  }
+  options.addEventListener("click", function (ev) {
+    var b = ev.target.closest("[data-code-wrap-choice]");
+    if (!b) return;
+    var choice = b.getAttribute("data-code-wrap-choice");
+    root.setAttribute("data-code-wrap", choice);
+    try {
+      if (choice === "auto") localStorage.removeItem("arena-code-wrap");
+      else localStorage.setItem("arena-code-wrap", choice);
+    } catch (e) { /* not kept */ }
+    show();
+  });
+  // (another tab changed it)
+  window.addEventListener("storage", function (ev) {
+    if (ev.key !== "arena-code-wrap") return;
+    root.setAttribute("data-code-wrap", ev.newValue === "wrap" || ev.newValue === "scroll" ? ev.newValue : "auto");
+    show();
+  });
+  show();
+})();
