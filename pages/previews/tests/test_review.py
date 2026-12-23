@@ -475,7 +475,10 @@ class PostingFlowTests(SimpleTestCase):
             calls.append(("DELETE", url, kwargs))
             return mock.Mock(status_code=204)
 
-        return calls, mock.patch.multiple(review.requests, post=mock.DEFAULT, delete=mock.DEFAULT), post, delete
+        nothing_yet = mock.Mock(ok=True, status_code=200)  # the pull request's comments, read before posting
+        nothing_yet.json.return_value = []
+        return calls, mock.patch.multiple(review.requests, post=mock.DEFAULT, delete=mock.DEFAULT,
+                                          get=mock.Mock(return_value=nothing_yet)), post, delete
 
     def test_callback_posts_the_review_and_revokes_the_token(self):
         state = self.authorize()["state"][0]
@@ -534,6 +537,11 @@ class PostingFlowTests(SimpleTestCase):
                                     "errors": ["User can only have one pending review per pull request"]}
         comment = lambda mode, n: {"mode": mode, "comment": {"path": MASTER, "body": str(n)}}
         pending = {"pr": 7, "head_sha": HEAD_SHA, "summary": "", "comments": [comment("line", 0)] + [comment("file", n) for n in range(5)]}
+        nothing_yet = mock.Mock(ok=True, status_code=200)
+        nothing_yet.json.return_value = []
+        patcher = mock.patch.object(review.requests, "get", return_value=nothing_yet)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         with mock.patch.object(review.requests, "post", return_value=answer) as post:
             result = review._post_review("ghu_token", pending)
         self.assertEqual((result["unfinished"], result["posted"], len(result["errors"]), post.call_count), (True, 0, 1, 1))
