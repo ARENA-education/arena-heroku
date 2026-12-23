@@ -1589,7 +1589,7 @@ def _review_state(headers: dict, base: str, review_id) -> tuple[str | None, str 
     if not review_id:
         return None, None
     try:
-        resp = requests.get(f"{base}/reviews/{review_id}", headers=headers, timeout=10)
+        resp = requests.get(f"{base}/reviews/{review_id}", headers=headers, timeout=4)
         resp.raise_for_status()
         data = resp.json()
         return data.get("state"), data.get("html_url")

@@ -56,6 +56,8 @@ class Flow(SimpleTestCase):
                 return answer(body={"object": {"sha": HEAD_SHA}})
             if "/contents/" in url:
                 return answer(content="\n".join(HEAD).encode())
+            if url.endswith("/comments"):  # the pull request's comments, read before a review is posted: none yet
+                return answer(body=[])
             return answer(body={"tree": {"sha": "t0"}})
 
         def post(url, **kw):
