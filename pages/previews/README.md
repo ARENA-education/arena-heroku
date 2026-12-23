@@ -251,7 +251,11 @@ On a preview page (`static/previews/js/review.js`):
   gives the review's edits as a patch file against the pull request's head
   (`review.patch`): apply it on the PR's branch with `git apply`. It holds
   edits only (a comment isn't a change to a file), and it applies to the
-  commit it names in its first line.
+  commit it names in its first line. An edit is found in the file by its own
+  lines and the unchanged ones around them, as many as it takes to tell them
+  from other copies of the same text (`plan_edit`): two exercises' difficulty
+  boxes are the same six lines, and an edit to one is told from the other by
+  the heading above it.
 - In an edit shown as it will read, the words that changed are marked. A
   sentence that was rewritten is one stretch struck out and one added, not
   single words in turn: an unchanged stretch between two changes that is no
@@ -658,6 +662,11 @@ main site's other pages still load scripts from other sites.
   long it is; a solution dropdown, whose source is a code cell, gets no tools.
   A PR that is pushed between opening the confirm page and posting can make
   GitHub refuse a comment whose lines moved: the result page says which.
+- **One unfinished review each.** GitHub keeps one unsubmitted review for each
+  person on a pull request, and takes no other comment from them until it is
+  submitted or discarded. A reviewer who started one on GitHub itself ("Start
+  a review") and left it gets "You have an unfinished review" here, with a
+  link to finish it there; their draft stays in the browser to post after.
 - **Pending reviews live in one web dyno's file cache**, so with more than one
   dyno the GitHub redirect can land on another and find nothing ("expired").
   Move `CACHES` to Redis or Postgres before scaling out.

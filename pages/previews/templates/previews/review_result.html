@@ -23,6 +23,16 @@
     <p class="review-eyebrow">Done</p>
     <h1>Posted {{ posted }} comment{{ posted|pluralize }} to pull request #{{ pr }}</h1>
     <p class="review-lede">They're on GitHub now, under your name, and they'll show on the preview too.</p>
+    {% elif done and unfinished %}
+    <p class="review-eyebrow">Nothing was posted</p>
+    <h1>You have an unfinished review on pull request #{{ pr }}</h1>
+    <p class="review-lede">You started a review on GitHub itself and haven't submitted it. GitHub keeps one unfinished review for each person on a pull request, and takes nothing else from them until it is submitted or discarded, so it refused this one.</p>
+    <p class="review-lede">On GitHub, open the pull request's <em>Files changed</em> tab and submit the review waiting there (the green button at the top right), or delete its comments. Then go back to the preview and submit again: your comments and edits are still in your browser, and nothing is lost.</p>
+    {% elif done and not posted %}
+    <p class="review-eyebrow">Nothing was posted</p>
+    <h1>GitHub took none of your {{ total }} comment{{ total|pluralize }} on pull request #{{ pr }}</h1>
+    <ul class="review-errors">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+    <p class="review-note">The usual cause is a push to the PR after you opened the preview: the lines moved. Reload the preview and try again.</p>
     {% elif done %}
     <p class="review-eyebrow">Partly posted</p>
     <h1>Posted {{ posted }} of {{ total }} comment{{ total|pluralize }} to pull request #{{ pr }}</h1>
@@ -42,13 +52,14 @@
             </button>
         </div>
         <pre id="review-report-text" class="review-report-text" tabindex="0">{{ report }}</pre>
-        <p class="review-note">{% if not done %}Your comments and edits are still in your browser, on the preview: nothing is lost. {% endif %}If this looks like a fault in the site, copy this and send it with the message above, in the <code>#errata</code> channel on Slack or as an issue on GitHub.</p>
+        <p class="review-note">{% if not done or not posted and not commit and not unfinished %}Your comments and edits are still in your browser, on the preview: nothing is lost. {% endif %}If this looks like a fault in the site, copy this and send it with the message above, in the <code>#errata</code> channel on Slack or as an issue on GitHub.</p>
     </section>
     {% endif %}
     <div class="review-actions">
         {% if commit.url %}<a class="review-button review-button-primary" href="{{ commit.url }}">See the commit on GitHub&nbsp;↗</a>{% endif %}
-        {% if back_url %}<a class="review-button{% if not commit.url %} review-button-primary{% endif %}" href="{{ back_url }}">Back to the preview</a>{% endif %}
-        {% if commit %}{% elif review_url %}<a class="review-button review-button-primary" href="{{ review_url }}">See it on GitHub&nbsp;↗</a>
+        {% if unfinished %}<a class="review-button review-button-primary" href="{{ pr_url }}/files">Finish your review on GitHub&nbsp;↗</a>{% endif %}
+        {% if back_url %}<a class="review-button{% if not commit.url and not unfinished %} review-button-primary{% endif %}" href="{{ back_url }}">Back to the preview</a>{% endif %}
+        {% if commit or unfinished %}{% elif review_url %}<a class="review-button review-button-primary" href="{{ review_url }}">See it on GitHub&nbsp;↗</a>
         {% elif pr_url %}<a class="review-button review-button-primary" href="{{ pr_url }}">Open the pull request&nbsp;↗</a>{% endif %}
     </div>
 </div>
