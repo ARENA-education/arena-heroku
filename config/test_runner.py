@@ -35,6 +35,8 @@ SITE_CONFIG = (
     "HEROKU_SLUG_COMMIT",
     "HEROKU_RELEASE_CREATED_AT",
     "OPENAI_API_KEY",
+    "PR_PREVIEW_DIR",
+    "ARENA_AUDIT",
 )
 # Read once, when the site starts (settings.py, and where a local checkout of the materials is)
 AT_START_UP = ("SECRET_KEY", "DEBUG", "REVIEW_CACHE_DIR", "ARENA_MATERIALS_DIR")

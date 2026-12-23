@@ -1347,3 +1347,9 @@ html.diff-unsync .diff-col-head {
 .rv-ed-view .rv-ed-gone .rv-ed-view-num { text-decoration: none; display: inline-block; }
 .rv-ed-view .rv-ed-fold { margin: 0 -12px; padding: 0 12px; background: var(--color-bg-tertiary); color: var(--color-text-muted); font-family: var(--font-body); font-size: 0.75rem; }
 .rv-ed-view.rv-ed-unchanged { padding: 8px 12px; color: var(--color-text-muted); font-family: var(--font-body); }
+
+/* An audit on your own machine (audit.py): a link among the panel's buttons, and a change to the file that is no
+   one block's */
+.rv-panel-backup a.rv-link { text-decoration: none; }
+.rv-panel-backup a.rv-link:hover { text-decoration: underline; }
+.rv-raw .rv-panel-small { margin: 0 0 6px; }

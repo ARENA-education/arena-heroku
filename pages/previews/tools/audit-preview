@@ -1,0 +1,533 @@
+#!/usr/bin/env python3
+"""
+Audit a pull request of the content repo (ARENA_materials) on your own machine, on a local copy of this site.
+
+Run it in a checkout of the content repo that has the pull request's branch checked out (`git audit-pr <N>` does both:
+see README.md in the folder above). It builds the preview of the pull request's commit, as the live site shows one,
+serves it on 127.0.0.1, and from then on the preview's edits are your checkout's master files (pages/previews/audit.py):
+
+    audit-preview [start] [--pr N] [--head COMMIT] [--port P] [--all] [--section 1.3.2 ...] [--rebuild] [--no-open]
+    audit-preview stop          stop the site serving this checkout's audit
+    audit-preview status        say what is being served, and where
+    audit-preview install-alias set up `git audit-pr <N>` and `git audit-done` (in your global git config) to run it
+
+What "start" does:
+  1. Finds the pull request's commit (the branch's upstream, or --head) and where it left main.
+  2. Builds, in a cache folder outside your checkout (~/.cache/arena-audit, or $ARENA_AUDIT_HOME), the pages of the
+     days whose master files the pull request changes: once from main with the pull request's files, with a source
+     map (which lines of the master file each part of a page came from), and once from main with those master files
+     as they were before the pull request, to compare against. Your checkout is not written to by the build.
+  3. Starts this site on 127.0.0.1 with that preview, and prints its address.
+
+It needs git, and a Python with this site's requirements and the converter's (pyyaml, tabulate, markdown-it-py):
+$ARENA_AUDIT_PYTHON, or the .venv of this site's folder or of the checkout, or one it makes in this site's folder.
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+import webbrowser
+from pathlib import Path
+
+SITE = Path(__file__).resolve().parents[3]  # this site's folder: .../pages/previews/tools/audit-preview
+HOME = Path(os.environ.get("ARENA_AUDIT_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "arena-audit")
+NEEDS = ("django", "whitenoise", "markdown", "pygments", "tiktoken", "requests", "yaml", "tabulate", "markdown_it")
+EXTRA = ("tabulate", "markdown-it-py")  # the converter's, beyond this site's requirements.txt
+MASTER_RE = re.compile(r"infrastructure/chapters/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*master_(\d[0-9_]*)\.py\Z")
+MARKER_RE = re.compile(r"<!-- arena-src: (infrastructure/chapters/[A-Za-z0-9_./-]+\.py)#L\d+-L\d+")
+# What the converter is made of (the rest of infrastructure/core describes the course: each commit keeps its own)
+CONVERTER = ("infrastructure/core/main.py", "infrastructure/core/conversion", "infrastructure/core/templates")
+COURSE = ("infrastructure/core/config.yaml", "infrastructure/core/system_requirements.yaml")
+SHARED = CONVERTER + COURSE
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def stop_with(text):
+    print(f"audit-preview: {text}", file=sys.stderr)
+    sys.exit(1)
+
+
+def git(*args, cwd, check=True, binary=False):
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    if done.returncode and check:
+        stop_with(f"git {' '.join(args)}: {done.stderr.decode(errors='replace').strip()}")
+    return done.stdout if binary else done.stdout.decode(errors="replace").strip()
+
+
+def ok(*args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True).returncode == 0
+
+
+# ----------------------------------------------------------------------------------------------------- a Python
+
+
+def python_of(venv):
+    for candidate in (venv / "bin" / "python", venv / "Scripts" / "python.exe"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def has_all(python):
+    return subprocess.run([str(python), "-c", "import " + ", ".join(NEEDS)], capture_output=True).returncode == 0
+
+
+def find_python(worktree):
+    """A Python that can run the site and the converter: one that is there, or a virtualenv made in the site's folder."""
+    named = os.environ.get("ARENA_AUDIT_PYTHON")
+    if named:
+        if not has_all(named):
+            stop_with(f"$ARENA_AUDIT_PYTHON ({named}) can't import all of: {', '.join(NEEDS)}")
+        return Path(named)
+    for venv in (SITE / ".venv", worktree / ".venv"):
+        python = python_of(venv)
+        if python and has_all(python):
+            return python
+    venv = SITE / ".venv"
+    python = python_of(venv)
+    uv = shutil.which("uv")
+    if python is None:
+        say(f"==> Making a virtualenv in {venv}")
+        made = subprocess.run([uv, "venv", "--quiet", str(venv)] if uv else [sys.executable, "-m", "venv", str(venv)])
+        python = python_of(venv)
+        if made.returncode or python is None:
+            stop_with(f"couldn't make a virtualenv in {venv}")
+    say("==> Installing the site's and the converter's requirements")
+    wanted = ["-r", str(SITE / "requirements.txt"), *EXTRA]
+    install = [uv, "pip", "install", "--quiet", "--python", str(python)] if uv else [str(python), "-m", "pip", "install", "--quiet"]
+    if subprocess.run(install + wanted).returncode or not has_all(python):
+        stop_with(f"couldn't install the requirements into {venv}")
+    return python
+
+
+# ---------------------------------------------------------------------------------------------- the pull request
+
+
+def describe(worktree, args):
+    """The pull request being audited in this checkout: its number and title, its commit, and where it left main."""
+    remote = "upstream" if "upstream" in git("remote", cwd=worktree).split() else "origin"
+    # The pull request's commit: what `git audit-pr` checked out (it notes it in refs/audit/<branch>, the branch
+    # itself being moved back to where the pull request left main), else the branch's upstream
+    head = args.head or ""
+    branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree)
+    if not head and ok("rev-parse", "--verify", "-q", f"refs/audit/{branch}", cwd=worktree):
+        head = f"refs/audit/{branch}"
+    if not head:
+        if not ok("rev-parse", "--verify", "-q", "@{u}", cwd=worktree):
+            stop_with("this branch has no upstream to take as the pull request's commit (a pull request from a fork?): "
+                      "pass --head <commit>")
+        head = "@{u}"
+    head = git("rev-parse", "--verify", f"{head}^{{commit}}", cwd=worktree)
+    if not ok("rev-parse", "--verify", "-q", f"{remote}/main", cwd=worktree):
+        stop_with(f"there is no {remote}/main here to compare the pull request with: git fetch {remote}")
+    base = git("merge-base", head, f"{remote}/main", cwd=worktree)
+    main = git("rev-parse", f"{remote}/main", cwd=worktree)
+    pr, title = args.pr, ""
+    if shutil.which("gh"):
+        asked = subprocess.run(
+            ["gh", "pr", "view", *([str(pr)] if pr else []), "--json", "number,title"], cwd=worktree, capture_output=True,
+        )
+        if asked.returncode == 0:
+            said = json.loads(asked.stdout)
+            pr, title = pr or said["number"], said["title"]
+    if not pr:
+        stop_with("couldn't tell which pull request this branch is (gh pr view found none): pass --pr <number>")
+    return {"pr": int(pr), "title": title or f"Pull request #{pr}", "head": head, "base": base, "main": main, "remote": remote}
+
+
+# ------------------------------------------------------------------------------------------------------ building
+
+
+def export(worktree, commit, into, paths=()):
+    """A commit's files (or some of them), written to a folder: what `git archive` gives, your checkout untouched."""
+    into.mkdir(parents=True, exist_ok=True)
+    data = git("archive", "--format=tar", commit, *paths, cwd=worktree, binary=True)
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        try:
+            tar.extractall(into, filter="data")
+        except TypeError:  # Python before 3.12
+            tar.extractall(into)
+
+
+def merged(worktree, path, branch, base, main, python):
+    """A file that main and the branch have both changed since `base`, as it will be once the branch is merged:
+    (its bytes, a word on how it went if not cleanly). Where both changed the same lines of a YAML file, both
+    sides are kept (two days added at the same place, usually), main's first or the branch's first, whichever
+    still reads as YAML; in any other file the branch's version is used as it is."""
+    with tempfile.TemporaryDirectory() as tmp:
+        files = {}
+        for name, commit in (("main", main), ("base", base), ("branch", branch)):
+            done = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=worktree, capture_output=True)
+            files[name] = Path(tmp) / name
+            files[name].write_bytes(done.stdout if done.returncode == 0 else b"")
+        yaml = path.endswith((".yaml", ".yml"))
+        tries = [([], "main", "branch")] + ([(["--union"], "main", "branch"), (["--union"], "branch", "main")] if yaml else [])
+        for flags, first, second in tries:
+            done = subprocess.run(
+                ["git", "merge-file", "-p", *flags, str(files[first]), str(files["base"]), str(files[second])],
+                cwd=tmp, capture_output=True,
+            )
+            if done.returncode != 0:
+                continue
+            if yaml and subprocess.run(
+                [str(python), "-c", "import sys, yaml; yaml.safe_load(sys.stdin.buffer.read())"], input=done.stdout,
+                capture_output=True,
+            ).returncode != 0:
+                continue
+            return done.stdout, "both sides kept where main and the branch changed the same lines" if flags else ""
+        if yaml:
+            stop_with(f"main and this branch both changed {path}, in a way that doesn't merge: merge main into the branch first")
+        return files["branch"].read_bytes(), "main changed the same lines; the branch's version is used"
+
+
+def sections_changed(worktree, base, head):
+    """(ids of the days whose master files the pull request changes, whether it changes what every day is built from)"""
+    names = git("diff", "--name-only", "--no-renames", base, head, "--", "infrastructure", cwd=worktree).splitlines()
+    ids = []
+    for name in names:
+        m = MASTER_RE.match(name)
+        if m and ok("cat-file", "-e", f"{head}:{name}", cwd=worktree):
+            ids.append(m.group(1).replace("_", "."))
+    shared = any(name == s or name.startswith(s + "/") for name in names for s in SHARED)
+    return sorted(set(ids)), shared
+
+
+def all_sections(tree):
+    return sorted({m.group(1).replace("_", ".") for f in (tree / "infrastructure" / "chapters").rglob("master_*.py")
+                   if (m := MASTER_RE.match(f.relative_to(tree).as_posix()))})
+
+
+def convert(tree, ids, python, source_map=None):
+    """Run the converter in an exported tree for some days. Returns (the ids that built, the output of those that didn't)."""
+    for chapter in tree.glob("chapter*/instructions"):
+        (chapter / "pages").mkdir(exist_ok=True)
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env.pop("ARENA_SOURCE_MAP_DIR", None)
+    if source_map:
+        env["ARENA_SOURCE_MAP_DIR"] = str(source_map)
+    built, failed = [], {}
+    for day in ids:
+        done = subprocess.run(
+            [str(python), "main.py", f"--chapters={day}", "--use_py=true", "--generate_files=true", "--overwrite=true",
+             "--verbose=false", "--ruff_format=false"],
+            cwd=tree / "infrastructure" / "core", env=env, capture_output=True, text=True, errors="replace",
+        )
+        out = done.stdout + done.stderr
+        if done.returncode or re.search(r"✗ ERROR processing|^ERROR:", out, re.MULTILINE):
+            failed[day] = out
+        else:
+            built.append(day)
+    return built, failed
+
+
+def build(worktree, pr, python, args, into):
+    """Build the preview of the pull request's commit into `into` (site/pr-<N>/..., and base/ to compare against)."""
+    head_tree, base_tree, maps = into / "head", into / "base", into / "source-map"
+    main = pr["main"]
+    say(f"==> Building the preview of PR #{pr['pr']} at {pr['head'][:7]} (it left main at {pr['base'][:7]})")
+    # What is built is main as it is now with the pull request's files: what the site will show once it is merged,
+    # and what the check on GitHub builds. A file main has also changed since is merged, except a master file: those
+    # are the pull request's line for line, because the edits are measured against them. It is compared with main
+    # as it is now, with the pull request's master files as they were where it left main: so the two differ by
+    # what the pull request changes, and nothing main has done since.
+    export(worktree, main, head_tree)
+    export(worktree, main, base_tree)
+    listed = git("diff", "--name-status", "--no-renames", "-z", pr["base"], pr["head"], cwd=worktree).split("\0")
+    changed = list(zip(listed[0::2], listed[1::2]))
+    on_main = set(git("diff", "--name-only", "--no-renames", "-z", pr["base"], main, cwd=worktree).split("\0"))
+    as_they_are = []
+    for status, path in changed:
+        master = bool(MASTER_RE.match(path))
+        if status.startswith("D"):
+            (head_tree / path).unlink(missing_ok=True)
+        elif path in on_main and not master and not path.endswith(".ipynb"):
+            data, note = merged(worktree, path, pr["head"], pr["base"], main, python)
+            (head_tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (head_tree / path).write_bytes(data)
+            if note and path.startswith("infrastructure/"):
+                say(f"    ({path}: {note})")
+        else:
+            as_they_are.append(path)
+            if master and path in on_main:
+                say(f"    ({path.rsplit('/', 1)[-1]}: main has changed it too since; the preview is of the branch's)")
+        if master:
+            was = subprocess.run(["git", "show", f"{pr['base']}:{path}"], cwd=worktree, capture_output=True)
+            if was.returncode == 0:
+                (base_tree / path).write_bytes(was.stdout)
+            else:
+                (base_tree / path).unlink(missing_ok=True)
+    for k in range(0, len(as_they_are), 200):
+        export(worktree, pr["head"], head_tree, as_they_are[k : k + 200])
+
+    ids, shared = sections_changed(worktree, pr["base"], pr["head"])
+    if args.all:
+        ids = all_sections(head_tree)
+    elif shared:
+        say("    (it also changes what every day is built from: --all builds every day, not only these)")
+    ids = sorted(set(ids) | set(args.section or []))
+    if not ids:
+        stop_with("this pull request changes no master file, so there is no page to audit (--section 1.3.2 builds one anyway)")
+    say(f"    days: {' '.join(ids)}")
+    built, failed = convert(head_tree, ids, python, maps)
+    for day, out in failed.items():
+        say(f"    !! [{day}] didn't build:\n" + "\n".join("       " + line for line in out.strip().splitlines()[-12:]))
+    if not built:
+        stop_with("none of the days built")
+    in_base = set(all_sections(base_tree))
+    _, base_failed = convert(base_tree, [day for day in built if day in in_base], python)
+    for day in base_failed:  # (then the page is compared with the one committed there, as the live site would)
+        say(f"    (main's [{day}] didn't build with this converter: comparing with its committed page)")
+
+    site = into / "site" / f"pr-{pr['pr']}"
+    pages, masters = [], set()
+    for marked in sorted(maps.rglob("*.md")):
+        rel = marked.relative_to(maps).as_posix()
+        if not (head_tree / rel).is_file():
+            continue
+        (site / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(head_tree / rel, site / rel)
+        shutil.copy2(marked, site / (rel[:-3] + ".srcmap.md"))
+        pages.append(rel)
+        masters.update(MARKER_RE.findall(marked.read_text(encoding="utf-8")))
+    masters = sorted(m for m in masters if (head_tree / m).is_file())
+    for master in masters:
+        (site / master).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(head_tree / master, site / master)
+    config = "infrastructure/core/config.yaml"
+    config_changed = (head_tree / config).read_bytes() != (base_tree / config).read_bytes()
+    if config_changed:
+        (site / config).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(head_tree / config, site / config)
+    if not pages:
+        stop_with("the converter wrote no source maps: is markdown-it-py installed for it?")
+    (site / "preview.json").write_text(json.dumps({
+        "pr": pr["pr"], "title": pr["title"], "head_sha": pr["head"], "pages": pages, "notebooks": [],
+        "exercise_files": [], "masters": masters, "source_maps": pages, "config": config_changed,
+    }, indent=1), encoding="utf-8")
+    # What the site doesn't read goes: the pull request's tree, and main's notebooks
+    shutil.rmtree(head_tree, ignore_errors=True)
+    shutil.rmtree(maps, ignore_errors=True)
+    for notebook in base_tree.rglob("*.ipynb"):
+        notebook.unlink()
+    (into / "built.json").write_text(json.dumps({"pages": pages, "masters": masters, "failed": sorted(failed)}), encoding="utf-8")
+    return pages
+
+
+# ------------------------------------------------------------------------------------------------------- serving
+
+
+def audits():
+    """Every audit in the cache: (its folder, what audit.json says)."""
+    found = []
+    for folder in sorted(HOME.glob("pr-*")):
+        try:
+            found.append((folder, json.loads((folder / "audit.json").read_text(encoding="utf-8"))))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+def server_of(folder):
+    """The site serving an audit, if it is running: {"pid", "port"}."""
+    try:
+        said = json.loads((folder / "server.json").read_text(encoding="utf-8"))
+        os.kill(said["pid"], 0)
+    except (OSError, ValueError, KeyError):
+        return None
+    return said if answers(said["port"], folder) else None
+
+
+def answers(port, folder):
+    try:
+        pr = json.loads((folder / "audit.json").read_text(encoding="utf-8"))["pr"]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/pr-preview/pr-{pr}/api/audit/edits/", timeout=3) as r:
+            return r.status == 200
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def stop_server(folder):
+    try:
+        pid = json.loads((folder / "server.json").read_text(encoding="utf-8"))["pid"]
+    except (OSError, ValueError, KeyError):
+        return False
+    try:
+        os.killpg(pid, signal.SIGTERM) if hasattr(os, "killpg") else os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    (folder / "server.json").unlink(missing_ok=True)
+    return True
+
+
+def free_port(wanted):
+    for port in range(wanted, wanted + 50):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+                return port
+            except OSError:
+                continue
+    stop_with(f"no free port from {wanted} up")
+
+
+def serve(folder, pr, python, port):
+    env = {k: v for k, v in os.environ.items() if k not in ("DYNO", "MAIN_SITE_URL", "PREVIEW_SITE_URL")}
+    env.update({
+        "ARENA_AUDIT": str(folder / "audit.json"),
+        "PR_PREVIEW_DIR": str(folder / "site"),
+        "ARENA_MATERIALS_DIR": str(folder / "base"),
+        "DEBUG": "1",
+        "PYTHONUNBUFFERED": "1",
+    })
+    if "GH_TOKEN" not in env and shutil.which("gh"):  # to show the pull request's existing comments beside the page
+        token = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+        if token.returncode == 0 and token.stdout.strip():
+            env["GH_TOKEN"] = token.stdout.strip()
+    log = open(folder / "server.log", "ab")
+    server = subprocess.Popen(
+        [str(python), "manage.py", "runserver", f"127.0.0.1:{port}", "--noreload"], cwd=SITE, env=env,
+        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+    )
+    (folder / "server.json").write_text(json.dumps({"pid": server.pid, "port": port}), encoding="utf-8")
+    for _ in range(120):
+        if server.poll() is not None:
+            break
+        if answers(port, folder):
+            return
+        time.sleep(0.25)
+    stop_server(folder)
+    tail = (folder / "server.log").read_text(encoding="utf-8", errors="replace").strip().splitlines()[-15:]
+    stop_with("the site didn't start:\n" + "\n".join("    " + line for line in tail))
+
+
+def start(args):
+    worktree = Path(git("rev-parse", "--show-toplevel", cwd=Path.cwd()))
+    if not (worktree / "infrastructure" / "chapters").is_dir():
+        stop_with(f"{worktree} isn't a checkout of the content repo (no infrastructure/chapters)")
+    pr = describe(worktree, args)
+    key = hashlib.sha1(f"{worktree}\0{pr['head']}\0{pr['main']}".encode()).hexdigest()[:8]
+    folder = HOME / f"pr-{pr['pr']}-{pr['head'][:10]}-{key}"
+    # An earlier audit in this checkout (of this pull request before it was pushed to, or of another): over
+    for other, said in audits():
+        if other != folder and said.get("worktree") == str(worktree):
+            stop_server(other)
+            shutil.rmtree(other, ignore_errors=True)
+    python = find_python(worktree)
+    wanted = {"all": bool(args.all), "sections": sorted(args.section or [])}
+    if args.rebuild or not (folder / "built.json").is_file() or json.loads((folder / "audit.json").read_text()).get("wanted") != wanted:
+        stop_server(folder)
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        try:
+            build(worktree, pr, python, args, folder)
+        except BaseException:  # (a build that stops, or is stopped, leaves nothing behind)
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        (folder / "audit.json").touch(mode=0o600)
+        (folder / "audit.json").write_text(json.dumps({
+            "pr": pr["pr"], "worktree": str(worktree), "head": pr["head"], "base": pr["base"],
+            "token": secrets.token_urlsafe(24), "wanted": wanted,
+        }), encoding="utf-8")
+    running = server_of(folder)
+    if running and args.port and running["port"] != args.port:
+        stop_server(folder)
+        running = None
+    if not running:
+        stop_server(folder)
+        port = free_port(args.port or 8700 + pr["pr"] % 300)
+        serve(folder, pr, python, port)
+        running = {"port": port}
+    url = f"http://127.0.0.1:{running['port']}/pr-preview/pr-{pr['pr']}/"
+    built = json.loads((folder / "built.json").read_text(encoding="utf-8"))
+    say()
+    say(f"Auditing PR #{pr['pr']} ({pr['title']}) in {worktree}")
+    say(f"    {url}")
+    say(f"    {len(built['pages'])} page(s); edits there and in your editor are the same edits, to these files:")
+    for master in built["masters"]:
+        say(f"      {master}")
+    if built["failed"]:
+        say(f"    didn't build: {' '.join(built['failed'])}")
+    say("    (audit-preview stop, or git audit-done, stops the site)")
+    # A browser is opened only where there is a desktop to open it on: on a machine reached over ssh, or with no
+    # display, what Python finds is a browser for the terminal, which would take the terminal over
+    desktop = sys.platform in ("darwin", "win32") or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if os.environ.get("SSH_CONNECTION") or not desktop:
+        say(f"    To open it from another machine, forward port {running['port']} (VS Code does when you click the address).")
+    elif not args.no_open:
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001 (no browser to open is not an error)
+            pass
+
+
+# `git audit-pr <N>`: check the pull request out with all it changes shown as unstaged changes (the branch is moved
+# back to where it left main; what it was is kept in refs/audit/<branch>), then start the audit site.
+# `git audit-done`: stop the site and put the branch back on the pull request's commit; your own edits stay, unstaged.
+AUDIT_PR = r"""!f() { r=$(git remote | grep -qx upstream && echo upstream || echo origin); git fetch "$r" || return; b=$(gh pr view "$1" --json headRefName -q .headRefName) || return; wt=$(git worktree list --porcelain | grep -B2 -x "branch refs/heads/$b" | sed -n "s/^worktree //p"); if [ -n "$wt" ] && [ "$wt" != "$(pwd -P)" ]; then echo "PR $1: branch $b is already checked out in $wt, auditing there"; cd "$wt" || return; if [ -n "$AUDIT_CD_FILE" ]; then echo "$wt" > "$AUDIT_CD_FILE"; else echo "now run:  cd $wt"; fi; fi; h=$(git rev-parse HEAD); if [ "$(git rev-parse --abbrev-ref HEAD)" = "$b" ] && [ "$h" != "$(git rev-parse @{u} 2>/dev/null)" ] && [ "$h" = "$(git merge-base HEAD "$r/main")" ]; then echo "already auditing PR $1 here (git audit-done to finish)"; else gh pr checkout "$1" && git update-ref "refs/audit/$b" HEAD && git reset -N $(git merge-base HEAD "$r/main") || return; fi; s=$(git config --get arena.website || echo "$(git rev-parse --show-toplevel)/infrastructure/website"); if [ -x "$s/pages/previews/tools/audit-preview" ]; then "$s/pages/previews/tools/audit-preview" start --pr "$1"; else echo "(no audit site: $s has no pages/previews/tools/audit-preview)"; fi; }; f"""
+AUDIT_DONE = r"""!f() { b=$(git rev-parse --abbrev-ref HEAD); s=$(git config --get arena.website || echo "$(git rev-parse --show-toplevel)/infrastructure/website"); if [ -x "$s/pages/previews/tools/audit-preview" ]; then "$s/pages/previews/tools/audit-preview" stop; fi; if git rev-parse -q --verify "refs/audit/$b" >/dev/null; then git reset "refs/audit/$b" && git update-ref -d "refs/audit/$b"; else git reset "@{u}"; fi; }; f"""
+
+
+def install_alias():
+    for name, value in (("alias.audit-pr", AUDIT_PR), ("alias.audit-done", AUDIT_DONE), ("arena.website", str(SITE))):
+        had = subprocess.run(["git", "config", "--global", "--get", name], capture_output=True, text=True).stdout.strip()
+        subprocess.run(["git", "config", "--global", name, value], check=True)
+        say(f"{name}: " + ("unchanged" if had == value else "replaced what was there" if had else "set"))
+    say()
+    say("In a checkout of the content repo:")
+    say("    git audit-pr <N>    check pull request N out, its changes unstaged, and open its audit site")
+    say("    git audit-done      stop the site; the branch is the pull request's again, your edits unstaged")
+
+
+def here():
+    worktree = git("rev-parse", "--show-toplevel", cwd=Path.cwd())
+    return [(folder, said) for folder, said in audits() if said.get("worktree") == worktree]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].strip())
+    parser.add_argument("command", nargs="?", default="start", choices=["start", "stop", "status", "install-alias"])
+    parser.add_argument("--pr", type=int, help="the pull request's number (default: asked of gh, for this branch)")
+    parser.add_argument("--head", help="the pull request's commit (default: this branch's upstream)")
+    parser.add_argument("--port", type=int, help="the port to serve on (default: 8700 + the number's last digits)")
+    parser.add_argument("--all", action="store_true", help="build every day, not only those the pull request changes")
+    parser.add_argument("--section", action="append", metavar="ID", help="build this day too (1.3.2); can be repeated")
+    parser.add_argument("--rebuild", action="store_true", help="build again even if this commit's preview is in the cache")
+    parser.add_argument("--no-open", action="store_true", help="don't open a browser")
+    args = parser.parse_args()
+    if args.command == "start":
+        return start(args)
+    if args.command == "install-alias":
+        return install_alias()
+    mine = here()
+    if args.command == "stop":
+        stopped = [said["pr"] for folder, said in mine if stop_server(folder)]
+        for folder, _ in mine:  # (the built preview goes too: it is rebuilt in seconds, from the commit)
+            shutil.rmtree(folder, ignore_errors=True)
+        say(f"stopped the audit site of PR #{stopped[0]}" if stopped else "no audit site was running for this checkout")
+        return None
+    for folder, said in mine:
+        running = server_of(folder)
+        say(f"PR #{said['pr']} at {said['head'][:7]}: " + (f"http://127.0.0.1:{running['port']}/pr-preview/pr-{said['pr']}/" if running else "not running") + f"  ({folder})")
+    if not mine:
+        say("no audit for this checkout")
+    return None
+
+
+if __name__ == "__main__":
+    main()

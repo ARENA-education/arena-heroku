@@ -4,7 +4,7 @@
 from django.urls import path
 
 from .. import views as site
-from . import preview, review
+from . import audit, preview, review
 
 urlpatterns = [
     # Comments and suggested edits (review.py): read on the preview, posted from the main site. Before the
@@ -14,6 +14,9 @@ urlpatterns = [
     path("pr-preview/pr-<int:pr>/api/review/comments/", review.comments_api, name="review_comments"),
     path("pr-preview/pr-<int:pr>/api/review/master/", review.master_api, name="review_master"),
     path("pr-preview/pr-<int:pr>/api/review/render/", review.render_api, name="review_render"),
+    # An audit on this machine (audit.py): the preview's edits are a checkout's files
+    path("pr-preview/pr-<int:pr>/api/audit/edits/", audit.edits_api, name="audit_edits"),
+    path("pr-preview/pr-<int:pr>/api/audit/patch/", audit.patch, name="audit_patch"),
     path("review/pr-<int:pr>/start/", review.start, name="review_start"),
     path("review/pr-<int:pr>/commit/", review.commit_start, name="review_commit"),
     path("review/pr-<int:pr>/patch/", review.patch, name="review_patch"),

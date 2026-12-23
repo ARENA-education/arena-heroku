@@ -898,12 +898,19 @@ def _site():
 
 
 def _context_for(pr: int) -> ReviewContext:
+    from . import audit  # (audit.py builds on this module)
+
     preview = previews.get_preview(pr)
-    return ReviewContext(preview, lambda path: _site()._fetch_text(previews.raw_url(pr, path)))
+    audited = audit.audit_for(pr)
+    if audited:  # a preview built on this machine: its files and the PR's diff are read here, not from GitHub
+        return audit.Context(preview, audited)
+    return ReviewContext(preview, lambda path: previews.fetch_text(pr, path))
 
 
 def page_config(preview: dict, request) -> dict:
     """What a preview page tells review.js (as JSON in the page): where to send a review, and what is switched on."""
+    from . import audit
+
     main = main_site_url(request) if request else ""
     return {
         "pr": preview["pr"],
@@ -912,6 +919,8 @@ def page_config(preview: dict, request) -> dict:
         "commitUrl": f"{main}/review/pr-{preview['pr']}/commit/" if request and commits_enabled() else "",
         "patchUrl": f"{main}/review/pr-{preview['pr']}/patch/" if request else "",
         "prUrl": preview["pr_url"],
+        # An audit on this machine (audit.py): edits are the checkout's files, not a draft in the browser
+        "audit": audit.page_config(preview) if request else None,
     }
 
 

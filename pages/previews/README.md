@@ -337,6 +337,114 @@ permissions. By hand, it is:
 Without the App's credentials everything but posting works: the confirm page
 says posting isn't set up.
 
+## Auditing a pull request on your own machine
+
+`git audit-pr <N>`, in a checkout of the content repo, checks the pull request
+out and opens its preview from a copy of this site on your machine. There, the
+preview's edits and your checkout's master files are the same thing:
+
+- **Change a master file in your editor**, and within a second the page shows
+  the change as a pending edit on the part it is in, as if you had made it on
+  the page.
+- **Edit a part on the page** ("Save to file"), and the master file in your
+  checkout is changed: an unstaged change, as git sees it. **Revert** on an
+  edit's card puts that part back as the pull request has it.
+- **Comments** are kept in the browser, as on the live site: a file has nowhere
+  to put one. Nothing is posted from an audit. To send your work to the pull
+  request, commit and push the files; or use **Copy my edits**, then
+  **Restore…** on the live preview, to post it as suggestions and comments.
+  (**Restore…** in an audit does the reverse: it writes a draft copied from
+  the live preview into your files.)
+
+### Setting it up, once per machine
+
+```sh
+git clone https://github.com/ARENA-education/arena-heroku     # anywhere
+arena-heroku/pages/previews/tools/audit-preview install-alias
+```
+
+That puts two aliases in your global git config, and notes where this site is
+(`arena.website`). It needs `git`, the `gh` command signed in, and Python 3; the
+first audit makes a virtualenv in the site's folder for the site's and the
+converter's requirements (or set `ARENA_AUDIT_PYTHON` to a Python that has them).
+
+```sh
+cd ARENA_materials
+git audit-pr 1217     # check it out, its changes unstaged; build its preview; start the site
+#   http://127.0.0.1:8717/pr-preview/pr-1217/
+git audit-done        # stop the site; the branch is the pull request's again, your edits unstaged
+```
+
+`git audit-pr` moves the branch back to where the pull request left main, so that
+everything the pull request changes shows as unstaged changes in your editor;
+it notes the pull request's commit in `refs/audit/<branch>`, and `git audit-done`
+puts the branch back on it. Your own edits are whatever the files change
+*since that commit*, whether you made them on the page or in the editor.
+`audit-preview` can also be run by itself in a checkout (`start`, `stop`,
+`status`; `--help` lists the rest).
+
+On a machine you reach over ssh, forward the port it prints (VS Code does when
+you click the address).
+
+### What is built, and where
+
+Nothing is written to your checkout by the build. In `~/.cache/arena-audit`
+(or `$ARENA_AUDIT_HOME`) the tool builds the pages of the days whose master
+files the pull request changes, twice, with the same converter:
+
+- from **main as it is now, with the pull request's files**: what the site will
+  show once it is merged, and what the check on GitHub builds. A file that main
+  has also changed since is merged (the list of days and their requirements,
+  typically); a master file never is, it is the pull request's line for line,
+  because your edits are measured against it;
+- from **main with those master files as they were before the pull request**:
+  what "diff vs main" compares against, so that it shows the pull request's
+  changes and nothing main has done since.
+
+So a branch from before source maps existed can be audited without updating
+it, and so can one that no longer merges cleanly into main's list of days. A
+day that doesn't build is reported with the converter's error, and the others
+are served. The preview is of one commit: after the pull request is pushed to,
+`git audit-done` and `git audit-pr <N>` again.
+
+### How a file's changes become edits
+
+`audit.py` compares each master file in the checkout with the same file at the
+pull request's commit, line by line, and reads the result against the source
+map (which lines each part of a page came from):
+
+- a change inside one part's lines is **that part's edit**, shown in its place
+  on the page. Blank lines around a part count as its own, so a paragraph
+  added under one, or removed together with the blank line below it, is an
+  edit of that part;
+- anything else (a cell's `# ! CELL TYPE` lines, a new cell, two parts
+  rewritten in one go, a blank line taken out between two parts) is shown as
+  the **file's own lines**, as a diff beside the nearest part. The page can
+  revert such a change; to rewrite it, edit the file.
+
+Two details follow from a file not recording *how* it was edited. A paragraph
+added between two parts belongs to the one above it, wherever you typed it.
+And saving a part on the page while the same part has changed in your editor
+is refused, with your text kept in the box: the file is never overwritten with
+something written against an older version of it.
+
+### What the page can do to your machine
+
+The site started for an audit listens on 127.0.0.1 only. Its pages can write
+**the master files the preview is of, in the checkout being audited, and
+nothing else**: not another file, not a master file that is a link to
+somewhere else. A write needs a token that only this audit's pages are given,
+and a request addressed to `127.0.0.1` or `localhost`, so a page of another
+website open in the same browser can neither write nor read
+(`AuditApiTests`). A preview does run the pull request's own HTML, and that
+runs with the token; it is the HTML of a branch you have checked out, which has
+already written those files. Whatever it did would show on the page as a
+pending edit, and in `git diff`.
+
+None of this exists on the live site: without `ARENA_AUDIT` in the environment
+there is no audit, and on Heroku (where `DYNO` is set) there is none whatever
+the environment says.
+
 ## Configuration
 
 Previews themselves need nothing in production: they are read from the
@@ -347,6 +455,8 @@ Comments need the GitHub App, above.
 |---|---|---|
 | `PR_PREVIEW_BRANCH` | `pr-preview` | branch of the content repo holding previews |
 | `PR_PREVIEW_RAW_BASE` | *(unset)* | full base URL to read previews from instead, e.g. a local server |
+| `PR_PREVIEW_DIR` | *(unset)* | a directory on this machine to read previews from instead (laid out as the branch is); set by `tools/audit-preview` |
+| `ARENA_AUDIT` | *(unset)* | the audit being served on this machine (a JSON file written by `tools/audit-preview`); ignored on Heroku |
 | `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | *(unset)* | the review GitHub App; posting is off without them |
 | `MAIN_SITE_URL`, `PREVIEW_SITE_URL` | *(unset)* | the two origins; unset, one origin serves both (development only) |
 | `REVIEW_COMMITS` | *(unset)* | `1` adds **Commit** to the review panel (needs the App's *Contents* permission); off, edits go only into reviews, as suggestions |
