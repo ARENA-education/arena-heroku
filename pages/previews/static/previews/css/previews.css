@@ -31,7 +31,8 @@
 
 .preview-banner-title em {
     display: inline-block;
-    max-width: min(60ch, 100%);
+    /* (of the window, not of the title: a long PR title must not make a phone's page wider than its screen) */
+    max-width: min(60ch, calc(100vw - 3.5rem));
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1511,6 +1512,27 @@ html.diff-unsync .diff-col-head {
 .preview-status-failed .preview-status-sha, .preview-status-conflict .preview-status-sha { background: rgba(255, 255, 255, 0.2); }
 /* Behind, with nothing on the way */
 .preview-status-behind .preview-status-mark { background: #b45309; }
+/* The site's own commit: quiet when it is main's latest, spoken up when it isn't */
+.site-status { background: rgba(255, 255, 255, 0.3); font-weight: 500; }
+.site-status-current .preview-status-mark { display: none; }
+.site-status-deploying { background: #451a03; color: #fff; }
+.site-status-deploying .preview-status-sha { background: rgba(255, 255, 255, 0.2); }
+.site-status-deploying .preview-status-mark {
+    width: 10px;
+    height: 10px;
+    border: 2px solid rgba(255, 255, 255, 0.35);
+    border-top-color: #fff;
+    background: none;
+    animation: preview-status-turn 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .site-status-deploying .preview-status-mark { animation: none; } }
+.site-status-behind { background: #b91c1c; color: #fff; }
+.site-status-behind .preview-status-sha { background: rgba(255, 255, 255, 0.2); }
+.site-status-reload { background: #1d4ed8; color: #fff; }
+.site-status-reload .preview-status-sha { background: rgba(255, 255, 255, 0.2); }
+.site-status-other .preview-status-mark { background: none; border: 1.5px solid currentColor; }
+.preview-banner-folded .site-status-quiet { display: none; }
+
 /* Not known */
 .preview-status-unknown { background: none; font-weight: 500; font-style: italic; opacity: 0.8; }
 .preview-status-unknown .preview-status-mark { background: none; border: 1.5px solid currentColor; }

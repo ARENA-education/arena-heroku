@@ -102,7 +102,58 @@
       slot.appendChild(why);
     }
   }
-  window.arenaPreviewBanner = { show: show, setFolded: setFolded };
+  // ------------------------------------------------------------------ the site itself
+  // Which commit of the site is running, and whether it is its main's latest: a fix to the review tools is only
+  // there once it has been deployed, and a tab opened before a deploy still runs the older scripts.
+  var siteSlot = document.getElementById("site-status");
+  var SITE = {
+    current: function (s, full) {
+      parts(full, ["Site ", sha(s.commit), " \u2713"]);
+      return ["", "The site is running the latest commit of its main branch."];
+    },
+    deploying: function (s, full) {
+      parts(full, ["Site ", sha(s.commit), " \u00b7 deploying ", sha(s.main), s.when ? " (merged " + s.when + ")" : ""]);
+      return ["site deploying\u2026", "A newer commit was merged into the site's main a few minutes ago: Heroku is building and " +
+        "releasing it. Until it is live, this site is the version before it."];
+    },
+    behind: function (s, full) {
+      parts(full, ["Site ", sha(s.commit), " \u00b7 behind main", s.behind ? " by " + s.behind : "", " (", sha(s.main), s.when ? ", merged " + s.when : "", ")"]);
+      return ["site behind main", "The site's main has had a newer commit for a while and the site isn't running it: its release " +
+        "may have failed (the tests gate it), or nothing deploys main here."];
+    },
+    other: function (s, full) {
+      parts(full, ["Site ", sha(s.commit), " \u00b7 not a build of main"]);
+      return ["", "The site is running a commit that isn't one of its main branch's (a branch, or a checkout with changes)."];
+    },
+    reload: function (s, full) {
+      parts(full, ["Site updated to ", sha(s.commit), " \u00b7 this page is from ", sha(s.page)]);
+      return ["site updated", "The site has been deployed since this page was loaded, so the page's scripts are the older " +
+        "ones. Reload to get the new ones: your pending comments and edits are kept."];
+    },
+  };
+  function showSite(status) {
+    if (!siteSlot) return;
+    siteSlot.innerHTML = "";
+    if (!status || !SITE[status.state]) { siteSlot.hidden = true; return; }
+    siteSlot.hidden = false;
+    siteSlot.className = "preview-status site-status site-status-" + status.state;
+    siteSlot.appendChild(el("i", "preview-status-mark"));
+    var full = el("span", "preview-status-full");
+    var said = SITE[status.state](status, full);
+    siteSlot.title = said[1];
+    siteSlot.appendChild(full);
+    // (folded, the site is only spoken of when something is to be said)
+    siteSlot.classList.toggle("site-status-quiet", !said[0]);
+    siteSlot.appendChild(el("span", "preview-status-brief", said[0]));
+    if (status.state === "reload") {
+      var reload = el("button", "preview-status-action", "Reload");
+      reload.type = "button";
+      reload.addEventListener("click", function () { location.reload(); });
+      siteSlot.appendChild(reload);
+    }
+  }
+
+  window.arenaPreviewBanner = { show: show, showSite: showSite, setFolded: setFolded };
 
   // ------------------------------------------------------------------ asking the site
   // Twice a minute while the tab is in view (every ten seconds while a build is on its way), the site says which
@@ -119,8 +170,15 @@
     return Math.round(s / 86400) + " days ago";
   }
   var timer = null, asking = false, last = null;
+  var pageSite = siteSlot ? siteSlot.dataset.commit || "" : "";
+  function takeSite(site) {
+    if (!site || !site.commit || !pageSite) { showSite(null); return; }
+    if (site.commit !== pageSite) { showSite({ state: "reload", commit: site.commit, page: pageSite }); return; }
+    showSite({ state: site.state, commit: site.commit, main: site.main, behind: site.behind, when: site.since ? ago(site.since) : "" });
+  }
   function take(said) {
     last = said;
+    takeSite(said.site);
     if (said.shown && said.shown !== pageHead) {
       show({ state: "ready", shown: pageHead, head: said.shown });
     } else {
