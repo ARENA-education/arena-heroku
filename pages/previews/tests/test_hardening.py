@@ -104,6 +104,32 @@ class PathTests(SimpleTestCase):
 
 
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
+class BeforeApiTests(Flow):
+    """What the editor's "Undo the PR's change" asks the site: a part of the page as it was before the pull request."""
+
+    URL = "/pr-preview/pr-7/api/review/before/"
+
+    def test_it_answers_for_a_cell_of_the_preview(self):
+        quotes = "'" * 3
+        patch = "\n".join(["@@ -3,6 +3,6 @@ x", " r" + quotes, " # Rays", " ", "-Light is a wave.", "+Light travels in **straight** lines.", " " + quotes, " "])
+        with mock.patch.object(review, "_context_for", side_effect=lambda pr: context(patch=patch)):
+            resp = self.client.get(self.URL, {"path": MASTER, "start": 5, "end": 9})
+        self.assertEqual(resp.json(), {"lines": ["# Rays", "", "Light is a wave."], "new": False})
+
+    def test_bad_requests(self):
+        self.assertEqual(self.client.get(self.URL, {"path": MASTER, "start": "x", "end": 9}).status_code, 400)
+        with mock.patch("pages.views.get_all_chapters", return_value=[]):  # (the 404 page lists the chapters)
+            other = self.client.get(self.URL, {"path": "infrastructure/chapters/other/master_9_9.py", "start": 1, "end": 3})
+        self.assertEqual(other.status_code, 404)
+        self.assertEqual(self.client.post(self.URL, {"path": MASTER, "start": 5, "end": 9}).status_code, 405)
+
+    def test_github_not_answering_is_said(self):
+        with mock.patch.object(review.ReviewContext, "before", side_effect=review.requests.ConnectionError("down")):
+            resp = self.client.get(self.URL, {"path": MASTER, "start": 5, "end": 9})
+        self.assertEqual((resp.status_code, resp.json()), (502, {"error": "Couldn't read the pull request from GitHub"}))
+
+
+@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
 class MathsTests(Flow):
     """The confirmation pages draw the $...$ in a change as maths, with a tick box to see it as typed. The renderer
     is a copy that is part of the site, since nothing from another site runs on the pages that sign in to GitHub."""
@@ -112,20 +138,34 @@ class MathsTests(Flow):
     SCRIPTS = ["previews/vendor/katex-0.16.9/katex.min.js", "previews/vendor/katex-0.16.9/auto-render.min.js", "previews/js/maths.js"]
 
     def test_a_change_with_maths_in_it_gets_the_renderer_and_the_tick_box(self):
-        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
-            html = self.start([self.MATHS], url=url).content.decode()
-            self.assertIn('<input type="checkbox" id="review-maths-typed">', html, url)
-            at = [html.index(f'<script src="/static/{script}"></script>') for script in self.SCRIPTS]
-            self.assertEqual(at, sorted(at), "the renderer, then what uses it")
-            self.assertIn('<span class="review-diff-text">Light travels $c \\cdot t$ in straight lines.</span>', html,
-                          "the line as typed is on the page: the script adds the drawn one beside it")
-            self.assertEqual([src for src in re.findall(r"<script[^>]*\ssrc=[\"']([^\"']+)", html) if not src.startswith("/static/")], [])
+        html = self.start([self.MATHS]).content.decode()
+        self.assertIn('<input type="checkbox" id="review-maths-typed">', html)
+        at = [html.index(f'<script src="/static/{script}"></script>') for script in self.SCRIPTS]
+        self.assertEqual(at, sorted(at), "the renderer, then what uses it")
+        self.assertIn('<div class="review-diff review-diff-prose">', html)
+        self.assertIn('<span class="review-diff-text">Light travels $c \\cdot t$ in straight lines.</span>', html,
+                      "the line as typed is on the page: the script adds the drawn one beside it")
+        self.assertEqual([src for src in re.findall(r"<script[^>]*\ssrc=[\"']([^\"']+)", html) if not src.startswith("/static/")], [])
 
     def test_a_change_without_maths_loads_none_of_it(self):
-        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
-            html = self.start([EDIT], url=url).content.decode()
-            self.assertNotIn("katex.min.js", html)
-            self.assertNotIn("review-maths-typed", html)
+        html = self.start([EDIT]).content.decode()
+        self.assertNotIn("katex.min.js", html)
+        self.assertNotIn("review-maths-typed", html)
+
+    def test_the_commit_page_shows_maths_as_typed(self):
+        """It shows whole files' changes, code and prose together, and a $ in code isn't maths."""
+        html = self.start([self.MATHS], url="/review/pr-7/commit/").content.decode()
+        self.assertIn("Light travels $c \\cdot t$ in straight lines.", html)
+        self.assertNotIn("katex.min.js", html)
+        self.assertNotIn("review-maths-typed", html)
+
+    def test_a_dollar_in_a_code_cell_is_not_maths(self):
+        code = {"kind": "suggestion", "path": MASTER, "start": 15, "end": 16, "replacement": 'def ray(x):\n    return f"${x} and $5"'}
+        resp = self.start([code])
+        self.assertFalse(resp.context["maths"])
+        html = resp.content.decode()
+        self.assertIn('<div class="review-diff">', html)
+        self.assertNotIn("katex.min.js", html)
 
     def test_the_renderer_is_the_copy_that_was_checked(self):
         """KaTeX 0.16.9 as its authors published it: these are the hashes their documentation gives for the two
@@ -190,6 +230,26 @@ class ReportTests(Flow):
 
     def test_a_review_that_can_be_posted_has_no_such_box(self):
         self.assertNotContains(self.start(), "What you were submitting")
+
+    def test_the_confirmation_pages_have_copy_my_edits(self):
+        """The same text as "Copy my edits" on a preview gives, to keep or to paste into "Restore…" elsewhere: what
+        the preview sent, with all a draft needs (each edit's id and the kind of cell it is in go along for this)."""
+        sent = {"kind": "suggestion", "path": MASTER, "start": 5, "end": 9, "id": "e1", "cellType": "markdown",
+                "original": "# Rays\n\nLight travels in **straight** lines.", "replacement": "# Rays\n\nLight <b>bends</b>."}
+        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
+            page = self.start([sent], url=url)
+            html = page.content.decode()
+            self.assertEqual(page.status_code, 200, url)
+            self.assertIn('data-copy="review-draft-text"', html, url)
+            self.assertIn("<span>Copy my edits</span>", html, url)
+            self.assertIn('<script src="/static/previews/js/copy.js"></script>', html, url)
+            held = re.search(r'<pre id="review-draft-text" hidden>(.*?)</pre>', html, re.S)
+            self.assertIsNotNone(held, url)
+            self.assertNotIn("<b>bends</b>", held.group(1))
+            self.assertEqual(json.loads(page.context["report"]), {"items": [sent]})
+        # ...and on the review's page each card can be copied by itself (copy.js takes it out of the same text)
+        two = self.start([sent, COMMENT]).content.decode()
+        self.assertEqual(re.findall(r'class="review-copy review-copy-one" data-copy="review-draft-text" data-copy-item="(\d+)"', two), ["0", "1"])
 
     def test_a_review_github_refuses_shows_it_too(self):
         confirm = self.start([COMMENT])

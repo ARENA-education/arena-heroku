@@ -378,7 +378,7 @@
     var where = el("span", "rv-card-where", "loading lines…");
     head.appendChild(title);
     head.appendChild(where);
-    var tabEdit = null, tabChanges = null;
+    var tabEdit = null, tabChanges = null, undoPr = null;
     if (inPlace) {
       var tabs = el("span", "rv-ed-tabs");
       tabEdit = el("button", "rv-ed-tab", "Edit");
@@ -390,6 +390,13 @@
       tabs.appendChild(tabEdit);
       tabs.appendChild(tabChanges);
       head.appendChild(tabs);
+      // Shown once it's known that the pull request changes lines here
+      undoPr = el("button", "rv-ed-tab rv-ed-undo-pr", "↶ Undo the PR's change");
+      undoPr.type = "button";
+      undoPr.hidden = true;
+      undoPr.title = "Fills in this part as it was before the pull request. Change it further if you like, then add " +
+        "it to your review: it is posted like any other edit.";
+      head.appendChild(undoPr);
     }
     var chipSlot = el("span", "rv-chip-slot");
     chipSlot.appendChild(whereChip(kind, "loading"));
@@ -511,7 +518,28 @@
       if (!ed) return;
       ed.revealCaret(head.getBoundingClientRect().bottom, window.innerHeight - foot.getBoundingClientRect().top);
     }
+    // "Undo the PR's change": the text of this part before the pull request goes into the editor, as an edit of yours
+    function undoThePr() {
+      if (!ed) return;
+      var label = undoPr.textContent;
+      undoPr.disabled = true;
+      undoPr.textContent = "Looking it up…";
+      var url = basePath + "/api/review/before/?" + new URLSearchParams({ path: cell.path, start: cell.start, end: cell.end });
+      fetch(url, { credentials: "same-origin" }).then(function (r) {
+        return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "HTTP " + r.status); return j; });
+      }).then(function (before) {
+        if (!document.contains(card)) return;
+        if (before.unchanged) { toast("The pull request doesn't change this part, so there is nothing to undo here."); return; }
+        if (before.reason) { toast("This can't be undone in one go: " + before.reason + ". Edit it by hand."); return; }
+        show("edit");
+        ed.replaceAll(before.lines.join("\n"));
+        if (before.new) toast("This part is new in the pull request, so undoing it removes it. Add it to your review to suggest that.");
+      }).catch(function (err) {
+        toast("Couldn't look up what was here before the pull request (" + err.message + "). Try again in a moment.");
+      }).then(function () { undoPr.disabled = false; undoPr.textContent = label; });
+    }
     if (inPlace) {
+      undoPr.addEventListener("click", undoThePr);
       tabEdit.addEventListener("click", function () { show("edit"); });
       tabChanges.addEventListener("click", function () { show("changes"); });
       card.addEventListener("keyup", reveal);
@@ -544,6 +572,7 @@
         opened = ed.getValue();
         slot.innerHTML = "";
         slot.appendChild(ed.root);
+        undoPr.hidden = !(src.anchored && src.in_diff);
         if (fromCurrent) {
           var earlier = el("div", "rv-earlier");
           var earlierHead = el("div", "rv-earlier-head");
@@ -674,10 +703,24 @@
     }
     var edit = el("button", "rv-link", "Edit");
     edit.type = "button";
+    // Just this one, in the form "Copy my edits" gives a whole draft in: "Restore…" takes it
+    var copy = el("button", "rv-link", "Copy");
+    copy.type = "button";
+    copy.title = "Copies this one " + (item.kind === "suggestion" ? "edit" : "comment") +
+      " as text: to keep, or to paste into \u201cRestore…\u201d on a preview";
+    copy.addEventListener("click", function () {
+      var one = {};
+      Object.keys(item).forEach(function (k) { if (k !== "showOriginal") one[k] = item[k]; });
+      var text = JSON.stringify({ items: [one], summary: "" });
+      var done = function () { copy.textContent = "Copied"; setTimeout(function () { copy.textContent = "Copy"; }, 1500); };
+      if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { prompt("Copy this:", text); });
+      else prompt("Copy this:", text);
+    });
     var del = el("button", "rv-link rv-link-danger", "Delete");
     del.type = "button";
     var tools = el("span", "rv-card-tools");
     tools.appendChild(edit);
+    tools.appendChild(copy);
     tools.appendChild(del);
     head.appendChild(tools);
     card.appendChild(head);
@@ -797,6 +840,59 @@
     while (j < m) ops.push(["+", j++]);
     return ops;
   }
+  // A word-by-word comparison keeps every word the two texts happen to share, so a sentence that was rewritten
+  // comes out as single words struck out and added in turn, which can't be read. So an unchanged stretch between
+  // two changes that is no longer than either of them isn't kept: it joins them, and the whole reads as one run
+  // of removed text followed by one run of added text. (The rule of diff-match-patch's "semantic clean-up", here
+  // on words; repeated until nothing joins, since a joined change is longer.) A word swapped in a sentence that
+  // is otherwise the same is still marked by itself: the unchanged words around it are longer than the change.
+  function tidyDiff(ops, oldTok, newTok) {
+    var runs = [];  // {same, old: [indices into oldTok], now: [indices into newTok]}
+    ops.forEach(function (op) {
+      var same = op[0] === "=", last = runs[runs.length - 1];
+      if (!last || last.same !== same) { last = { same: same, old: [], now: [] }; runs.push(last); }
+      if (op[0] !== "+") last.old.push(op[1]);
+      if (op[0] !== "-") last.now.push(op[op[0] === "=" ? 2 : 1]);
+    });
+    function size(tok, at) {  // in letters: spaces don't count
+      var n = 0;
+      for (var i = 0; i < at.length; i++) n += tok[at[i]].trim().length;
+      return n;
+    }
+    for (var joined = true; joined;) {
+      joined = false;
+      for (var k = 1; k < runs.length - 1; k++) {
+        var run = runs[k], before = runs[k - 1], after = runs[k + 1];
+        if (!run.same || before.same || after.same) continue;
+        var n = size(newTok, run.now);
+        if (n <= Math.max(size(oldTok, before.old), size(newTok, before.now)) &&
+            n <= Math.max(size(oldTok, after.old), size(newTok, after.now))) {
+          before.old = before.old.concat(run.old, after.old);
+          before.now = before.now.concat(run.now, after.now);
+          runs.splice(k, 2);
+          joined = true;
+          k--;
+        }
+      }
+    }
+    var out = [];
+    runs.forEach(function (run) {
+      if (run.same) { run.old.forEach(function (i, n) { out.push(["=", i, run.now[n]]); }); return; }
+      run.old.forEach(function (i) { out.push(["-", i]); });  // what was removed, then what was added
+      run.now.forEach(function (j) { out.push(["+", j]); });
+    });
+    return out;
+  }
+  // (for the site's own checks: the changes between two texts as [sign, text] runs)
+  window.arenaReviewWordDiff = function (before, after) {
+    var a = tokens(before), b = tokens(after), ops = diffTokens(a, b), out = [];
+    if (!ops) return null;
+    tidyDiff(ops, a, b).forEach(function (op) {
+      var text = op[0] === "+" ? b[op[1]] : a[op[1]], last = out[out.length - 1];
+      if (last && last[0] === op[0]) last[1] += text; else out.push([op[0], text]);
+    });
+    return out;
+  };
   function markChanges(block, originals) {
     var oldText = originals.map(function (e) { return textNodes(e).map(function (t) { return t.nodeValue; }).join(""); }).join(" ");
     var nodes = textNodes(block);
@@ -805,6 +901,7 @@
     var oldTok = tokens(oldText);
     var ops = diffTokens(oldTok, newTok);
     if (!ops) return;
+    ops = tidyDiff(ops, oldTok, newTok);
     // Per text node: its pieces in order, each kept, added, or removed (removed words go before the next token)
     var pieces = nodes.map(function () { return []; });
     var pendingDel = [];
@@ -1264,7 +1361,9 @@
         // With what its block was (hash, original): the site places it by that, not by line numbers that may be
         // from before the pull request's last push
         var o = { kind: i.kind, path: i.path, start: i.start, end: i.end };
-        ["body", "quote", "hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
+        // ...and with its id and the kind of cell it is in, which the site doesn't use: the confirmation page hands
+        // what it was sent back for "Copy my edits", and "Restore…" on a preview reads that
+        ["id", "body", "quote", "hash", "original", "cellType"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
         // (an edit's text goes even when it is empty: that edit removes its block)
         if (i.kind === "suggestion" && typeof i.replacement === "string") o.replacement = i.replacement;
         return o;

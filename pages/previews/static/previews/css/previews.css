@@ -875,8 +875,12 @@ html.diff-unsync .diff-col-head {
 .review-maths-drawn .review-diff-typed { display: none; }
 .review-maths-drawn.review-maths-as-typed .review-diff-typed { display: inline; }
 .review-maths-drawn.review-maths-as-typed .review-diff-drawn { display: none; }
-.review-diff-drawn .katex { font-size: 1.1em; text-indent: 0; }
-.review-diff-drawn .katex-display { margin: 0.3em 0; }
+.review-diff-drawn .katex, .review-diff-formula .katex { font-size: 1.1em; text-indent: 0; }
+.review-diff-drawn .katex-display, .review-diff-formula .katex-display { margin: 0.3em 0; }
+/* A formula of several lines is there whole, drawn, in place of its lines of text; as typed, the lines are back */
+.review-diff-formula { display: none; }
+.review-maths-drawn:not(.review-maths-as-typed) .review-diff-formula { display: block; }
+.review-maths-drawn:not(.review-maths-as-typed) .review-diff-inblock { display: none; }
 .review-toggle {
     /* (stays in reach while a long list of changes scrolls past) */
     position: sticky;
@@ -948,6 +952,8 @@ html.diff-unsync .diff-col-head {
 
 .review-note-warn { color: var(--rv-warn); }
 
+.review-copy-edits { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; cursor: pointer; }
+.review-copy.review-copy-one { padding: 2px 8px; font-size: 0.75rem; }
 /* On a page that says nothing was posted: what the preview sent, to copy into a report */
 .review-report { margin: var(--spacing-lg) 0; }
 .review-report-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
@@ -1151,6 +1157,10 @@ html.diff-unsync .diff-col-head {
     cursor: pointer;
 }
 .rv-ed-tab[aria-pressed="true"] { border-color: var(--rv-accent); background: var(--rv-accent-soft); color: var(--rv-accent); }
+.rv-ed-tab.rv-ed-undo-pr { margin-left: 4px; }
+.rv-ed-tab.rv-ed-undo-pr:hover { border-color: var(--rv-gone-edge); color: var(--rv-gone-edge); }
+.rv-ed-tab[disabled] { opacity: 0.6; cursor: default; }
+.rv-ed-tab[hidden] { display: none; }
 
 .rv-ed {
     position: relative;

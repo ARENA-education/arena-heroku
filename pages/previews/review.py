@@ -240,6 +240,65 @@ def diff_hunks(patch: str | None) -> list[tuple[int, int]]:
     return hunks
 
 
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def before_the_pr(head: list[str], patch: str, first: int, last: int) -> tuple[list[str] | None, str]:
+    """Lines first..last of a file at the pull request's head as they were before it, read back from its diff
+    (`patch`, as GitHub's API gives it for the file): the lines it added are taken out, and the lines it removed
+    are put back. Returns (lines, "") or (None, why not).
+
+    Lines the PR removed from right above or below these lines, with no unchanged line between, are put back too:
+    a line taken off the start of a paragraph is part of what the paragraph was. A change that replaces these
+    lines together with their neighbours, in one go, can't be undone for these lines alone."""
+    put_back: dict[int, list[str]] = {}  # head line -> the removed lines that go back in before it
+    added: set[int] = set()
+    run, at = None, 0  # the change being read (removed lines, then added ones), and the head line the diff is at
+    runs = []
+    for line in patch.split("\n"):
+        hunk = _HUNK_RE.match(line)
+        if hunk:
+            run, at = None, int(hunk.group(1))
+            continue
+        if not at or line.startswith("\\"):  # before the first hunk; "\ No newline at end of file"
+            continue
+        if line[:1] in "-+":
+            if run is None:
+                run = {"at": at, "added": 0, "removed": []}
+                runs.append(run)
+            if line[0] == "-":
+                run["removed"].append(line[1:])
+                continue
+            run["added"] += 1
+        else:
+            run = None
+        # an added or an unchanged line: it is line `at` of the head, if the diff is of this file as it is now
+        if at <= len(head) and head[at - 1] != line[1:]:
+            return None, "the pull request has changed since this page was loaded: reload it"
+        at += 1
+    for run in runs:
+        a, b = run["at"], run["at"] + run["added"] - 1
+        if not run["added"]:
+            if first <= a <= last + 1:
+                put_back.setdefault(a, []).extend(run["removed"])
+        elif b < first or a > last:
+            continue
+        elif first <= a and b <= last:
+            put_back.setdefault(a, []).extend(run["removed"])
+            added.update(range(a, b + 1))
+        elif not run["removed"]:  # new lines, some of them here: those go
+            added.update(range(max(a, first), min(b, last) + 1))
+        else:
+            return None, "the pull request rewrote this part together with the part next to it"
+    lines = []
+    for n in range(first, last + 1):
+        lines.extend(put_back.get(n, []))
+        if n not in added:
+            lines.append(head[n - 1])
+    lines.extend(put_back.get(last + 1, []))
+    return lines, ""
+
+
 def in_one_hunk(hunks: list[tuple[int, int]], start: int, end: int) -> bool:
     return any(a <= start and end <= b for a, b in hunks)
 
@@ -395,6 +454,30 @@ class ReviewContext:
             result["hunks"] = hunks  # the parts of this cell a line comment or suggestion can go on
             result["in_diff"] = bool(hunks)
         return result
+
+
+    def before(self, path: str, start: int, end: int) -> dict:
+        """What a cell's lines (merged lines from its marker) were before the pull request, for "put it back as it
+        was": {"lines": [...]} (with "new" if the PR added them all, so there is nothing to put back),
+        {"unchanged": True} if the PR doesn't change them, or {"reason": "..."} if it can't be told."""
+        where = self.locate(path, start, end)
+        if not where["anchored"]:
+            return {"reason": "main has changed these lines since the pull request was last updated"}
+        changed = self.files().get(path)
+        if changed is None:
+            return {"unchanged": True}
+        if changed.get("status") == "added":
+            return {"lines": [], "new": True}
+        if not changed.get("patch"):
+            return {"reason": "the change to this file is too large for GitHub to describe"}
+        head = self.sources(path)[1]
+        first, last = where["head_start"], where["head_end"]
+        lines, why = before_the_pr(head, changed["patch"], first, last)
+        if lines is None:
+            return {"reason": why}
+        if lines == head[first - 1 : last]:
+            return {"unchanged": True}
+        return {"lines": lines, "new": not lines}
 
 
 # ----------------------------------------------------------------------------------------- the comments on the PR
@@ -578,16 +661,70 @@ def _refused(request, pr: int, error: str, status: int = 400):
     }, status=status)
 
 
+def display_maths(lines: list[str]) -> list[tuple[int, int]]:
+    """(first, last) line of each $$ ... $$ in `lines` that takes more than one line."""
+    blocks, opened = [], None
+    for i, line in enumerate(lines):
+        if line.count("$$") % 2:  # it opens one or closes one (a line with both, $$x$$, is a formula by itself)
+            if opened is None:
+                opened = i
+            else:
+                blocks.append((opened, i))
+                opened = None
+    return blocks
+
+
+def _formula(lines: list[str]) -> str:
+    """What is between the $$ of a block of display maths (in a blockquote, without the quote marks)."""
+    if all(line.lstrip().startswith(">") for line in lines):
+        lines = [re.sub(r"^\s*>\s?", "", line) for line in lines]
+    return "\n".join(lines).split("$$", 1)[1].rsplit("$$", 1)[0].strip("\n")
+
+
 def display(item: dict, planned: dict) -> dict:
-    """How the confirmation page shows one comment: its lines, what it says, and the change it suggests."""
+    """How the confirmation page shows one comment: its lines, what it says, and the change it suggests.
+
+    `diff` is the change as lines of text: (sign, line). `rows` is the same for the page, which draws maths
+    (static/previews/js/maths.js) unless asked for it as typed. A line with its own $...$ is drawn where it is. A
+    change inside display maths that takes several lines ($$ on a line of its own, usually) can't be: the changed
+    line has no $ on it. For those, `rows` also has the whole formula as it was and as it will be ("formula"), and
+    marks the lines of text they stand for ("block"). Only for prose: a $ in a code cell isn't maths."""
     where = planned["where"]
     lines = planned["lines"]
-    diff = []
+    diff, rows = [], []
     if planned["is_suggestion"]:
         old, new = where["lines"], new_lines(item)
         a, b, c, d = changed_span(old, new)
         diff = ([(" ", l) for l in old[max(0, a - 1) : a]] + [("-", l) for l in old[a:b]]
                 + [("+", l) for l in new[c:d]] + [(" ", l) for l in old[b : b + 1]])
+        prose = where.get("cell_type") == "markdown"
+        was, now = (display_maths(old), display_maths(new)) if prose else ([], [])
+        # The formulas the change touches: where it removes or changes lines, and where it adds them (or, if it
+        # only removes lines, the one they went from)
+        was = [(s, e) for s, e in was if s < b and a <= e]
+        now = [(s, e) for s, e in now if (s < d and c <= e if c < d else s < c <= e)]
+
+        def formula(sign: str, side: str, source: list[str], blocks: list, k: int) -> None:
+            s, e = blocks[k]
+            rows.append({"sign": sign, "text": "$$" + reveal(_formula(source[s : e + 1])) + "$$", "block": f"{side}{k}",
+                         "formula": True})
+
+        def text(sign: str, side: str, source: list[str], blocks: list, first: int, last: int) -> None:
+            """Lines first..last-1 of `source`, each formula after the last of the lines shown that are in it."""
+            where_in = lambda i: next((k for k, (s, e) in enumerate(blocks) if s <= i <= e), None)
+            for i in range(first, last):
+                k = where_in(i)
+                rows.append({"sign": sign, "text": reveal(source[i]), "block": "" if k is None else f"{side}{k}"})
+                if sign != " " and k is not None and (i == last - 1 or where_in(i + 1) != k):
+                    formula(sign, side, source, blocks, k)
+
+        text(" ", "o", old, was, max(0, a - 1), a)
+        text("-", "o", old, was, a, b)
+        text("+", "n", new, now, c, d)
+        if c == d:
+            for k in range(len(now)):
+                formula("+", "n", new, now, k)
+        text(" ", "o", old, was, b, min(b + 1, len(old)))
     return {
         "file": where["path"].rsplit("/", 1)[-1],
         "path": where["path"],
@@ -597,6 +734,8 @@ def display(item: dict, planned: dict) -> dict:
         "quote": reveal(item.get("quote", "").strip()),
         "body": reveal(item.get("body", "").strip()),
         "diff": [(sign, reveal(line)) for sign, line in diff],
+        "rows": rows,
+        "prose": planned["is_suggestion"] and where.get("cell_type") == "markdown",
     }
 
 
@@ -774,6 +913,22 @@ def source_api(request, pr: int):
 
 
 @require_GET
+def before_api(request, pr: int):
+    """GET .../api/review/before/?path=&start=&end= : a cell's lines as they were before the pull request (see
+    ReviewContext.before), for the editor's "Put back as it was"."""
+    context = _context_for(pr)
+    try:
+        start, end = int(request.GET.get("start", "")), int(request.GET.get("end", ""))
+    except ValueError:
+        return HttpResponseBadRequest("start and end must be line numbers")
+    try:
+        return JsonResponse(context.before(request.GET.get("path", ""), start, end))
+    except requests.RequestException as e:
+        logger.warning("review before for PR #%s: %s", pr, e)
+        return JsonResponse({"error": "Couldn't read the pull request from GitHub"}, status=502)
+
+
+@require_GET
 def master_api(request, pr: int):
     """GET .../api/review/master/?path= : one of the preview's master files (as merged into main), so the page can
     work out which lines each of its blocks came from."""
@@ -935,10 +1090,12 @@ def start(request, pr: int):
             for text in (item.get("body", ""), item.get("quote", ""), item.get("replacement") or "")
         ),
         "planned": (shown := [display(item, p) for item, p in zip(draft["items"], planned)]),
-        "maths": any("$" in line for item in shown for _, line in item["diff"]),  # drawn, on the page (maths.js)
+        # (drawn on the page, by maths.js, which is loaded only if there is some)
+        "maths": any("$" in row["text"] for item in shown if item["prose"] for row in item["rows"]),
         "n_suggestions": sum(p["is_suggestion"] and p["mode"] == "line" for p in planned),
         "posting_enabled": posting_enabled(),
         "back_url": _safe_back_url(request, request.POST.get("back", "")),
+        "report": report_of(request.POST.get("draft", "")),  # for "Copy my edits"
     })
     response.set_cookie(_cookie_name(request), nonce, max_age=REVIEW_TTL, secure=request.is_secure(), httponly=True,
                         samesite="Lax", path="/")
@@ -997,10 +1154,10 @@ def commit_start(request, pr: int):
         }, REVIEW_TTL)
     response = render(request, "previews/review_commit_confirm.html", {
         "hidden_characters": any(_HIDDEN_RE.search(i["replacement"]) for i in items),
-        "maths": any("$" in line for f in files for _, line in f["diff"]),
         "pr": pr, "pr_url": f"{web_url()}/{repo()}/pull/{pr}", "review_id": review_id, "files": files,
         "problems": problems, "n_edits": len(edits), "message": message, "head_ref": head.get("ref", ""),
         "posting_enabled": posting_enabled(), "back_url": back,
+        "report": report_of(request.POST.get("draft", "")),
     })
     response.set_cookie(_cookie_name(request), nonce, max_age=REVIEW_TTL, secure=request.is_secure(), httponly=True,
                         samesite="Lax", path="/")

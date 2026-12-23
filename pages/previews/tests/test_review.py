@@ -126,6 +126,62 @@ class LocateAndBuildTests(SimpleTestCase):
         self.assertEqual((planned["mode"], planned["lines"]), ("line", (6, 6)))
         self.assertEqual(planned["comment"]["body"], "```suggestion\n```")
 
+    def formula_where(self, lines):
+        return {"path": MASTER, "lines": lines, "cell_type": "markdown", "anchored": True, "head_start": 10,
+                "merged_start": 10, "hunks": [(1, 99)]}
+
+    def shown(self, old, new):
+        item = {"kind": "suggestion", "replacement": "\n".join(new)}
+        return review.display(item, review.build_comment(item, self.formula_where(old)))
+
+    def test_a_change_inside_display_maths_shows_the_whole_formula_before_and_after(self):
+        """The changed line of a $$ ... $$ block has no $ on it, so it can't be drawn by itself (an edit to one
+        showed as text however the page's tick box was set). The page gets the whole formula, as it was and as it
+        will be, and which of the lines of text each stands for."""
+        old = ["$$", "\\text{RMSNorm}(x) = \\frac{x}{r} \\odot w", "$$"]
+        shown = self.shown(old, ["$$", "\\text{RMSNorm}(\\mathbf{x}) = \\frac{\\mathbf{x}}{r} \\odot \\mathbf{w}", "$$"])
+        self.assertEqual(shown["diff"], [(" ", "$$"), ("-", old[1]), ("+", "\\text{RMSNorm}(\\mathbf{x}) = \\frac{\\mathbf{x}}{r} \\odot \\mathbf{w}"), (" ", "$$")])
+        rows = [(r["sign"], r["text"], r["block"], r.get("formula", False)) for r in shown["rows"]]
+        self.assertEqual(rows, [
+            (" ", "$$", "o0", False),
+            ("-", old[1], "o0", False),
+            ("-", "$$" + old[1] + "$$", "o0", True),
+            ("+", "\\text{RMSNorm}(\\mathbf{x}) = \\frac{\\mathbf{x}}{r} \\odot \\mathbf{w}", "n0", False),
+            ("+", "$$\\text{RMSNorm}(\\mathbf{x}) = \\frac{\\mathbf{x}}{r} \\odot \\mathbf{w}$$", "n0", True),
+            (" ", "$$", "o0", False),
+        ])
+        self.assertTrue(shown["prose"])
+
+    def test_one_line_of_a_long_formula_changed_still_shows_it_whole(self):
+        old = ["Before.", "", "$$", "\\begin{aligned}", "a &= b \\\\", "c &= d", "\\end{aligned}", "$$", "", "After."]
+        new = old[:5] + ["c &= e"] + old[6:]
+        formulas = [r for r in self.shown(old, new)["rows"] if r.get("formula")]
+        self.assertEqual([(r["sign"], r["text"]) for r in formulas], [
+            ("-", "$$\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}$$"),
+            ("+", "$$\\begin{aligned}\na &= b \\\\\nc &= e\n\\end{aligned}$$"),
+        ])
+        rows = self.shown(old, new)["rows"]
+        self.assertTrue(all(r["block"] for r in rows), "the lines around it shown as text are lines of the formula too")
+
+    def test_formulas_added_removed_and_in_a_quote(self):
+        added = self.shown(["Text."], ["Text.", "", "$$", "x = 1", "$$"])["rows"]
+        self.assertEqual([(r["sign"], r["text"]) for r in added if r.get("formula")], [("+", "$$x = 1$$")])
+        removed = self.shown(["Text.", "", "$$", "x = 1", "$$"], ["Text."])["rows"]
+        self.assertEqual([(r["sign"], r["text"]) for r in removed if r.get("formula")], [("-", "$$x = 1$$")])
+        cut = self.shown(["$$", "x = 1 \\\\", "y = 2", "$$"], ["$$", "x = 1 \\\\", "$$"])["rows"]
+        self.assertEqual([(r["sign"], r["text"]) for r in cut if r.get("formula")],
+                         [("-", "$$x = 1 \\\\\ny = 2$$"), ("+", "$$x = 1 \\\\$$")], "a line taken out: what is left is shown too")
+        quoted = self.shown(["> $$", "> x = 1", "> $$"], ["> $$", "> x = 2", "> $$"])["rows"]
+        self.assertEqual([r["text"] for r in quoted if r.get("formula")], ["$$x = 1$$", "$$x = 2$$"])
+        one_line = self.shown(["$$x = 1$$"], ["$$x = 2$$"])["rows"]
+        self.assertFalse(any(r.get("formula") or r["block"] for r in one_line), "a formula on one line is drawn where it is")
+
+    def test_in_a_code_cell_nothing_is_a_formula(self):
+        item = {"kind": "suggestion", "replacement": "$$\ny = 2\n$$"}
+        where = {**self.formula_where(["$$", "x = 1", "$$"]), "cell_type": "code"}
+        shown = review.display(item, review.build_comment(item, where))
+        self.assertFalse(shown["prose"] or any(r.get("formula") or r["block"] for r in shown["rows"]))
+
     def test_suggestion_whose_text_has_fences_gets_a_longer_fence(self):
         where = context().locate(MASTER, 5, 9)
         item = {"kind": "suggestion", "replacement": "# Rays\n\n```python\nx\n```"}
@@ -153,6 +209,69 @@ class LocateAndBuildTests(SimpleTestCase):
     def test_only_the_previews_master_files(self):
         with self.assertRaises(views.Http404):
             context().locate("infrastructure/chapters/other/master_9_9.py", 1, 3)
+
+
+class BeforeThePrTests(SimpleTestCase):
+    """"Undo the PR's change": a part of the page as it was before the pull request, read back from its diff."""
+
+    BASE = ["# Title", "", "First line of a paragraph,", "its second line,", "and its third.", "", "Old text.", "", "Gone paragraph.", "",
+            "Kept.", "", "def f():", "    return 1", "", "End."]
+    HEAD = ["# Title", "", "its second line, changed,", "and its third.", "", "New text,", "on two lines.", "", "Kept.", "",
+            "A paragraph the PR adds.", "", "def f():", "    return 2", "    # and a comment", "", "End."]
+    PATCH = "\n".join([
+        "@@ -1,16 +1,17 @@ header", " # Title", " ",
+        "-First line of a paragraph,", "-its second line,", "+its second line, changed,", " and its third.", " ",
+        "-Old text.", "+New text,", "+on two lines.", " ",
+        "-Gone paragraph.", "-", " Kept.", " ",
+        "+A paragraph the PR adds.", "+", " def f():",
+        "-    return 1", "+    return 2", "+    # and a comment", " ", " End.",
+    ])
+
+    def before(self, first, last):
+        return review.before_the_pr(self.HEAD, self.PATCH, first, last)
+
+    def test_the_whole_file_undone_is_the_file_before(self):
+        self.assertEqual(self.before(1, len(self.HEAD)), (self.BASE, ""))
+
+    def test_a_part_at_a_time(self):
+        self.assertEqual(self.before(3, 4)[0], ["First line of a paragraph,", "its second line,", "and its third."],
+                         "a line changed, and one the PR took off the start of the paragraph")
+        self.assertEqual(self.before(6, 7)[0], ["Old text."], "two lines where there was one")
+        self.assertEqual(self.before(13, 15)[0], ["def f():", "    return 1"])
+        self.assertEqual(self.before(1, 1)[0], ["# Title"], "nothing changed here")
+        self.assertEqual(self.before(17, 17)[0], ["End."])
+        self.assertEqual(self.before(11, 11)[0], [], "a paragraph the PR adds: before it, nothing")
+
+    def test_what_the_pr_removed_next_to_a_part_comes_back_with_it(self):
+        self.assertEqual(self.before(9, 9)[0], ["Gone paragraph.", "", "Kept."])
+
+    def test_a_change_made_to_this_part_and_its_neighbour_in_one_go_cannot_be_undone_for_one(self):
+        lines, why = self.before(6, 6)
+        self.assertIsNone(lines)
+        self.assertIn("together with the part next to it", why)
+
+    def test_a_diff_of_another_version_of_the_file_is_refused(self):
+        stale = self.HEAD[:8] + ["Kept, but edited since."] + self.HEAD[9:]
+        lines, why = review.before_the_pr(stale, self.PATCH, 3, 4)
+        self.assertIsNone(lines)
+        self.assertIn("reload", why)
+
+    def test_for_a_cell_of_the_preview(self):
+        """Through the review context: the cell's lines at the PR's head, and GitHub's diff of the file."""
+        quotes = "'" * 3
+        patch = "\n".join(["@@ -3,6 +3,6 @@ x", " r" + quotes, " # Rays", " ", "-Light is a wave.", "+Light travels in **straight** lines.", " " + quotes, " "])
+        self.assertEqual(context(patch=patch).before(MASTER, 5, 9), {"lines": ["# Rays", "", "Light is a wave."], "new": False})
+        elsewhere = "\n".join(["@@ -12,3 +12,3 @@", " ", "-def ray(y):", "+def ray(x):", "     return x"])
+        self.assertEqual(context(patch=elsewhere).before(MASTER, 5, 9), {"unchanged": True})
+        added = context()
+        added._files[MASTER] = {"filename": MASTER, "status": "added"}
+        self.assertEqual(added.before(MASTER, 5, 9), {"lines": [], "new": True})
+        huge = context()
+        huge._files[MASTER] = {"filename": MASTER, "status": "modified"}
+        self.assertIn("too large", huge.before(MASTER, 5, 9)["reason"])
+        other = context()
+        other._files = {}
+        self.assertEqual(other.before(MASTER, 5, 9), {"unchanged": True})
 
 
 class ParseDraftTests(SimpleTestCase):

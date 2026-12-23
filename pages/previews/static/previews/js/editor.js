@@ -367,7 +367,9 @@
       ta.focus({ preventScroll: true });
       ta.setSelectionRange(from, to);
       var done = false;
-      try { done = document.execCommand("insertText", false, text); } catch (e) { /* not there: below */ }
+      try {
+        done = text === "" ? from === to || document.execCommand("delete") : document.execCommand("insertText", false, text);
+      } catch (e) { /* not there: below */ }
       if (!done) { ta.setRangeText(text, from, to, "end"); ta.dispatchEvent(new Event("input", { bubbles: true })); }
     }
     ta.addEventListener("keydown", function (ev) {
@@ -496,6 +498,8 @@
       setValue: function (text) { ta.value = text; closePop(); repaint(); },
       counts: function () { if (waiting) { clearTimeout(waiting); repaint(); } return state.counts; },
       focus: function () { ta.focus({ preventScroll: true }); },
+      // All of the text replaced, as if typed over it (so undo brings back what was there)
+      replaceAll: function (text) { insert(text, 0, ta.value.length); },
       revealCaret: revealCaret,
     };
   }

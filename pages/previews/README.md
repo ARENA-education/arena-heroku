@@ -149,6 +149,16 @@ On a preview page (`static/previews/js/review.js`):
   **Changes** tab lists only what you changed. A chip says whether the edit can
   be a one-click suggestion: GitHub only allows those (and line comments) on
   lines in the PR's diff.
+- **Undo the PR's change**, in the editor's header when the pull request
+  changes lines of the block, fills the editor with the block as it was before
+  the pull request. It is then an edit of yours like any other: change it
+  further, add it to the review, and it is posted as a suggestion. The site
+  reads the old text back from GitHub's diff of the file
+  (`review.before_the_pr`): lines the PR added go, lines it removed come back,
+  including ones it removed from right above or below the block. A block the
+  PR adds has nothing before it, so undoing it empties the editor (the edit
+  then removes the block). A change the PR made to the block and its neighbour
+  in one go can't be undone for one of them, and the button says so.
 - Emptying the editor is an edit too: it removes the block. The block stays on
   the page, struck out, and it is posted as a suggestion with nothing in it
   (GitHub then removes the lines it is on).
@@ -161,10 +171,15 @@ On a preview page (`static/previews/js/review.js`):
   inline as **Pending**, until you submit it from the **Review** button at the
   bottom: that opens a confirmation page on the main site, then GitHub sign-in,
   then posts. The PR's comments are shown under the blocks they're on.
-- The confirmation page draws the `$...$` in a changed line as maths, as it
-  will look, with a tick box, **Show maths as typed**, for the text itself
-  (`static/previews/js/maths.js`). Only those lines are drawn: the rest of the
-  page stays text. The renderer is KaTeX 0.16.9, the version the site's other
+- The confirmation page draws the maths in a change, as it will look, with a
+  tick box, **Show maths as typed**, for the text itself
+  (`static/previews/js/maths.js`). A changed line with its own `$...$` is drawn
+  where it is. A change inside display maths that takes several lines (`$$` on
+  lines of their own) has no `$` on the changed line, so `review.display` gives
+  the page the whole formula as it was and as it will be, and those are drawn in
+  place of its lines. Only changes to prose are drawn (a `$` in a code cell
+  isn't maths, and the commit page, which shows whole files, draws none); the
+  rest of the page stays text. The renderer is KaTeX 0.16.9, the version the site's other
   pages load from a CDN, kept in `static/previews/vendor/katex-0.16.9/` so that
   the pages which sign in to GitHub run nothing from another site. Its two
   files are the ones in the npm package (checked against the registry's hash),
@@ -172,6 +187,20 @@ On a preview page (`static/previews/js/review.js`):
   version: put its `katex.min.js`, `contrib/auto-render.min.js` and `LICENSE`
   in a folder named for it, and change the folder's name in
   `templates/previews/maths.html` and the hashes in the test.
+- The confirmation page has **Copy my edits**: the review as the preview
+  sent it, as text, to keep or to paste into **Restore…** on a preview (in
+  another browser, or at another address of the site). Each card there, and
+  each pending card on a preview, has a **Copy** for that one edit. The text is
+  JSON, `{"items": [...], "summary": "..."}`; an item has `kind` (`suggestion`
+  or `comment`), `path` and `start`/`end` (the block's lines in the preview's
+  master file), `hash` and `original` (the block's lines when the edit was
+  made, to find it again after the PR moves), `replacement` (an edit's text;
+  empty removes the block), `body`, `quote`, `id` and `cellType`. Restore…
+  adds the items whose `id` the draft doesn't have yet.
+- In an edit shown as it will read, the words that changed are marked. A
+  sentence that was rewritten is one stretch struck out and one added, not
+  single words in turn: an unchanged stretch between two changes that is no
+  longer than either joins them (`tidyDiff` in review.js).
 - If the site can't post a review, the page that says so also shows what the
   preview sent, in a box with a **Copy** button (to put in a report of a
   fault), and a link back to the preview. The draft is still in the browser.

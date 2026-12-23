@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% load static %}
 
 {% block title %}Review{% if pr %} of PR #{{ pr }}{% endif %} - ARENA{% endblock %}
 
@@ -53,27 +54,4 @@
 </div>
 {% endblock %}
 
-{% block extra_js %}
-{% if report %}
-<script>
-  // The Copy button of the box above
-  document.addEventListener("click", function (ev) {
-    var button = ev.target.closest && ev.target.closest("[data-copy]");
-    if (!button) return;
-    var box = document.getElementById(button.getAttribute("data-copy")), label = button.querySelector("span");
-    function said(text) { label.textContent = text; setTimeout(function () { label.textContent = "Copy"; }, 2500); }
-    function bySelecting() {
-      var range = document.createRange(), selection = window.getSelection(), copied = false;
-      range.selectNodeContents(box);
-      selection.removeAllRanges();
-      selection.addRange(range);
-      try { copied = document.execCommand("copy"); } catch (e) { /* not allowed */ }
-      said(copied ? "Copied" : "Selected: press Ctrl/⌘ + C");
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(box.textContent).then(function () { said("Copied"); }, bySelecting);
-    } else { bySelecting(); }
-  });
-</script>
-{% endif %}
-{% endblock %}
+{% block extra_js %}{% if report %}<script src="{% static 'previews/js/copy.js' %}"></script>{% endif %}{% endblock %}

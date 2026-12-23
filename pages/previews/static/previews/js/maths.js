@@ -22,13 +22,28 @@
     throwOnError: false, strict: "ignore", trust: false, maxExpand: 200, maxSize: 10,
   };
   var drawn = 0;
-  page.querySelectorAll(".review-diff-line .review-diff-text").forEach(function (typed) {
+  function draws(element) {
+    try { draw(element, options); } catch (e) { return false; }
+    return !!element.querySelector(".katex");
+  }
+  // A formula that takes several lines ($$ on lines of their own): the page has it whole, as it was and as it will
+  // be, beside the lines of text it stands for. If it can't be drawn, those lines stay.
+  page.querySelectorAll(".review-diff-prose .review-diff-formula").forEach(function (row) {
+    var lines = row.parentNode.querySelectorAll('.review-diff-inblock[data-maths="' + row.getAttribute("data-maths") + '"]');
+    if (!draws(row.querySelector(".review-diff-text"))) {
+      row.remove();
+      lines.forEach(function (line) { line.classList.remove("review-diff-inblock"); });
+      return;
+    }
+    drawn++;
+  });
+  // A line with its own $...$: drawn in a copy beside it
+  page.querySelectorAll(".review-diff-prose .review-diff-line:not(.review-diff-formula):not(.review-diff-inblock) .review-diff-text").forEach(function (typed) {
     if (typed.textContent.indexOf("$") < 0) return;
     var copy = document.createElement("span");
     copy.className = "review-diff-drawn";
     copy.textContent = typed.textContent;
-    try { draw(copy, options); } catch (e) { return; }
-    if (!copy.querySelector(".katex")) return;
+    if (!draws(copy)) return;
     typed.classList.add("review-diff-typed");
     typed.parentNode.appendChild(copy);
     drawn++;
