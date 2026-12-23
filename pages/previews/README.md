@@ -73,6 +73,28 @@ blocks into shared rows so the two columns scroll together. Solutions
 (`<details>`) that contain a change are opened. **sync scroll** off gives each
 column its own scrollbar.
 
+**in one column** (offered while *diff vs main* is ticked) shows the same diff
+as a git diff reads, in the PR's column alone at the page's usual width:
+
+- a block the PR adds is green, as in two columns;
+- a block it edits is one block, with the words it lost struck out in red in
+  front of the green ones that replaced them (`mergeWords`). A phrase that was
+  rewritten is one red run and one green, not word by word: a space between
+  two changes belongs to the change;
+- a block it removes is put back where it was, in red (`unify`): a list item
+  in its list, a whole list or dropdown between its neighbours;
+- an edited table, figure or display equation is shown whole, the old one in
+  red above the new one in green.
+
+What is red there is main's, not the PR's: it isn't selected with the text
+around it, and the review tools don't take it for a block of the PR
+(`diff-from-main`). The column minus the green is main's text, and minus the
+red is the PR's. **hide unchanged** folds it like the two columns.
+
+A paragraph that goes on after a display equation is, in the page's HTML,
+bare text directly in the article. Both views wrap such runs to compare them
+(`wrapInlineRuns` with `top`); before, that text was never compared.
+
 The banner is pinned to the top of the window (sticky, above the sticky nav),
 so the controls stay in reach while scrolling. Its height varies with
 wrapping, so a script in `base.html` measures it into `--banner-height`, and

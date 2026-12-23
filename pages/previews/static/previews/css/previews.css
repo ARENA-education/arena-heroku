@@ -82,7 +82,16 @@ body:not(:has(#content-area article.markdown-content)) #diff-controls {
     display: none;
 }
 
-html.diff-open:not(.diff-pr-only) #diff-sync-label {
+html.diff-open:not(.diff-pr-only):not(.diff-one-column) #diff-sync-label {
+    display: inline-flex;
+}
+
+/* "in one column" is a way to show the diff against main: offered while that is ticked */
+#diff-one-label {
+    display: none;
+}
+
+#diff-controls:has(#diff-toggle:checked) #diff-one-label {
     display: inline-flex;
 }
 
@@ -170,16 +179,20 @@ html.arena-preview {
 /* "diff vs main" off, "hide unchanged" on: only this PR's column, at the
    article's usual width. The main column is still built (the diff needs
    it), just not shown. */
-html.diff-pr-only .diff-view {
+html.diff-pr-only .diff-view,
+html.diff-one-column .diff-view {
     grid-template-columns: minmax(0, 1fr);
 }
 
 html.diff-pr-only .diff-col-base,
-html.diff-pr-only .diff-col-head {
+html.diff-pr-only .diff-col-head,
+html.diff-one-column .diff-col-base,
+html.diff-one-column .diff-col-head {
     display: none;
 }
 
-html.diff-pr-only .diff-col > .markdown-content {
+html.diff-pr-only .diff-col > .markdown-content,
+html.diff-one-column .diff-col > .markdown-content {
     max-width: var(--content-max-width);
 }
 
@@ -221,6 +234,21 @@ html.diff-pr-only .diff-col > .markdown-content {
 .katex-display.diff-added { outline-color: rgba(34, 197, 94, 0.6); }
 .diff-col-base .katex-display.diff-modified { outline-color: rgba(239, 68, 68, 0.6); }
 .diff-col-pr .katex-display.diff-modified { outline-color: rgba(34, 197, 94, 0.6); }
+
+/* "in one column": what main had and this PR drops, put into the PR's column. A block edited in place holds its
+   lost words (del.diff-gone) in front of the new ones; main's half of an edited table or equation, and whole
+   removed blocks, are .diff-from-main. They are not this PR's text: not selected with it, not quoted in a comment. */
+.diff-col-pr .diff-from-main.diff-modified { background: rgba(239, 68, 68, 0.22); box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.22); }
+.diff-col-pr .katex-display.diff-from-main.diff-modified { background: transparent; box-shadow: none; outline-color: rgba(239, 68, 68, 0.6); }
+.diff-col-pr .diff-new-below { background: rgba(34, 197, 94, 0.22); box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.22); }
+.diff-col-pr .katex-display.diff-new-below { background: transparent; box-shadow: none; }
+del.diff-gone { background: rgba(239, 68, 68, 0.3); color: inherit; text-decoration: line-through; text-decoration-color: rgba(185, 28, 28, 0.75); border-radius: 2px; }
+del.diff-gone, .diff-from-main { -webkit-user-select: none; user-select: none; }
+/* (a paragraph's tail after a display equation, wrapped to be compared: one box, not a tint line by line) */
+.diff-col .markdown-content > .diff-inline-run { display: block; }
+/* (a struck-out phrase and the one that replaced it don't run into each other) */
+del.diff-gone + mark.diff-ins, del.diff-gone + .katex.diff-ins { margin-left: 0.22em; }
+pre del.diff-gone + mark.diff-ins { margin-left: 0; }
 
 /* Word-level marks inside an edited block; inline maths is one token. */
 mark.diff-del { background: rgba(239, 68, 68, 0.45); color: inherit; text-decoration: line-through; }
