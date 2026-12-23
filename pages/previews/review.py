@@ -46,7 +46,7 @@ from urllib.parse import quote, urlencode
 
 import requests
 from django.core.cache import cache
-from django.http import Http404, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
+from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
@@ -882,6 +882,12 @@ def file_diff(path: str, old: str, new: str) -> list[tuple[str, str]]:
     return rows
 
 
+def git_patch(path: str, old: str, new: str) -> str:
+    """The change from `old` to `new` in one file as `git apply` takes it (a unified diff, three lines of context)."""
+    lines = difflib.unified_diff(old.split("\n"), new.split("\n"), fromfile=f"a/{path}", tofile=f"b/{path}", lineterm="", n=3)
+    return f"diff --git a/{path} b/{path}\n" + "\n".join(lines) + "\n"
+
+
 # --------------------------------------------------------------------------------------------- the preview's API
 
 
@@ -904,6 +910,7 @@ def page_config(preview: dict, request) -> dict:
         "enabled": bool(preview["masters"]),
         "startUrl": f"{main}/review/pr-{preview['pr']}/start/" if request else "",
         "commitUrl": f"{main}/review/pr-{preview['pr']}/commit/" if request and commits_enabled() else "",
+        "patchUrl": f"{main}/review/pr-{preview['pr']}/patch/" if request else "",
         "prUrl": preview["pr_url"],
     }
 
@@ -1109,12 +1116,62 @@ def start(request, pr: int):
         # (drawn on the page, by maths.js, which is loaded only if there is some)
         "maths": any("$" in row["text"] for item in shown if item["prose"] for row in item["rows"]),
         "n_suggestions": sum(p["is_suggestion"] and p["mode"] == "line" for p in planned),
+        "n_edits": sum(p["is_suggestion"] for p in planned),  # what "Download as .patch" would hold
         "posting_enabled": posting_enabled(),
         "back_url": _safe_back_url(request, request.POST.get("back", "")),
         "report": report_of(request.POST.get("draft", "")),  # for "Copy my edits"
     })
     response.set_cookie(_cookie_name(request), nonce, max_age=REVIEW_TTL, secure=request.is_secure(), httponly=True,
                         samesite="Lax", path="/")
+    return response
+
+
+@csrf_exempt  # as start(): it only works out the change the draft it is sent would make, and writes nothing
+@require_POST
+@never_cache
+def patch(request, pr: int):
+    """"Download as .patch": the draft's edits as a patch file against the pull request's head, to apply on its
+    branch with `git apply`. A review's comments have no place in one."""
+    if (busy := _too_many_starts(request, pr)) is not None:
+        return busy
+    try:
+        draft = parse_draft(request.POST.get("draft", ""))
+    except (ValueError, json.JSONDecodeError) as e:
+        return _refused(request, pr, f"Those edits couldn't be read: {e}")
+    items = [i for i in draft["items"] if i["kind"] == "suggestion" and i.get("replacement") is not None]
+    if not items:
+        return _refused(request, pr, "There are no edits to put in a patch (a comment isn't a change to a file).")
+    context = _context_for(pr)
+    parts, problems = [], []
+    try:
+        if (moved := _moved(context, items)):
+            return _moved_page(request, pr, moved)
+        edits = [plan_edit(i, context.locate(i["path"], i["start"], i["end"])) for i in items]
+        for path in sorted({e["path"] for e in edits}):
+            old = "\n".join(context.sources(path)[1])
+            new, bad = apply_edits(old, [e for e in edits if e["path"] == path])
+            problems += bad
+            if new != old:
+                parts.append(git_patch(path, old, new))
+    except Http404:
+        return _refused(request, pr, "An edit is on a file this preview doesn't have.")
+    except requests.RequestException as e:
+        logger.warning("review patch for PR #%s: %s", pr, e)
+        return _refused(request, pr, "Couldn't read the pull request from GitHub. Try again in a minute.", status=502)
+    if problems:
+        return _refused(request, pr, "Some edits couldn't be placed in the pull request's files, so there is no patch: "
+                        + "; ".join(reveal(p) for p in problems))
+    if not parts:
+        return _refused(request, pr, "Those edits don't change anything, so there is nothing to put in a patch.")
+    # (git takes what comes before the first "diff --git" as a note, and leaves it out)
+    left_out = len(draft["items"]) - len(items)
+    note = [f"Edits from the website preview of {repo()}#{pr}, against commit {context.head_sha}.",
+            "Apply them on the pull request's branch with:  git apply <this file>"]
+    if left_out:
+        note.append(f"({left_out} comment{'s' if left_out != 1 else ''} of the review {'are' if left_out != 1 else 'is'} not in it.)")
+    response = HttpResponse("\n".join(note) + "\n\n" + "".join(parts), content_type="text/x-patch; charset=utf-8")
+    response["Content-Disposition"] = f'attachment; filename="pr-{pr}-edits.patch"'
+    response["X-Content-Type-Options"] = "nosniff"
     return response
 
 

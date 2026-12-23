@@ -1280,6 +1280,14 @@
       } catch (e) { alert("That isn't a copied draft."); }
     });
     backup.appendChild(copyBtn);
+    if (nEdits && config.patchUrl) {
+      // The site works the change out against the pull request's files and answers with a file: the page stays
+      var patchBtn = el("button", "rv-link", "Download as .patch");
+      patchBtn.type = "button";
+      patchBtn.title = "Your edits as a patch file, to apply on the pull request's branch with git apply (comments aren't part of one)";
+      patchBtn.addEventListener("click", function () { postForm(config.patchUrl, sendable()); });
+      backup.appendChild(patchBtn);
+    }
     backup.appendChild(restoreBtn);
     panel.appendChild(backup);
 
@@ -1371,11 +1379,9 @@
     setTimeout(function () { toast.remove(); }, 12000);
   }
 
-  function submitReview() {
-    var form = el("form");
-    form.method = "post";
-    form.action = config.startUrl;
-    var payload = {
+  // The draft as it is sent to the site
+  function sendable() {
+    return {
       summary: draft.summary || "",
       items: draft.items.map(function (i) {
         // With what its block was (hash, original): the site places it by that, not by line numbers that may be
@@ -1389,6 +1395,12 @@
         return o;
       }),
     };
+  }
+  function submitReview() {
+    var form = el("form");
+    form.method = "post";
+    form.action = config.startUrl;
+    var payload = sendable();
     [["draft", JSON.stringify(payload)], ["back", location.href]].forEach(function (kv) {
       var input = el("input");
       input.type = "hidden";

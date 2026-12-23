@@ -16,6 +16,7 @@ urlpatterns = [
     path("pr-preview/pr-<int:pr>/api/review/render/", review.render_api, name="review_render"),
     path("review/pr-<int:pr>/start/", review.start, name="review_start"),
     path("review/pr-<int:pr>/commit/", review.commit_start, name="review_commit"),
+    path("review/pr-<int:pr>/patch/", review.patch, name="review_patch"),
     path("review/<str:review_id>/authorize/", review.authorize, name="review_authorize"),
     path("review/github/callback/", review.github_callback, name="review_callback"),
     path("review/done/<str:result_id>/", review.result, name="review_result"),

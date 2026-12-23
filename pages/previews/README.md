@@ -197,6 +197,11 @@ On a preview page (`static/previews/js/review.js`):
   made, to find it again after the PR moves), `replacement` (an edit's text;
   empty removes the block), `body`, `quote`, `id` and `cellType`. Restore…
   adds the items whose `id` the draft doesn't have yet.
+- **Download as .patch**, in the Review panel and on the confirmation page,
+  gives the review's edits as a patch file against the pull request's head
+  (`review.patch`): apply it on the PR's branch with `git apply`. It holds
+  edits only (a comment isn't a change to a file), and it applies to the
+  commit it names in its first line.
 - In an edit shown as it will read, the words that changed are marked. A
   sentence that was rewritten is one stretch struck out and one added, not
   single words in turn: an unchanged stretch between two changes that is no
