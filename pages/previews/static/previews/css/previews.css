@@ -1110,13 +1110,10 @@ html.diff-unsync .diff-col-head {
 .rv-merge-note { margin: 6px 0; font-size: 0.8125rem; }
 .rv-merge-act { margin-left: 6px; padding: 2px 10px; font-size: 0.75rem; }
 
-<<<<<<< HEAD
 /* A code edit shown as the website will show it (the converter's output, rendered as a page is) */
 .rv-edited-site { padding: 0; border: 0; background: none; }
 .rv-edited-site > :first-child { margin-top: 0; }
 
-=======
->>>>>>> 2b29fa015d4c10d1ce56fd90770874e5789ff9d9
 .rv-ed .rv-ed-line.rv-ed-conf-mark { background: var(--rv-conf-mark); font-weight: 600; }
 .rv-ed .rv-ed-line.rv-ed-conf-theirs { background: var(--rv-conf-theirs); }
 .rv-ed .rv-ed-line.rv-ed-conf-mine { background: var(--rv-conf-mine); }

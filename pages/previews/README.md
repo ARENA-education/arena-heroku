@@ -281,7 +281,6 @@ change as a diff, for a suggestion).
 | Markers left out when comparing with main | `strip_source_markers()` in `preview.py` |
 | Split preview origin | `hosts.py` |
 
-<<<<<<< HEAD
 ### A code edit, as the website will show it
 
 An edit to prose is shown in place as it will read. An edit to a **code cell**
@@ -318,8 +317,6 @@ It is main's converter: a pull request that changes the converter itself is
 shown with main's. A day that a pull request adds isn't in main's
 `system_requirements.yaml`, so its cells can't be shown this way until it is.
 
-=======
->>>>>>> 2b29fa015d4c10d1ce56fd90770874e5789ff9d9
 ### When the pull request changes under a pending edit
 
 A draft can outlive the build it was made on: the author pushes, the preview is

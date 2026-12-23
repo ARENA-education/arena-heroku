@@ -978,14 +978,11 @@
     head.appendChild(tools);
     card.appendChild(head);
     if (item.quote) card.appendChild(el("blockquote", "rv-quote", item.quote));
-<<<<<<< HEAD
     if (item.site && inPlace && item.cellType === "code" && !item.showOriginal) {
       var seen = siteView(item, cell);
       if (seen.error) card.appendChild(el("div", "rv-error", "This can't be shown as on the website: " + seen.error));
       else if (seen.html == null) card.appendChild(el("div", "rv-merge-note", "Building it as the website will show it\u2026 (the first time takes a few seconds)"));
     }
-=======
->>>>>>> 2b29fa015d4c10d1ce56fd90770874e5789ff9d9
     if (item.applied) {
       card.appendChild(el("div", "rv-applied", "The pull request now has this change, so there is nothing left to post. Clear it."));
     } else if (item.conflict && item.merge) {
