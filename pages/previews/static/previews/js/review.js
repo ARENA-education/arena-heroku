@@ -866,6 +866,7 @@
       }
       if (existing) {
         draft.items[draft.items.indexOf(existing)] = Object.assign(item, { id: existing.id });
+        if (existing.site) item.site = true;  // (still shown as the website will show it, if it was)
       } else {
         item.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
         draft.items.push(item);
@@ -932,7 +933,16 @@
       flip.type = "button";
       flip.addEventListener("click", function () { item.showOriginal = !item.showOriginal; renderCards(); });
       head.appendChild(flip);
-      if (!item.showOriginal) {
+      if (!item.showOriginal && item.cellType === "code" && item.replacement !== "" && config.converterWorker && window.Worker) {
+        // As the website will show it (the exercise's code, the solution's dropdown...), or as the source's lines
+        var how = el("button", "rv-link", item.site ? "Show as a diff" : "Show as on the website");
+        how.type = "button";
+        how.title = item.site ? "The master file's lines, with what you changed marked"
+          : "Runs the course's converter on the cell as you have edited it, in this browser. The first time takes a few seconds.";
+        how.addEventListener("click", function () { item.site = !item.site; renderCards(); });
+        head.appendChild(how);
+      }
+      if (!item.showOriginal && !(item.site && item.cellType === "code")) {
         var hl = el("label", "rv-card-toggle");
         var box = el("input");
         box.type = "checkbox";
@@ -968,6 +978,11 @@
     head.appendChild(tools);
     card.appendChild(head);
     if (item.quote) card.appendChild(el("blockquote", "rv-quote", item.quote));
+    if (item.site && inPlace && item.cellType === "code" && !item.showOriginal) {
+      var seen = siteView(item, cell);
+      if (seen.error) card.appendChild(el("div", "rv-error", "This can't be shown as on the website: " + seen.error));
+      else if (seen.html == null) card.appendChild(el("div", "rv-merge-note", "Building it as the website will show it\u2026 (the first time takes a few seconds)"));
+    }
     if (item.applied) {
       card.appendChild(el("div", "rv-applied", "The pull request now has this change, so there is nothing left to post. Clear it."));
     } else if (item.conflict && item.merge) {
@@ -1245,6 +1260,84 @@
     return rendered[text] || null;
   }
 
+  // ------------------------------------------------------------------ an edit as the website will show it
+  // For a code cell, what the page shows is the converter's to say (which lines are the exercise, what goes in the
+  // solution's dropdown, what is hidden). So the content repo's converter is run on the master file with the edit
+  // in it, in this browser (convert-worker.js), and the part of the page it makes from the cell is rendered by
+  // the site as any page is. Nothing is asked for until an edit is first switched to this view.
+  var converter = null;   // {worker, files: Promise, asked: {n: resolve}, n}
+  var siteViews = {};     // key of an edit's text -> {html} | {error} | {} (on its way)
+  function convertMaster(path, text) {
+    if (!converter) {
+      converter = { worker: new Worker(config.converterWorker), asked: {}, n: 0, sent: false };
+      converter.files = fetch(config.converterUrl, { credentials: "same-origin" }).then(function (r) {
+        return r.json().then(function (j) { if (!r.ok || !j.files) throw new Error(j.error || "HTTP " + r.status); return j.files; });
+      });
+      converter.worker.onmessage = function (ev) {
+        var done = converter.asked[ev.data.n];
+        delete converter.asked[ev.data.n];
+        if (done) done(ev.data);
+      };
+      converter.worker.onerror = function () {
+        Object.keys(converter.asked).forEach(function (n) { converter.asked[n]({ ok: false, error: "the converter stopped" }); });
+        converter.asked = {};
+      };
+    }
+    var day = (/master_(\d[0-9_]*)\.py$/.exec(path) || [])[1];
+    return converter.files.then(function (files) {
+      return new Promise(function (resolve) {
+        var n = ++converter.n;
+        converter.asked[n] = resolve;
+        converter.worker.postMessage({ n: n, day: (day || "").replace(/_/g, "."), master: path, text: text, files: converter.sent ? null : files });
+        converter.sent = true;
+      });
+    }, function (err) { return { ok: false, error: "couldn't get the converter (" + err.message + ")" }; });
+  }
+  // The part of a page (with its source-map markers) that came from master lines lo..hi: from the first block
+  // that starts there to the next block that starts after them, with whatever the converter made in between
+  var SITE_MARK = /<!-- arena-src: (?:generated|[^#\n]+#L(\d+)-L\d+(?: h=[0-9a-f]+)?) -->/g;
+  function partOf(marked, lo, hi) {
+    var from = -1, to = marked.length, m;
+    SITE_MARK.lastIndex = 0;
+    while ((m = SITE_MARK.exec(marked))) {
+      if (m[1] == null) continue;
+      var line = +m[1];
+      if (from < 0 && line >= lo && line <= hi) from = m.index;
+      else if (from >= 0 && (line > hi || line < lo)) { to = m.index; break; }
+    }
+    if (from < 0) return null;
+    return marked.slice(from, to).replace(SITE_MARK, "").replace(/\n=== NEW CHAPTER ===[\s\S]*$/, "").trim();
+  }
+  function siteView(item, cell) {
+    var key = item.path + ":" + cell.start + ":" + sha1(item.replacement);
+    var view = siteViews[key];
+    if (view) return siteHtml(view);
+    view = siteViews[key] = {};
+    var here = null;
+    try { here = localSource(cell); } catch (e) { /* said below */ }
+    if (!here || here.stale) { view.error = "the page is older than the preview: reload it"; return view; }
+    var lines = masters[item.path], made = newLines(item.replacement);
+    var text = lines.slice(0, here.merged_start - 1).concat(made, lines.slice(here.merged_end)).join("\n");
+    var hi = cell.end + made.length - (here.merged_end - here.merged_start + 1);
+    convertMaster(item.path, text).then(function (said) {
+      if (!said.ok) { view.error = said.error || "the converter failed"; return; }
+      var part = partOf(said.marked, cell.start, hi);
+      if (part == null) { view.error = "the converter makes nothing of this cell for the website (its filters keep it off the page)"; return; }
+      view.markdown = part;
+    }).catch(function (err) { view.error = String(err && err.message || err); }).then(function () {
+      if (article) renderCards();
+    });
+    return view;
+  }
+  // (the site renders the converter's markdown, as it renders a page: asked once the markdown is there)
+  function siteHtml(view) {
+    if (view.html == null && view.markdown != null) {
+      var html = renderEdit(view.markdown);
+      if (html != null) view.html = html;
+    }
+    return view;
+  }
+
   // Where an edit belongs on the page now. It's kept by the line it started on; if the PR has moved on since, its
   // original text is looked for in the master file instead. Gone or ambiguous: it's a conflict.
   //
@@ -1419,6 +1512,12 @@
       if (!cell) return;
       if (shownInPlace(item) && !item.showOriginal && item.replacement === "") {
         cell.els.forEach(function (e) { e.classList.add("rv-removed"); });
+      } else if (shownInPlace(item) && !item.showOriginal && item.cellType === "code" && item.site && siteView(item, cell).html != null) {
+        var asSite = el("div", "rv-card rv-edited rv-edited-site");
+        asSite.innerHTML = siteView(item, cell).html;
+        if (window.renderMath) window.renderMath(asSite);
+        cell.els.forEach(function (e) { e.classList.add("rv-replaced"); });
+        insertAfterCell(cell, asSite);
       } else if (shownInPlace(item) && !item.showOriginal && item.cellType === "code") {
         var code = el("div", "rv-card rv-edited rv-edited-code");
         var full = window.arenaReviewEditor.diffView({

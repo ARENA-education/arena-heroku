@@ -8,7 +8,7 @@ from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from django.core.cache import cache
-from django.test import Client, SimpleTestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, override_settings
 
 from pages.previews import review
 
@@ -767,3 +767,87 @@ class LimitTests(Flow):
         with mock.patch.object(review, "_site", return_value=slow):
             post = lambda: self.client.post("/pr-preview/pr-7/api/review/render/", {"text": "x"}, content_type="application/json")
             self.assertEqual([post().status_code, post().status_code, post().status_code], [200, 200, 429])
+
+
+class ConverterApiTests(Flow):
+    """The page is handed the content repo's converter (main's), to run in the reader's browser: an edit to a code
+    cell shown as the website will show it (convert-worker.js). Nothing of it runs on the site."""
+
+    URL = "/pr-preview/pr-7/api/review/converter/"
+    MODULES = ["__init__.py", "cell.py", "master_file.py"]
+
+    def ask(self, preview=None, listing=None, local=()):
+        preview = preview or {"pr": 7, "masters": [MASTER], "config": False}
+        listed = listing if listing is not None else [{"type": "file", "name": n} for n in self.MODULES]
+        fetched = []
+
+        def content(path, *a):
+            fetched.append(path)
+            return f"# {path}"
+
+        with mock.patch.object(review.previews, "get_preview", return_value=preview), \
+             mock.patch.object(review, "_github_get", return_value=listed) as github, \
+             mock.patch("pages.views.LOCAL_ARENA_PATHS", list(local)), \
+             mock.patch("pages.views._fetch_content", side_effect=content), \
+             mock.patch.object(review.previews, "fetch_text", side_effect=lambda pr, path: f"# the preview's {path}"):
+            resp = self.client.get(self.URL)
+        self.github, self.fetched = github, fetched
+        return resp
+
+    def test_the_converter_and_what_it_reads(self):
+        resp = self.ask()
+        self.assertEqual(resp.status_code, 200)
+        files = resp.json()["files"]
+        self.assertEqual(sorted(files), sorted(
+            [f"infrastructure/core/conversion/{n}" for n in self.MODULES]
+            + ["infrastructure/core/main.py", "infrastructure/core/templates/streamlit_template.py",
+               "infrastructure/core/system_requirements.yaml", "infrastructure/core/config.yaml"]))
+        self.assertEqual(files["infrastructure/core/conversion/cell.py"], "# infrastructure/core/conversion/cell.py")
+        self.assertIn("max-age=300", resp["Cache-Control"])
+        self.assertIn("/contents/infrastructure/core/conversion?ref=main", self.github.call_args[0][0])
+
+    def test_only_python_modules_of_that_folder(self):
+        listing = [{"type": "file", "name": "cell.py"}, {"type": "dir", "name": "sub.py"}, {"type": "file", "name": "notes.md"},
+                   {"type": "file", "name": "../../../secrets.py"}, {"type": "file", "name": "a b.py"}, "junk", {"type": "file"}]
+        files = self.ask(listing=listing).json()["files"]
+        self.assertEqual([f for f in files if "/conversion/" in f], ["infrastructure/core/conversion/cell.py"])
+        self.assertTrue(all(path.startswith("infrastructure/core/") and ".." not in path for path in self.fetched))
+
+    def test_a_previews_own_list_of_days_is_the_one_used(self):
+        files = self.ask(preview={"pr": 7, "masters": [MASTER], "config": True}).json()["files"]
+        self.assertEqual(files["infrastructure/core/config.yaml"], "# the preview's infrastructure/core/config.yaml")
+        self.assertEqual(self.ask().json()["files"]["infrastructure/core/config.yaml"], "# infrastructure/core/config.yaml")
+
+    def test_a_local_checkout_is_read_instead_of_github(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "infrastructure" / "core" / "conversion"
+            folder.mkdir(parents=True)
+            (folder / "cell.py").write_text("x")
+            (folder / "notes.txt").write_text("x")
+            files = self.ask(local=[Path(tmp)]).json()["files"]
+        self.assertEqual([f for f in files if "/conversion/" in f], ["infrastructure/core/conversion/cell.py"])
+        self.github.assert_not_called()
+
+    def test_github_not_answering_is_json(self):
+        with mock.patch.object(review.previews, "get_preview", return_value={"pr": 7, "masters": [MASTER]}), \
+             mock.patch("pages.views.LOCAL_ARENA_PATHS", []), \
+             mock.patch.object(review, "_github_get", side_effect=review.requests.ConnectionError("down")):
+            resp = self.client.get(self.URL)
+        self.assertEqual((resp.status_code, resp["Content-Type"]), (502, "application/json"))
+        self.assertEqual(self.client.post(self.URL).status_code, 405)
+
+    def test_the_page_is_told_where_the_converter_and_its_worker_are(self):
+        from django.contrib.staticfiles import finders
+
+        self.assertTrue(finders.find("previews/js/convert-worker.js"), "the worker is one of the site's static files")
+        request = RequestFactory().get("/")
+        with mock.patch.object(review, "static", return_value="/static/previews/js/convert-worker.js"):
+            config = review.page_config({"pr": 7, "masters": [MASTER], "pr_url": "x"}, request)
+        self.assertEqual(config["converterUrl"], self.URL)
+        self.assertEqual(config["converterWorker"], "/static/previews/js/convert-worker.js")
+        with mock.patch.object(review, "static", side_effect=ValueError("Missing staticfiles manifest entry")):
+            off = review.page_config({"pr": 7, "masters": [MASTER], "pr_url": "x"}, request)
+        self.assertEqual(off["converterWorker"], "", "without the file the view is off, and the page still loads")
