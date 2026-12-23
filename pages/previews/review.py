@@ -1055,6 +1055,24 @@ def master_api(request, pr: int):
     return JsonResponse({"path": path, "lines": merged})
 
 
+@require_GET
+@_json_api
+def where_api(request, pr: int):
+    """GET .../api/review/where/?path=&start= : the page of this preview that shows a line of a master file (see
+    preview.page_of), so that an edit listed in the review panel can be gone to from any other page."""
+    context = _context_for(pr)
+    path = request.GET.get("path", "")
+    context.check_path(path)
+    try:
+        line = int(request.GET.get("start", ""))
+    except ValueError:
+        return JsonResponse({"error": "start must be a line number"}, status=400)
+    found = previews.page_of(context.preview, path, line)
+    if found is None:
+        return JsonResponse({"error": "No page of this preview is built from that file"}, status=404)
+    return JsonResponse(found)
+
+
 CONVERTER_DIR = "infrastructure/core/conversion"
 # What the converter reads besides its own modules (config.yaml is the preview's own, if it has one)
 CONVERTER_FILES = ("infrastructure/core/main.py", "infrastructure/core/templates/streamlit_template.py",

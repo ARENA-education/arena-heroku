@@ -281,6 +281,15 @@ On a preview page (`static/previews/js/review.js`):
   made, to find it again after the PR moves), `replacement` (an edit's text;
   empty removes the block), `body`, `quote`, `id` and `cellType`. Restore…
   adds the items whose `id` the draft doesn't have yet.
+- A review is of the whole pull request, so the Review panel lists its
+  comments and edits on every page of the preview. One that is on this page
+  is scrolled to when clicked. One that is on another page is marked ↗, and a
+  click goes to that page, to the edit itself: the site says which page shows
+  those lines of the master (`/api/review/where/`, `preview.page_of`, read
+  from the pages' source maps), and the page it opens scrolls to the card
+  named in its address (`#rv-item=<id>`, `arrive` in review.js). If the lines
+  are in no block any more (the pull request moved on), it is the page of the
+  nearest block of that file.
 - **Download as .patch**, in the Review panel and on the confirmation page,
   gives the review's edits as a patch file against the pull request's head
   (`review.patch`): apply it on the PR's branch with `git apply`. It holds

@@ -302,6 +302,59 @@ def parse_subsections(text: str, section: dict, preview: dict, prepare=lambda te
     return checked
 
 
+_pages_of: dict[tuple, list] = {}  # (pr, head, master) -> the blocks of that master the preview's pages show
+_pages_lock = threading.Lock()
+
+
+def page_of(preview: dict, master: str, line: int) -> dict | None:
+    """
+    The page of a preview that shows a line of one of its master files: {"url", "title", "exact"}, or None if no
+    page of the preview is built from that file. For "go to this edit" from another page of the preview: a review
+    is of the whole pull request, and its edits are listed on every page.
+
+    Read from the pages' source maps (<page>.srcmap.md: a marker before each block, saying which lines of which
+    master it came from). A page is its subsections, each with an address of its own, so the answer is the
+    subsection with the block that holds the line; or, for a line no block holds (the pull request has moved on
+    since the edit was made), the nearest block of that file, and "exact" is false.
+    """
+    site = _site()
+    key = (preview["pr"], preview.get("head_sha"), master)
+    with _pages_lock:
+        blocks = _pages_of.get(key)
+    if blocks is None:
+        blocks = []
+        for chapter in all_chapters(preview):
+            for section in chapter["sections"]:
+                page = section.get("path") or ""
+                if page not in preview.get("source_maps", []) or not page.endswith(".md"):
+                    continue
+                try:
+                    marked = fetch_text(preview["pr"], page[:-3] + ".srcmap.md")
+                except (Http404, requests.RequestException) as e:
+                    logger.warning("Preview: no source map for '%s': %s", page, e)
+                    continue
+                if master not in marked:
+                    continue
+                for index, part in enumerate(marked.split(site.SUBSECTION_DELIMITER)):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    title = site._extract_title_from_markdown(part)
+                    where = {
+                        "url": f"{preview['base_path']}/{chapter['id']}/{section['id']}/{site._subsection_id(index, title)}/",
+                        "title": f"{section.get('title', section['id'])}: {'Introduction' if index == 0 else title}",
+                    }
+                    blocks += [(int(m["start"]), int(m["end"]), where) for m in MARKER_PARTS_RE.finditer(part) if m["path"] == master]
+        with _pages_lock:
+            _pages_of[key] = blocks
+            while len(_pages_of) > 200:
+                del _pages_of[next(iter(_pages_of))]
+    if not blocks:
+        return None
+    start, end, where = min(blocks, key=lambda b: 0 if b[0] <= line <= b[1] else min(abs(line - b[0]), abs(line - b[1])))
+    return {**where, "exact": start <= line <= end}
+
+
 @require_GET
 @cache_control(public=True, max_age=300)
 def preview_index(request, pr: int):

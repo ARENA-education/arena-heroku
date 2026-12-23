@@ -1493,6 +1493,7 @@
     });
     hideEdited();
     renderBar();
+    arrive();
   }
 
   // An edit is shown in place of its block: prose as it will read (the site renders it), a code cell as its source
@@ -1646,7 +1647,10 @@
         var a = el("button", "rv-panel-item");
         a.type = "button";
         if (item.conflict) a.classList.add("rv-panel-conflict");
-        a.title = item.conflict ? "The pull request has changed this part: click to go to it and redo or delete your edit" : "";
+        var here = !!(article && article.querySelector('[data-rv-item="' + item.id + '"]'));
+        if (!here) a.classList.add("rv-panel-elsewhere");
+        a.title = item.conflict ? "The pull request has changed this part: click to go to it and redo or delete your edit"
+          : here ? "" : "On another page of this preview: click to go to it";
         a.appendChild(el("span", "rv-panel-kind", item.conflict ? "Conflict" : item.applied ? "In the PR" : item.kind === "suggestion" ? "Edit" : "Comment"));
         a.appendChild(el("span", "rv-panel-file", fileName(item.path) + " · L" + item.start));
         var text = (item.body || item.replacement || (item.kind === "suggestion" ? "(removes this part)" : ""))
@@ -1661,7 +1665,7 @@
             card.classList.add("rv-flash");
             setTimeout(function () { card.classList.remove("rv-flash"); }, 1200);
           }
-          else toast("That edit is on another page of this preview, or its text is no longer anywhere in the pull request: use Delete in its card there, or Discard all.");
+          else goToItsPage(item, a);
         });
         li.appendChild(a);
         list.appendChild(li);
@@ -1709,7 +1713,7 @@
         panel.appendChild(hlLabel);
       }
       if (draft.items.some(function (i) { return !onThisPage(i); })) {
-        panel.appendChild(el("p", "rv-panel-small", "Some are on other pages of this preview; they're submitted together."));
+        panel.appendChild(el("p", "rv-panel-small", "Those marked \u2197 are on other pages of this preview (click one to go to it); they're all submitted together."));
       }
     }
 
@@ -1882,6 +1886,59 @@
     var box = el("div", "rv-toast", text);
     document.body.appendChild(box);
     setTimeout(function () { box.remove(); }, 10000);
+  }
+
+  // ---- an edit or comment of the review that is on another page of the preview: the site says which, and the
+  // browser goes there, to the card itself (#rv-item=<id>, taken up by arrive() on that page)
+  function samePage(url) {
+    var norm = function (path) {
+      try { path = decodeURIComponent(path); } catch (e) { /* as it is */ }
+      path = path.replace(/\/+$/, "");
+      // (a section's own address shows its first subsection)
+      var rest = basePath && path.indexOf(basePath) === 0 ? path.slice(basePath.length) : path;
+      return rest.split("/").filter(Boolean).length === 2 ? path + "/intro" : path;
+    };
+    return norm(new URL(url, location.href).pathname) === norm(location.pathname);
+  }
+  function goToItsPage(item, link) {
+    if (link.classList.contains("rv-panel-going")) return;
+    link.classList.add("rv-panel-going");
+    var gone = "Its text is no longer in the pull request: use Copy my edits to keep it, or Discard all to drop it.";
+    fetch(basePath + "/api/review/where/?" + new URLSearchParams({ path: item.path, start: item.start }), { credentials: "same-origin" })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, said: d }; }); })
+      .then(function (res) {
+        link.classList.remove("rv-panel-going");
+        if (!res.ok || !res.said.url) { toast("No page of this preview shows that " + (item.kind === "suggestion" ? "edit" : "comment") + " now. " + gone); return; }
+        if (samePage(res.said.url)) { toast("This is the page that " + (item.kind === "suggestion" ? "edit" : "comment") + " was made on, and its place isn't here any more. " + gone); return; }
+        location.assign(res.said.url + "#rv-item=" + encodeURIComponent(item.id));
+      })
+      .catch(function () {
+        link.classList.remove("rv-panel-going");
+        toast("Couldn't find which page that is on. Try again in a moment.");
+      });
+  }
+  var arriving = null;  // the item this page was opened for, until its card is there to scroll to
+  (function () {
+    var m = /^#rv-item=([A-Za-z0-9_-]+)$/.exec(location.hash);
+    if (!m) return;
+    arriving = { id: m[1], until: Date.now() + 15000 };
+    history.replaceState(null, "", location.pathname + location.search);
+  })();
+  function arrive() {
+    if (!arriving || !article) return;
+    if (Date.now() > arriving.until) { arriving = null; return; }
+    var card = article.querySelector('[data-rv-item="' + arriving.id + '"]');
+    if (!card) return;
+    arriving = null;
+    var show = function () {
+      if (!card.isConnected) return;
+      for (var d = card.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+      card.scrollIntoView({ block: "center" });
+    };
+    show();
+    card.classList.add("rv-flash");
+    setTimeout(function () { card.classList.remove("rv-flash"); }, 1600);
+    setTimeout(show, 700);  // (pictures and maths above it may have taken their room since)
   }
 
   // The result page sends you back with #rv-committed=<ids>-<sha>: those edits are in the PR now
