@@ -92,6 +92,16 @@ class Audit:
         return done.stdout
 
 
+class _QuietPolls(logging.Filter):
+    """The page asks for the checkout's edits every second: those requests stay out of the site's log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not ("/api/audit/edits/" in record.getMessage() and str(getattr(record, "status_code", "")).startswith(("2", "3")))
+
+
+if os.environ.get("ARENA_AUDIT"):
+    logging.getLogger("django.server").addFilter(_QuietPolls())
+
 _audit: tuple[str, float, Audit | None] | None = None  # (file, its mtime, what it said)
 
 
@@ -356,6 +366,7 @@ class Changes:
 
     def __init__(self, path: str, head: list[str], now: list[str], blocks: list[Block]):
         self.path, self.head, self.now, self.blocks = path, head, now, blocks
+        self._items: list[dict] | None = None
         self.ops = opcodes(head, now)
         firsts = [b.first for b in blocks]
         self.mine: dict[Block, list] = {}  # each block's own changes
@@ -388,6 +399,11 @@ class Changes:
 
     def items(self) -> list[dict]:
         """The changes as the page's draft has edits: one for each changed block, then the raw ones."""
+        if self._items is None:
+            self._items = self._list()
+        return self._items
+
+    def _list(self) -> list[dict]:
         items = []
         for block in sorted(self.mine, key=lambda b: b.start):
             items.append({

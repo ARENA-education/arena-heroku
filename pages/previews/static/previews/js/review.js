@@ -80,6 +80,8 @@
       });
       if (!ok) return;
       if (typeof i.id !== "string" || !/^[a-z0-9]{1,24}$/.test(i.id) || seen[i.id]) i.id = newId();
+      // (what marks an edit as read from a checkout's files, in an audit, is never part of a kept or pasted draft)
+      delete i.file; delete i.raw; delete i.op;
       seen[i.id] = 1;
       out.items.push(i);
     });
@@ -799,7 +801,7 @@
       " as text: to keep, or to paste into \u201cRestore…\u201d on a preview";
     copy.addEventListener("click", function () {
       var one = {};
-      Object.keys(item).forEach(function (k) { if (k !== "showOriginal") one[k] = item[k]; });
+      Object.keys(item).forEach(function (k) { if (k !== "showOriginal" && k !== "file") one[k] = item[k]; });
       var text = JSON.stringify({ items: [one], summary: "" });
       var done = function () { copy.textContent = "Copied"; setTimeout(function () { copy.textContent = "Copy"; }, 1500); };
       if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () { prompt("Copy this:", text); });
@@ -1476,19 +1478,22 @@
   // A pasted draft's edits, in an audit: each is written to its file, one after another. One whose part isn't in
   // this preview as it was (the draft is of another commit) is left out, and said.
   function restoreToFiles(edits) {
-    var failed = 0, at = 0;
+    var failed = [], at = 0;
     function next() {
       if (at >= edits.length) {
-        toast(failed ? (edits.length - failed) + " of the " + edits.length + " edits were written to your files. " + failed +
-          " couldn't be: the part isn't in this preview as it was when the edit was made, or your checkout has changed it already."
-          : edits.length + " edit" + (edits.length === 1 ? " was" : "s were") + " written to your files.");
+        var n = edits.length - failed.length;
+        toast(failed.length
+          ? n + " of the " + edits.length + " edits " + (n === 1 ? "was" : "were") + " written to your files. Not written: " +
+            failed.map(function (i) { return fileName(i.path) + " line " + i.start; }).join(", ") +
+            ". There, the part isn't in this preview as it was when the edit was made, or your checkout has changed it already."
+          : "All " + edits.length + " edit" + (edits.length === 1 ? " was" : "s were") + " written to your files.");
         return;
       }
       var i = edits[at++];
       auditPost({
         action: "set", path: i.path, start: i.start, end: i.end, hash: i.hash || "", was: i.original,
         replacement: i.replacement || "",
-      }).catch(function () { failed++; }).then(next);
+      }).catch(function () { failed.push(i); }).then(next);
     }
     next();
   }
