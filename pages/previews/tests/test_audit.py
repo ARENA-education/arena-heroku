@@ -3,11 +3,16 @@
 import json
 import os
 import random
+import shutil
+import subprocess
+import sys
 import tempfile
 import time
+import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
 from django.http import Http404
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
@@ -462,3 +467,85 @@ class PreviewDirTests(SimpleTestCase):
                 for path in ("../secret.txt", "/etc/passwd", "missing.md"):
                     with self.assertRaises(Http404):
                         previews.fetch_text(7, path)
+
+
+def _tool():
+    """tools/audit-preview, as a module (it is a script with no .py to its name)."""
+    import importlib.machinery
+    import importlib.util
+
+    path = Path(audit.__file__).parent / "tools" / "audit-preview"
+    loader = importlib.machinery.SourceFileLoader("audit_preview_tool", str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class ToolTests(SimpleTestCase):
+    """What tools/audit-preview works out from a checkout, in a small repository made here."""
+
+    YAML = "days:\n  '0.1':\n    gpu: none\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        self.tool = _tool()
+        self.git("init", "-q", "-b", "main")
+        self.write("infrastructure/core/system_requirements.yaml", self.YAML)
+        self.write(MASTER, "\n".join(HEAD))
+        self.base = self.commit("base")
+        # the branch: a day added to the list, and a master file changed
+        self.git("checkout", "-q", "-b", "feature")
+        self.write("infrastructure/core/system_requirements.yaml", self.YAML + "  '0.3':\n    gpu: a branch day\n")
+        self.write(MASTER, "\n".join(edited((9, 9, ["It never bends."]))))
+        self.head = self.commit("the pull request")
+        # main, since: another day added at the same place
+        self.git("checkout", "-q", "main")
+        self.write("infrastructure/core/system_requirements.yaml", self.YAML + "  '0.2':\n    gpu: a main day\n")
+        self.main = self.commit("main moves")
+        self.git("update-ref", "refs/remotes/origin/main", self.main)
+        self.git("remote", "add", "origin", "https://example.invalid/x.git")
+        self.git("checkout", "-q", "feature")
+
+    def git(self, *args):
+        done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=self.repo,
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def write(self, path, text):
+        (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / path).write_text(text, encoding="utf-8")
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def test_the_days_a_pull_request_changes(self):
+        ids, shared = self.tool.sections_changed(self.repo, self.base, self.head)
+        self.assertEqual(ids, ["0.1"])
+        self.assertTrue(shared, "it changes the list of days too")
+
+    def test_a_list_both_sides_added_a_day_to_keeps_both(self):
+        path = "infrastructure/core/system_requirements.yaml"
+        data, note = self.tool.merged(self.repo, path, self.head, self.base, self.main, sys.executable)
+        self.assertEqual(sorted(yaml.safe_load(data)["days"]), ["0.1", "0.2", "0.3"])
+        self.assertIn("both sides kept", note)
+
+    def test_the_pull_requests_commit_is_the_one_git_audit_pr_noted(self):
+        args = mock.Mock(pr=7, head=None)
+        with mock.patch.object(self.tool.shutil, "which", return_value=None):  # (no gh: nothing is asked of GitHub)
+            # as `git audit-pr` leaves a checkout: the branch back where it left main, the commit noted
+            self.git("update-ref", "refs/audit/feature", self.head)
+            self.git("reset", "-q", self.base)
+            said = self.tool.describe(self.repo, args)
+        self.assertEqual((said["pr"], said["head"], said["base"], said["main"]), (7, self.head, self.base, self.main))
+
+    def test_a_commits_files_are_exported_without_touching_the_checkout(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.tool.export(self.repo, self.base, Path(out))
+            self.assertEqual((Path(out) / MASTER).read_text().split("\n"), HEAD)
+        self.assertEqual(self.git("status", "--porcelain"), "")
