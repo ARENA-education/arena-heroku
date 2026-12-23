@@ -51,7 +51,7 @@ SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
 
 # Bump this string whenever _render_markdown logic changes so that cached
 # entries from a previous code version are automatically invalidated.
-_RENDER_VERSION = "2026-11-12-v7-list-interrupts-paragraph"
+_RENDER_VERSION = "2026-12-23-v8-output-that-wraps"
 
 # Render cache: sha256(version + raw_text) -> parsed subsections list. Bounded:
 # every edit to a page (and every PR preview) adds a new key, and nothing else
@@ -420,7 +420,39 @@ def _render_markdown(text: str) -> str:
     # Restore LaTeX blocks
     rendered = _restore_latex(rendered, latex_placeholders)
 
-    return rendered
+    return _mark_output_that_wraps(rendered)
+
+
+# A box of a cell's output is a <pre> written into the page's markdown (a rich-text export of what the cell printed),
+# and nearly every one is styled never to wrap: right for a table, whose columns a wrapped line would break, and
+# wrong for a paragraph a model wrote, which then runs off the side of the page on one line. Which it is can be told
+# from what is in it.
+_PRE_RE = re.compile(r"<pre\b([^>]*)>(.*?)</pre>", re.DOTALL)
+_TAG_RE = re.compile(r"<[^>]+>")
+_DRAWN_RE = re.compile(r"[\u2500-\u259f\u2800-\u28ff]")  # box-drawing and block characters, braille (plots)
+_COLUMNS_RE = re.compile(r"\S(?: {3,}|\t)\S")  # text, a gap, more text: a column
+
+
+def _is_laid_out(text: str) -> bool:
+    """Whether a box of output is laid out by its spacing (a table, columns, a drawing), so that a wrapped line
+    would spoil it."""
+    if _DRAWN_RE.search(text):
+        return True
+    return sum(1 for line in text.split("\n") if _COLUMNS_RE.search(line)) >= 2
+
+
+def _mark_output_that_wraps(rendered: str) -> str:
+    """Give `class="pre-wraps"` to each box of output whose long lines can wrap (style.css wraps those, unless the
+    reader has asked for every box to scroll). Code is left alone: its boxes are Pygments', with a <code> in them."""
+
+    def mark(match: re.Match) -> str:
+        attrs, inner = match.group(1), match.group(2)
+        if "<code" in inner or "pre-wraps" in attrs or _is_laid_out(html.unescape(_TAG_RE.sub("", inner))):
+            return match.group(0)
+        with_class = re.sub(r'\bclass="', 'class="pre-wraps ', attrs, count=1) if 'class="' in attrs else attrs + ' class="pre-wraps"'
+        return f"<pre{with_class}>{inner}</pre>"
+
+    return _PRE_RE.sub(mark, rendered)
 
 
 def _extract_title_from_markdown(text: str) -> str:

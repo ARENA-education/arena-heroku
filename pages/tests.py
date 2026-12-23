@@ -847,3 +847,55 @@ class TestEnvironmentTests(SimpleTestCase):
         self.assertGreater(len(read), 10)
         self.assertEqual(sorted(read - set(SITE_CONFIG) - set(AT_START_UP)), [])
         self.assertEqual(sorted(set(SITE_CONFIG) - read), [], "listed, but the site no longer reads it")
+
+
+class OutputThatWrapsTests(SimpleTestCase):
+    """A box of a cell's output wraps its long lines unless it is laid out by its spacing (a table, columns): the
+    site marks the ones that can, when it renders a page."""
+
+    RICH = '<pre style="white-space:pre;overflow-x:auto;line-height:normal;font-family:Menlo,monospace">'
+
+    def test_what_is_laid_out(self):
+        from pages.views import _is_laid_out
+
+        self.assertFalse(_is_laid_out("Your model said:\n\nIn a shocking finding, scientists discovered a herd of unicorns. " * 3))
+        self.assertFalse(_is_laid_out("[('Revolution', 50237), ('Ġsnipers', 50238), ('Ġreverted', 50239)]"))
+        self.assertFalse(_is_laid_out("Sentence one.  Sentence two, after two spaces.\nAnother line.  And more."))
+        self.assertTrue(_is_laid_out("┏━━━━━━┳━━━━━━┓\n┃ Name ┃ Out  ┃\n┗━━━━━━┻━━━━━━┛"), "a drawn table")
+        self.assertTrue(_is_laid_out("name      value\nalpha     1\nbeta      2"), "columns")
+        self.assertTrue(_is_laid_out("a\tb\nc\td"), "tabs")
+        self.assertTrue(_is_laid_out("⠀⠀⣀⣀⠀\n⠀⣿⣿⠀⠀"), "a plot drawn in braille")
+        self.assertFalse(_is_laid_out("Top 0th token. Logit: 18.09 Prob: 70.07%\nonly one line with a gap   here"), "one gap isn't columns")
+
+    def test_prose_output_is_marked_and_a_table_is_not(self):
+        from pages.views import _mark_output_that_wraps
+
+        prose = self.RICH + 'Your model said:\n\n<span style="font-weight: bold">In a shocking finding, a herd of unicorns.</span></pre>'
+        table = self.RICH + "┏━━━┓\n┃ a ┃\n┗━━━┛</pre>"
+        marked = _mark_output_that_wraps(f"<p>x</p>{prose}<p>y</p>{table}")
+        self.assertEqual(marked.count('class="pre-wraps"'), 1)
+        self.assertIn('monospace" class="pre-wraps">Your model said:', marked)
+        self.assertIn(table, marked, "the table is as it was")
+        self.assertEqual(_mark_output_that_wraps(marked), marked, "marking twice changes nothing")
+
+    def test_an_existing_class_is_kept(self):
+        from pages.views import _mark_output_that_wraps
+
+        self.assertEqual(_mark_output_that_wraps('<pre class="out" id="a">some words</pre>'), '<pre class="pre-wraps out" id="a">some words</pre>')
+
+    def test_code_is_left_alone(self):
+        from pages.views import _render_markdown
+
+        page = _render_markdown("```python\nx = 'a very long line of code'   # with   gaps\n```\n\n" + self.RICH + "words &amp; more words</pre>\n")
+        self.assertEqual(page.count("pre-wraps"), 1)
+        self.assertRegex(page, r'<div class="codehilite"><pre><span></span><code>')
+        self.assertIn('class="pre-wraps">words &amp; more words</pre>', page)
+
+    @override_settings(STORAGES=PLAIN_STATIC)
+    def test_the_switch_is_on_every_page_and_auto_until_chosen(self):
+        with mock.patch("pages.views.get_all_chapters", return_value=[]):
+            home = self.client.get("/")
+        self.assertContains(home, 'id="code-wrap-options"')
+        for choice in ("auto", "wrap", "scroll"):
+            self.assertContains(home, f'data-code-wrap-choice="{choice}"')
+        self.assertContains(home, 'localStorage.getItem("arena-code-wrap")')
