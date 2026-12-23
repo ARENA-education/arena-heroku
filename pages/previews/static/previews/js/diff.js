@@ -37,6 +37,12 @@
  *
  * The two checkboxes are independent; the view is on when either is ticked.
  *   diff vs main on                    two columns, as above
+ *   diff vs main on, in one column on  ONE COLUMN: this PR's column alone, at
+ *       the usual width, read as a git diff: added blocks green, an edited
+ *       block with the words it lost struck out in red in front of the green
+ *       ones that replaced them, and the blocks main had that this PR drops
+ *       put back where they were, in red (unify, mergeWords). "hide unchanged"
+ *       folds it as it folds the two columns.
  *   diff vs main off, hide unchanged on   PR-ONLY: just this PR's column, at
  *       the usual width, its changes still tinted and the unchanged runs
  *       folded. Main is still fetched and diffed (that is how "unchanged" is
@@ -61,6 +67,7 @@
   var toggle = document.getElementById("diff-toggle");
   var syncBox = document.getElementById("diff-sync");
   var hideBox = document.getElementById("diff-hide");
+  var oneBox = document.getElementById("diff-one");
   var status = document.getElementById("diff-status");
   var controls = document.getElementById("diff-controls");
   var contentArea = document.getElementById("content-area");
@@ -71,6 +78,7 @@
   var KEY = "arena.diff";
   var SYNC_KEY = "arena.diffSync";
   var HIDE_KEY = "arena.diffHide";
+  var ONE_KEY = "arena.diffOne";
   var basePath = window.ARENA_BASE_PATH || "";
 
   var view = null;      // the two-column element, while the diff is showing
@@ -130,12 +138,17 @@
   }
   // A container may hold inline runs beside its block children (an <li> whose
   // text is followed by a nested <ul>). Wrap each such run so it is a leaf too.
-  function wrapInlineRuns(el) {
+  // The article itself (`top`) holds them as well: a paragraph that goes on
+  // after a display equation is bare text there, with its links and code
+  // beside it. There a run is wrapped only if it has text, and never takes in
+  // a comment: the source-map markers stay between the article's blocks.
+  function wrapInlineRuns(el, top) {
     var run = [];
     var flush = function () {
       // The copy button that right-sidebar.js hangs on a code block is chrome,
       // not content.
       var meaningful = run.some(function (n) {
+        if (top) return n.nodeType === 3 && /\S/.test(n.nodeValue);
         return n.nodeType === 1 ? !n.matches(".code-copy-button") : /\S/.test(n.nodeValue);
       });
       if (meaningful) {
@@ -149,7 +162,7 @@
     var kids = Array.prototype.slice.call(el.childNodes);
     kids.forEach(function (n) {
       var block = n.nodeType === 1 && (BLOCK.test(n.tagName) || n.classList.contains("katex-display") || n.classList.contains("diff-spacer"));
-      if (block) flush(); else run.push(n);
+      if (block || (top && n.nodeType === 8)) flush(); else run.push(n);
     });
     flush();
   }
@@ -340,13 +353,196 @@
     return moved;
   }
 
-  // ------------------------------------------------------------ hide unchanged
-  var CONTEXT = 1;                     // unchanged top-level blocks kept beside a change
-  function isHeading(el) { return /^H[1-6]$/.test(el.tagName); }
   function topOf(el, root) {
     while (el && el.parentElement !== root) el = el.parentElement;
     return el;
   }
+
+  // ------------------------------------------------------------ one column
+  // "in one column": the PR's article alone, as a git diff reads. What main had and this PR drops is put back at
+  // its place, in red: words inside the block they were in, whole blocks between their neighbours.
+
+  // An edited block as one block: the words of `a` (main's) that `b` (the PR's) no longer has go into b, struck
+  // out, in front of what took their place, and b's new words are marked. False if it can't be done (too long).
+  function mergeWords(a, b) {
+    var ta = tokens(a), tb = tokens(b);
+    if (!ta.length || !tb.length || ta.length * tb.length > 4e6) return false;
+    var ops = diffSeq(ta.map(function (t) { return t.key; }), tb.map(function (t) { return t.key; }));
+    // A space between two changes is part of one change, not what separates two: "a shorter case" that became
+    // "the same scenario" reads as one phrase struck out and one put in, not word by word
+    var joins = ops.map(function (o, k) {
+      return o[0] === "=" && ta[o[1]].key === " " && k > 0 && k < ops.length - 1 && ops[k - 1][0] !== "=" && ops[k + 1][0] !== "=";
+    });
+    // Between two tokens that both sides have, everything of a's is gone: one run, to go in front of b's first
+    // new token there
+    var gone = {}, added = {}, run = null, j = 0;
+    var lose = function (i) {
+      if (!run) {
+        var at = j;
+        while (at > 0 && added[at - 1]) at--;
+        run = gone[at] = gone[at] || { from: i, to: i };
+      }
+      run.to = i;
+    };
+    ops.forEach(function (o, k) {
+      if (joins[k]) { lose(o[1]); added[o[2]] = true; j = o[2] + 1; return; }
+      if (o[0] === "=") { run = null; j = o[2] + 1; return; }
+      if (o[0] === "+") { added[o[2]] = true; j = o[2] + 1; return; }
+      lose(o[1]);
+    });
+    var struck = function (g) {  // main's tokens g.from..g.to, as they were, or null if they are nothing but space
+      var k, only = true;
+      for (k = g.from; k <= g.to; k++) if (ta[k].key !== " ") { only = false; break; }
+      if (only) return null;
+      var from = document.createRange(), first = ta[g.from], last = ta[g.to];
+      if (first.el) from.setStartBefore(first.el); else from.setStart(first.node, first.start);
+      if (last.el) from.setEndAfter(last.el); else from.setEnd(last.node, last.end);
+      var del = document.createElement("del");
+      del.className = "diff-gone";
+      del.appendChild(from.cloneContents());
+      Array.prototype.forEach.call(del.querySelectorAll("[id]"), function (e) { e.removeAttribute("id"); });
+      Array.prototype.forEach.call(del.querySelectorAll(".katex"), function (e) { e.classList.add("diff-del"); });
+      return del;
+    };
+    var put = function (q) {  // what went, in front of b's token q (or after its last)
+      var del = gone[q] && struck(gone[q]);
+      if (!del) return;
+      var t = tb[q], into = document.createRange();
+      if (t) { if (t.el) into.setStartBefore(t.el); else into.setStart(t.node, t.start); }
+      else { var last = tb[tb.length - 1]; if (last.el) into.setStartAfter(last.el); else into.setStart(last.node, last.end); }
+      into.collapse(true);
+      into.insertNode(del);
+    };
+    // Back to front: a wrapped or inserted range splits its text node, which would move every later offset in it
+    put(tb.length);
+    for (var q = tb.length - 1; q >= 0; q--) {
+      var t = tb[q];
+      if (added[q] && t.el) t.el.classList.add("diff-ins");
+      else if (added[q]) {
+        // One mark for a run of new words in the same piece of text, the spaces between them included
+        var p = q;
+        while (p > 0 && added[p - 1] && !tb[p - 1].el && tb[p - 1].node === t.node && !gone[p]) p--;
+        var lo = p, hi = q;
+        while (lo < hi && tb[lo].key === " ") lo++;
+        while (hi > lo && tb[hi].key === " ") hi--;
+        if (tb[lo].key !== " ") {
+          var r = document.createRange();
+          r.setStart(t.node, tb[lo].start); r.setEnd(t.node, tb[hi].end);
+          var mark = document.createElement("mark");
+          mark.className = "diff-ins";
+          try { r.surroundContents(mark); } catch (e) {}
+        }
+        for (var k = q; k > p; k--) put(k);  // (none, but for a run cut short by one)
+        q = p;
+      }
+      put(q);
+    }
+    return true;
+  }
+
+  // Where a node goes when it is put in front of `el`: in front of the source-map marker (a comment) that says
+  // which lines of the master `el` came from, so the marker still stands directly before its own block.
+  function beforeWithItsMarker(el) {
+    var ref = el;
+    for (var p = el.previousSibling; p; p = p.previousSibling) {
+      if (p.nodeType === 8) { ref = p; continue; }
+      if (p.nodeType === 3 && !/\S/.test(p.nodeValue)) continue;
+      break;
+    }
+    return ref;
+  }
+
+  // Put what this PR removes into the PR's column, where it was. `olds` are main's halves of edited pairs that
+  // couldn't be merged word by word (a table, an equation, a figure): each goes directly above its new version.
+  function unify(ops, A, B, base, art, olds) {
+    var removed = new Set(), partner = new Map(), order = new Map();
+    A.forEach(function (el, i) { order.set(el, i); });
+    ops.forEach(function (o) {
+      if (o[0] === "-") removed.add(A[o[1]]);
+      else if (o[0] !== "+") partner.set(A[o[1]], B[o[2]]);
+    });
+    olds.forEach(function (pair) {
+      pair[0].classList.add("diff-from-main");
+      var here = pair[1].parentElement === art ? beforeWithItsMarker(pair[1]) : pair[1];
+      here.parentNode.insertBefore(pair[0], here);
+    });
+    if (!removed.size) return;
+    // How many leaves each of main's containers holds, and how many of them are removed
+    var total = new Map(), gone = new Map();
+    A.forEach(function (leaf) {
+      for (var p = leaf.parentElement; p && p !== base; p = p.parentElement) {
+        total.set(p, (total.get(p) || 0) + 1);
+        if (removed.has(leaf)) gone.set(p, (gone.get(p) || 0) + 1);
+      }
+    });
+    var allGone = function (el) { return removed.has(el) || (total.has(el) && total.get(el) === gone.get(el)); };
+    var kept = function (el) { return partner.has(el) || (total.has(el) && total.get(el) > (gone.get(el) || 0)); };
+    // A removed leaf stands for the largest thing removed with it: a list all of whose items went is one unit
+    var units = [], seen = new Set();
+    A.forEach(function (leaf) {
+      if (!removed.has(leaf)) return;
+      var unit = leaf;
+      while (unit.parentElement && unit.parentElement !== base && allGone(unit.parentElement)) unit = unit.parentElement;
+      if (!seen.has(unit)) { seen.add(unit); units.push(unit); }
+    });
+    var keptLeaf = function (el, last) {  // the first (or last) leaf in `el` that the PR still has
+      if (partner.has(el)) return el;
+      var found = null;
+      A.forEach(function (leaf) { if (partner.has(leaf) && el.contains(leaf) && (last || !found)) found = leaf; });
+      return found;
+    };
+    // The PR's counterpart of `sibling` (a child of main's container P that the PR still has), if the PR nests
+    // it the same way
+    var counterpart = function (sibling, P, last) {
+      var leaf = keptLeaf(sibling, last), x = leaf && partner.get(leaf);
+      for (var up = leaf; x && up !== sibling; up = up.parentElement) x = x.parentElement === art ? null : x.parentElement;
+      if (!x || !x.parentElement) return null;
+      var same = P === base ? x.parentElement === art : x.parentElement !== art && x.parentElement.tagName === P.tagName;
+      return same ? x : null;
+    };
+    var tail = new Map();  // what was last put after a block: the next one removed after the same block follows it
+    var after = function (x, unit) {
+      var ref = tail.get(x) || x;
+      ref.parentNode.insertBefore(unit, ref.nextSibling);
+      tail.set(x, unit);
+    };
+    var leafRange = function (unit) {  // the positions among main's leaves of the unit's first and last
+      if (order.has(unit)) return [order.get(unit), order.get(unit)];
+      var lo = -1, hi = -1;
+      A.forEach(function (leaf, i) { if (unit.contains(leaf)) { if (lo < 0) lo = i; hi = i; } });
+      return [lo, hi];
+    };
+    units.forEach(function (unit) {
+      var P = unit.parentElement, sib, x = null, where = "";
+      for (sib = unit.previousElementSibling; sib && !x; sib = sib.previousElementSibling) {
+        if (kept(sib)) { x = counterpart(sib, P, true); where = "after"; break; }
+      }
+      if (!x) {
+        for (sib = unit.nextElementSibling; sib && !x; sib = sib.nextElementSibling) {
+          if (kept(sib)) { x = counterpart(sib, P, false); where = "before"; break; }
+        }
+      }
+      var piece = unit;
+      if (!x) {
+        // Its place in the PR isn't nested as it was in main: between the top-level blocks around it instead
+        if (unit.tagName === "LI" && /^(UL|OL)$/.test(P.tagName)) { piece = P.cloneNode(false); piece.removeAttribute("id"); }
+        else if (!BLOCK.test(unit.tagName) && !unit.classList.contains("katex-display")) piece = document.createElement("div");
+        if (piece !== unit) piece.appendChild(unit);
+        var range = leafRange(unit), i;
+        for (i = range[0] - 1; i >= 0 && !x; i--) if (partner.has(A[i])) { x = topOf(partner.get(A[i]), art); where = "after"; }
+        for (i = range[1] + 1; i < A.length && !x; i++) if (partner.has(A[i])) { x = topOf(partner.get(A[i]), art); where = "before"; }
+      }
+      piece.classList.add("diff-from-main");
+      if (!x) art.insertBefore(piece, art.firstChild);
+      else if (where === "after") after(x, piece);
+      else { var ref = x.parentElement === art ? beforeWithItsMarker(x) : x; ref.parentNode.insertBefore(piece, ref); }
+      openDetails(piece);
+    });
+  }
+
+  // ------------------------------------------------------------ hide unchanged
+  var CONTEXT = 1;                     // unchanged top-level blocks kept beside a change
+  function isHeading(el) { return /^H[1-6]$/.test(el.tagName); }
   // Fold at the level of the article's TOP-LEVEL blocks — a paragraph, a
   // heading, a whole exercise box, a list — not the leaves inside them, so an
   // unchanged stretch vanishes with its chrome instead of leaving empty boxes
@@ -470,6 +666,7 @@
     fill(article, prHtml);
 
     var prOnly = !toggle.checked;
+    var oneColumn = !prOnly && !!(oneBox && oneBox.checked);
     view = document.createElement("div");
     view.className = "diff-view";
     article.parentNode.insertBefore(view, article);
@@ -477,10 +674,13 @@
     view.appendChild(column("this pull request", "diff-col-pr", article));
     root.classList.add("diff-open");
     root.classList.toggle("diff-pr-only", prOnly);
+    root.classList.toggle("diff-one-column", oneColumn);
 
+    wrapInlineRuns(base, true);
+    wrapInlineRuns(article, true);
     var A = leaves(base, []), B = leaves(article, []);
     var ops = pairEdits(diffSeq(A.map(blockKey), B.map(blockKey)), A, B);
-    var pairs = [], removed = 0, added = 0, modified = 0;
+    var pairs = [], removed = 0, added = 0, modified = 0, olds = [];
     ops.forEach(function (o) {
       if (o[0] === "=") { pairs.push([A[o[1]], B[o[2]]]); return; }
       if (o[0] === "-") { A[o[1]].classList.add("diff-removed"); openDetails(A[o[1]]); removed++; return; }
@@ -488,13 +688,18 @@
       var a = A[o[1]], b = B[o[2]];
       a.classList.add("diff-modified"); b.classList.add("diff-modified");
       openDetails(a); openDetails(b);
-      if (!a.classList.contains("katex-display")) markWords(a, b);
-      pairs.push([a, b]);
       modified++;
+      // In one column, text and code read as one block with its lost words struck out; anything else that was
+      // edited (a table, an equation, a figure) shows the old one above the new
+      var whole = isAtomic(a) && !a.matches("pre");
+      if (oneColumn && !whole && mergeWords(a, b)) { b.classList.add("diff-merged"); return; }
+      if (!a.classList.contains("katex-display")) markWords(a, b);
+      if (oneColumn) { olds.push([a, b]); b.classList.add("diff-new-below"); } else pairs.push([a, b]);
     });
+    if (oneColumn) unify(ops, A, B, base, article, olds);
     var built = view;
     var align = function (reset) {
-      if (view !== built || prOnly) return;
+      if (view !== built || prOnly || oneColumn) return;
       // Spacers only ever grow, so after a fold is toggled they are re-derived
       // from a clean slate rather than left over-padded around it.
       if (reset) Array.prototype.forEach.call(view.querySelectorAll(".diff-spacer"), function (s) { s.remove(); });
@@ -527,7 +732,7 @@
     }
     view = null;
     gen++;
-    root.classList.remove("diff-open", "diff-pr-only");
+    root.classList.remove("diff-open", "diff-pr-only", "diff-one-column");
     say("");
   }
 
@@ -580,6 +785,14 @@
     if (load(SYNC_KEY) === "0") syncBox.checked = false;
     applySync();
     syncBox.addEventListener("change", applySync);
+  }
+
+  if (oneBox) {
+    if (load(ONE_KEY) === "1") oneBox.checked = true;
+    oneBox.addEventListener("change", function () {
+      store(ONE_KEY, oneBox.checked ? "1" : "0");
+      refresh();
+    });
   }
 
   if (hideBox) {

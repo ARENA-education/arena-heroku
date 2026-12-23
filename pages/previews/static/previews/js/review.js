@@ -235,8 +235,9 @@
     Array.prototype.forEach.call(art.childNodes, function (node) {
       var m = markerOf(node);
       if (m) { current = m.generated ? null : cellFor(m); return; }
+      // (diff-from-main: a block of main's that this PR removes, shown at its place by the one-column diff)
       if (node.nodeType !== 1 || node.classList.contains("rv-card") || node.classList.contains("rv-toolbar") ||
-          node.classList.contains("diff-spacer")) return;
+          node.classList.contains("diff-spacer") || node.classList.contains("diff-from-main")) return;
       // Markers go between a page's top-level elements. One inside an element means the page's HTML isn't nested
       // as its markers assume (an element left open took in what follows): that element has parts of several
       // blocks in it, so it belongs to none; what follows it belongs to the last marker inside it.
