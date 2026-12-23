@@ -149,9 +149,28 @@ preview's, for the workflow runs of that commit; each answer is kept 20
 seconds (two minutes without `GH_TOKEN`, to stay within GitHub's 60 questions
 an hour for a site with no token), and every open tab shares them.
 
+The bar says the same of **the site itself**, since a change to the preview
+and review tools is only there once this repo's main has been deployed, and a
+tab opened before a deploy still runs the older scripts:
+
+| In the bar | Means |
+|---|---|
+| Site `abc1234` ✓ | the site runs the latest commit of its main |
+| Site `abc1234` · deploying `def5678` | a newer commit was merged in the last ten minutes: Heroku is building and releasing it |
+| Site `abc1234` · behind main by 2 | main has had newer commits for longer than that and the site doesn't run them: the release failed (its tests gate it), or nothing deploys main here |
+| Site updated to `def5678`, **Reload** | the site was deployed after the page in this tab was loaded |
+| Site `abc1234` · not a build of main | a branch, or a commit GitHub doesn't have (a checkout on your own machine) |
+
+The site's commit is the one in the home page's footer (`build_info.py`), and
+main's is asked of GitHub in the same status call (`site_status`) and kept a
+minute (15 minutes without `GH_TOKEN`, when GitHub's 60 questions an hour are
+for the pull requests). Nothing is said of the site when GitHub doesn't
+answer.
+
 The chevron at the bar's right folds it to a thin strip, which keeps "Preview
 of PR #N, not the live site" and the status in a few words; a click on the
-strip opens it. Folded or not is remembered in the browser.
+strip opens it. Folded or not is remembered in the browser. Folded, the site
+is only mentioned when it isn't running main's latest.
 
 A preview's pages are sent with `Cache-Control: no-cache` (`fresh` in
 `urls.py`), unlike the site's own, which a browser keeps five minutes: Reload

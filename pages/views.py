@@ -533,6 +533,8 @@ def _get_context_base(preview: dict | None = None, request=None) -> dict:
     if preview is not None:
         context["preview"] = preview
         context["review_config"] = _json_for_script(review.page_config(preview, request))
+        # The commit of this site that made the page: the banner says if the site has been deployed again since
+        context["site_commit"] = (get_build_info() or {}).get("commit", "")
         # Prefix for in-site links, so navigation stays inside the preview.
         context["base_path"] = preview["base_path"]
     return context

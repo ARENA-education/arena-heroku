@@ -10,6 +10,8 @@
   <span class="preview-banner-short">⚠ Preview of PR #{{ preview.pr }}, not the live site</span>
   {# Whether this page is of the pull request's latest commit (banner.js fills it in) #}
   <span id="preview-status" class="preview-status" hidden></span>
+  {# ...and which commit of the site itself is running, and whether that is its main's latest #}
+  <span id="site-status" class="preview-status site-status" data-commit="{{ site_commit }}" hidden></span>
   <span class="preview-banner-links">
     <a href="{{ preview.base_path }}/">Changed pages</a>
     <a href="/">Go to the live site&nbsp;↗</a>

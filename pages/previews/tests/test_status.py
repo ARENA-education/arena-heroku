@@ -121,3 +121,84 @@ class StatusApiTests(SimpleTestCase):
         self.assertEqual(index["Cache-Control"], "no-cache")
         self.assertContains(index, 'data-status-url="/pr-preview/pr-7/api/status/"')
         self.assertContains(index, 'id="preview-banner-fold"')
+
+
+RUNNING, LATEST = "c" * 40, "d" * 40
+
+
+class SiteStatusTests(SimpleTestCase):
+    """Which commit of the site is running, and whether it is its main's latest: for the same banner."""
+
+    def said(self, running=RUNNING, main=LATEST, merged=120, compared="ahead", ahead=2):
+        asked = []
+
+        def github(path, **kwargs):
+            asked.append(path)
+            if path.endswith("/commits/main"):
+                return {"sha": main, "commit": {"committer": {"date": at(merged)}}}
+            if "/compare/" in path:
+                if compared is None:
+                    response = mock.Mock(status_code=404)
+                    raise requests.HTTPError(response=response)
+                return {"status": compared, "ahead_by": ahead}
+            raise AssertionError(path)
+
+        build = {"commit": running} if running else None
+        with mock.patch.object(status, "get_build_info", return_value=build), mock.patch.object(review, "_github_get", side_effect=github):
+            said = status.site_status(NOW)
+        self.asked = asked
+        return said
+
+    def test_running_mains_latest(self):
+        said = self.said(running=LATEST)
+        self.assertEqual((said["state"], said["commit"], said["main"]), ("current", LATEST, LATEST))
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn("/repos/ARENA-education/arena-heroku/commits/main", self.asked[0], "this site's own repository")
+
+    def test_a_merge_a_few_minutes_ago_is_being_deployed(self):
+        said = self.said(merged=120)
+        self.assertEqual((said["state"], said["commit"], said["main"], said["behind"], said["since"]), ("deploying", RUNNING, LATEST, 2, at(120)))
+        self.assertIn(f"/compare/{RUNNING}...{LATEST}", self.asked[1])
+
+    def test_a_merge_long_ago_that_isnt_running(self):
+        said = self.said(merged=3600, ahead=3)
+        self.assertEqual((said["state"], said["behind"]), ("behind", 3))
+
+    def test_running_something_that_isnt_mains(self):
+        self.assertEqual(self.said(compared="diverged")["state"], "other")
+        self.assertEqual(self.said(compared="behind")["state"], "other", "ahead of main: a branch")
+        self.assertEqual(self.said(compared=None)["state"], "other", "a commit GitHub doesn't have")
+
+    def test_it_asks_about_itself_seldom_and_hardly_at_all_without_a_token(self):
+        kept = []
+        with mock.patch.object(status, "get_build_info", return_value={"commit": RUNNING}), \
+             mock.patch.object(review, "_github_get", side_effect=lambda path, keep=0, **kw: kept.append(keep) or (
+                 {"sha": LATEST, "commit": {"committer": {"date": at(3600)}}} if path.endswith("/main") else {"status": "ahead", "ahead_by": 1})):
+            with mock.patch.dict("os.environ", {"GH_TOKEN": "t"}):
+                status.site_status(NOW)
+            with mock.patch.dict("os.environ", {"GH_TOKEN": ""}):
+                status.site_status(NOW)
+        self.assertEqual(kept, [60, 60, 900, 900])
+        self.assertLessEqual(2 * 3600 / 900, 8, "without a token: at most 8 of GitHub's 60 questions an hour")
+
+    def test_not_known(self):
+        self.assertEqual(self.said(running=None)["state"], "unknown")
+        self.assertEqual(self.asked, [], "nothing to ask about")
+        with mock.patch.object(status, "get_build_info", return_value={"commit": RUNNING}), \
+             mock.patch.object(review, "_github_get", side_effect=requests.ConnectionError("down")), self.assertLogs(status.logger, "WARNING"):
+            self.assertEqual(status.site_status(NOW)["state"], "unknown")
+
+    @override_settings(STORAGES=PLAIN_STATIC)
+    def test_the_api_says_both_and_the_banner_knows_the_pages_own_commit(self):
+        with mock.patch.object(previews, "get_preview", return_value={**PREVIEW}), \
+             mock.patch.object(status, "get_build_info", return_value={"commit": LATEST}), \
+             mock.patch.object(review, "_github_get", side_effect=lambda path, **kw: {"sha": LATEST, "head": {"sha": SHOWN}}):
+            said = self.client.get("/pr-preview/pr-7/api/status/").json()
+        self.assertEqual((said["state"], said["site"]["state"], said["site"]["commit"]), ("current", "current", LATEST))
+        with mock.patch.object(views, "get_all_chapters", return_value=[]), mock.patch.object(views, "get_build_info", return_value={
+                 "commit": LATEST, "short": LATEST[:7], "commit_url": "x", "built_at": None, "repo_url": "x"}), \
+             mock.patch.object(previews, "get_preview", return_value={"pr": 7, "title": "T", "head_sha": SHOWN, "pages": [], "notebooks": [],
+                                                                      "source_maps": [], "masters": [], "config": False,
+                                                                      "base_path": "/pr-preview/pr-7", "pr_url": "https://github.com/x/y/pull/7"}):
+            index = self.client.get("/pr-preview/pr-7/")
+        self.assertContains(index, f'id="site-status" class="preview-status site-status" data-commit="{LATEST}"')

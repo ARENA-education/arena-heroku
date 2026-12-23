@@ -12,6 +12,15 @@ whatever build it was loaded from. So the banner says which of these holds:
   unknown    GitHub didn't answer
 The page adds one of its own, "ready": the site's preview is newer than the page it is showing.
 
+The banner says the same of the site itself, since a change to how previews work is only there once this repo's
+main has been deployed (`site_status`):
+  current    the site is running main's latest commit
+  deploying  main has a newer commit, merged in the last few minutes: Heroku is building and releasing it
+  behind     main has had a newer commit for a while: its release may have failed (the tests gate it), or nothing
+             deploys main here
+  other      the site is running a commit that isn't one of main's (a branch, a checkout with changes)
+and the page adds "reload": the site has been deployed since the page was loaded, so its scripts are the older ones.
+
 It asks GitHub with the site's read token (GH_TOKEN), and keeps each answer for some seconds: every open tab of a
 preview asks the site twice a minute, and all of them share those answers.
 """
@@ -25,6 +34,7 @@ from django.http import Http404, JsonResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
+from ..build_info import REPO_URL, get_build_info
 from . import preview as previews
 from . import review
 
@@ -34,11 +44,19 @@ CHECK_WORKFLOW = "check-master.yml"  # the content repo's workflow whose run bui
 PUBLISHING = 10 * 60  # seconds from that run's end within which the preview it built is still on its way (it is
 # published by a second workflow, then GitHub's file servers and this site each keep the old one a few minutes)
 STARTING = 3 * 60  # seconds from a push within which its check may not have started yet
+DEPLOYING = 10 * 60  # seconds from a merge into this site's main within which Heroku is still building and releasing it
+SITE_BRANCH = "main"  # what is deployed
 
 
 def _keep() -> float:
     """How long an answer from GitHub is kept: without a token GitHub allows the site's address 60 questions an hour."""
     return 20 if os.environ.get("GH_TOKEN") else 120
+
+
+def _keep_site() -> float:
+    """How long what GitHub says of this site's main is kept. A merge there is rare, and without a token the site's
+    60 questions an hour are for the pull requests: the site then asks about itself four times an hour."""
+    return 60 if os.environ.get("GH_TOKEN") else 15 * 60
 
 
 def _age(stamp: str | None, now: datetime.datetime) -> float | None:
@@ -81,12 +99,46 @@ def status(preview: dict, now: datetime.datetime | None = None) -> dict:
     return {**said, "state": "building" if pushed is not None and pushed < STARTING else "behind"}
 
 
+def site_status(now: datetime.datetime | None = None) -> dict:
+    """The site's own state against its repository: {"state", "commit", "main", "since", "behind"} (see above).
+    `commit` is what is running, `main` the branch's latest, `since` when that was committed (merged), `behind` how
+    many commits the site lacks."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    build = get_build_info()
+    said = {"state": "unknown", "commit": build["commit"] if build else None, "main": None, "since": None, "behind": None}
+    if not said["commit"]:
+        return said
+    repo = REPO_URL.removeprefix("https://github.com/")
+    try:
+        head = review._github_get(f"/repos/{repo}/commits/{SITE_BRANCH}", keep=_keep_site())
+        main = said["main"] = head["sha"]
+        if main == said["commit"]:
+            return {**said, "state": "current"}
+        said["since"] = head["commit"]["committer"]["date"]
+        # Is main ahead of what is running (the usual: a merge not deployed yet), or is this something else?
+        compared = review._github_get(f"/repos/{repo}/compare/{said['commit']}...{main}", keep=_keep_site())
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 404:  # GitHub has no such commit: a local one
+            return {**said, "state": "other"}
+        logger.warning("site status: %s", e)
+        return said
+    except (requests.RequestException, KeyError, TypeError, ValueError) as e:
+        logger.warning("site status: %s", e)
+        return said
+    if compared.get("status") != "ahead":
+        return {**said, "state": "other"}
+    said["behind"] = compared.get("ahead_by")
+    merged = _age(said["since"], now)
+    return {**said, "state": "deploying" if merged is not None and merged < DEPLOYING else "behind"}
+
+
 @require_GET
 @never_cache
 def status_api(request, pr: int):
-    """GET /pr-preview/pr-<N>/api/status/ : see `status`. (JSON whatever happens: a script reads it.)"""
+    """GET /pr-preview/pr-<N>/api/status/ : see `status`, with `site_status` as "site". (JSON whatever happens: a
+    script reads it.)"""
     try:
         preview = previews.get_preview(pr)
     except Http404:
         return JsonResponse({"error": f"No preview for PR #{pr}"}, status=404)
-    return JsonResponse(status(preview))
+    return JsonResponse({**status(preview), "site": site_status()})
