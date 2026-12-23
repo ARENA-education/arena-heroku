@@ -146,6 +146,20 @@ class PatchTests(Flow):
         result += HEAD[at:]
         self.assertEqual(result, HEAD[:5] + ["Light travels in straight lines."] + HEAD[6:12] + ["def ray(x, y):", "    return x + y", "", "print(ray(1, 2))"])
 
+    def test_edits_to_two_copies_of_the_same_lines(self):
+        """Two exercises with the same difficulty box, both made harder: each edit is put on its own box."""
+        from .test_review import harder, twins
+
+        with mock.patch.object(review, "_context_for", side_effect=lambda pr: twins()):
+            resp = self.start([harder(25), harder(8)], url=self.URL)
+            one = self.start([harder(25)], url=self.URL)
+        self.assertEqual(resp.status_code, 200, resp.content.decode()[:300])
+        diff = resp.content.decode().split("\n\n", 1)[1].split("\n")
+        self.assertEqual([l for l in diff if l.startswith("@@")], ["@@ -6,7 +6,7 @@", "@@ -23,7 +23,7 @@"])
+        self.assertEqual([l for l in diff if l[:1] in ("+", "-") and l[:3] not in ("+++", "---")],
+                         ["-> Difficulty: 1", "+> Difficulty: 2"] * 2)
+        self.assertEqual([l for l in one.content.decode().split("\n") if l.startswith("@@")], ["@@ -23,7 +23,7 @@"], "the second box alone")
+
     def test_no_patch_without_edits_or_without_a_change(self):
         only_comments = self.start([COMMENT], url=self.URL)
         self.assertContains(only_comments, "There are no edits to put in a patch", status_code=400)

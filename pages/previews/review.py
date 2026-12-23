@@ -843,27 +843,55 @@ def structure_problem(old: list[str], new: list[str]) -> str | None:
     return None
 
 
-def plan_edit(item: dict, where: dict) -> dict:
+CONTEXT_MOST = 200  # lines an edit is found by, at most: its own and the unchanged ones around them
+
+
+def plan_edit(item: dict, where: dict, head: list[str] | None = None) -> dict:
     """A suggested edit as a text replacement that can be found again in a later version of the file: the lines it
-    changes, with up to two unchanged lines either side to tell it apart from other copies of the same text."""
+    changes, with up to two unchanged lines either side to tell it apart from other copies of the same text. Given
+    the file (`head`, the PR's lines), it takes as many more as that needs: two exercises' difficulty boxes are the
+    same six lines, and an edit to one is told from the other by the heading above."""
     old = where["lines"]
     new = new_lines(item)
     a, b, c, d = changed_span(old, new)
     base = where["head_start"] if where["anchored"] else where["merged_start"]
+    before, after = old[max(0, a - 2) : a], old[b : b + 2]
+    if head is not None and where["anchored"]:
+        first = where["head_start"] - 1 + a
+        before, after = _told_apart(head, first, first + b - a, len(before), len(after))
     return {
         "id": item.get("id"),
         "path": where["path"],
         "old": old[a:b],
         "new": new[c:d],
-        "before": old[max(0, a - 2) : a],
-        "after": old[b : b + 2],
+        "before": before,
+        "after": after,
         "hint": base + a,  # where it was, to say so if it can't be found
     }
 
 
+def _told_apart(lines: list[str], first: int, last: int, above: int, below: int) -> tuple[list[str], list[str]]:
+    """The lines above and below lines[first:last] to find it by: `above` and `below` of them, and then a line more
+    on each side for as long as the same lines are somewhere else in the file too."""
+    lo, hi = first - above, last + below
+    others = [i for i in _find(lines, lines[lo:hi]) if i != lo]
+    while others and (lo > 0 or hi < len(lines)) and hi - lo < CONTEXT_MOST:
+        up, down = lo > 0, hi < len(lines)
+        size = hi - lo
+        # A copy is still one if the line above it (and the one below) is the same as here
+        others = [i - up for i in others
+                  if (not up or (i > 0 and lines[i - 1] == lines[lo - 1]))
+                  and (not down or (i + size < len(lines) and lines[i + size] == lines[hi]))]
+        lo, hi = lo - up, hi + down
+    return lines[lo:first], lines[last:hi]
+
+
 def _find(lines: list[str], block: list[str]) -> list[int]:
     n = len(block)
-    return [i for i in range(len(lines) - n + 1) if lines[i : i + n] == block] if n else []
+    if not n:
+        return []
+    start = block[0]
+    return [i for i in range(len(lines) - n + 1) if lines[i] == start and lines[i : i + n] == block]
 
 
 def apply_edits(text: str, edits: list[dict]) -> tuple[str, list[str]]:
@@ -1251,7 +1279,7 @@ def patch(request, pr: int):
     try:
         if (moved := _moved(context, items)):
             return _moved_page(request, pr, moved)
-        edits = [plan_edit(i, context.locate(i["path"], i["start"], i["end"])) for i in items]
+        edits = [plan_edit(i, context.locate(i["path"], i["start"], i["end"]), context.sources(i["path"])[1]) for i in items]
         for path in sorted({e["path"] for e in edits}):
             old = "\n".join(context.sources(path)[1])
             new, bad = apply_edits(old, [e for e in edits if e["path"] == path])
@@ -1304,7 +1332,7 @@ def commit_start(request, pr: int):
             return _moved_page(request, pr, moved)
         head = _github_get(f"/repos/{repo()}/pulls/{pr}")["head"]
         located = [(i, context.locate(i["path"], i["start"], i["end"])) for i in items]
-        edits = [plan_edit(i, w) for i, w in located]
+        edits = [plan_edit(i, w, context.sources(w["path"])[1]) for i, w in located]
         broken = [f"{w['path'].rsplit('/', 1)[-1]} line {w['head_start'] or w['merged_start']}: {why} (redo or delete it)"
                   for i, w in located if (why := structure_problem(w["lines"], new_lines(i)))]
         files = []
@@ -1398,7 +1426,7 @@ def _post_review(token: str, pending: dict) -> dict:
     base = f"{api_url()}/repos/{repo()}/pulls/{pending['pr']}"
     line_comments = [c["comment"] for c in pending["comments"] if c["mode"] == "line"]
     file_comments = [c["comment"] for c in pending["comments"] if c["mode"] == "file"]
-    result = {"url": None, "posted": 0, "errors": []}
+    result = {"url": None, "posted": 0, "errors": [], "unfinished": False}
     if line_comments or pending["summary"]:
         body = pending["summary"] or ""
         resp = requests.post(f"{base}/reviews", headers=headers, timeout=20, json={
@@ -1408,17 +1436,29 @@ def _post_review(token: str, pending: dict) -> dict:
             result["url"] = resp.json().get("html_url")
             result["posted"] += len(line_comments)
         else:
+            result["unfinished"] = _has_one_unfinished(resp)
             result["errors"].append(f"The review was refused by GitHub ({resp.status_code}): {_github_message(resp)}")
     for comment in file_comments:
+        if result["unfinished"]:
+            break  # GitHub refuses each of these for the same reason
         resp = requests.post(f"{base}/comments", headers=headers, timeout=20,
                              json={"commit_id": pending["head_sha"], **comment})
         if resp.ok:
             result["posted"] += 1
             result["url"] = result["url"] or resp.json().get("html_url")
         else:
+            result["unfinished"] = _has_one_unfinished(resp)
             result["errors"].append(f"A comment on {comment['path']} was refused ({resp.status_code}): "
                                     f"{_github_message(resp)}")
     return result
+
+
+def _has_one_unfinished(resp) -> bool:
+    """Whether GitHub refused because the reviewer has a review on the pull request that they started on GitHub
+    ("Start a review") and haven't submitted. It keeps one for each person, and takes nothing else from them on
+    that pull request until it is submitted or discarded: "User can only have one pending review per pull request".
+    Only they can do either, on GitHub, so the result page sends them there."""
+    return resp.status_code == 422 and "pending review" in _github_message(resp).lower()
 
 
 def _commit(token: str, pending: dict) -> dict:
@@ -1580,6 +1620,7 @@ def github_callback(request):
     return _show_result(pending, {
         "pr": pending["pr"], "pr_url": pr_url, "review_url": result["url"], "posted": result["posted"],
         "errors": result["errors"], "total": len(pending["comments"]), "done": True,
+        "unfinished": result.get("unfinished", False),
         "back_url": pending.get("back", ""), "report": pending.get("report", "") if result["errors"] else "",
     })
 

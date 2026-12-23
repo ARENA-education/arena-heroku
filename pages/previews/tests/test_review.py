@@ -41,6 +41,29 @@ HEAD = MERGED[2:]
 PATCH = "@@ -3,6 +3,7 @@ x\n context\n"
 
 
+# Two exercises with the same difficulty box (lines 8-13 and 25-30): the six lines, and the blank ones around them,
+# are the same in both
+BOX = ["> ```yaml", "> Difficulty: 1", "> Importance: 3", "> ", "> You should spend up to ~5 minutes on this exercise.", "> ```"]
+TWINS = ["# ! CELL TYPE: markdown", "# ! FILTERS: []", "# ! TAGS: []", "", "r'''", "### Exercise - implement `MLP`", "",
+         *BOX, "", "Use `gelu`.", "'''", "",
+         "# ! CELL TYPE: markdown", "# ! FILTERS: []", "# ! TAGS: []", "", "r'''", "### Exercise - implement `GatedMLP`", "",
+         *BOX, "", "Use `silu`.", "'''"]
+
+
+def twins():
+    preview = {"pr": 7, "head_sha": HEAD_SHA, "masters": [MASTER]}
+    ctx = review.ReviewContext(preview, lambda path: "\n".join(TWINS))
+    ctx._files = {MASTER: {"filename": MASTER, "status": "added"}}
+    ctx._maps[MASTER] = (TWINS, TWINS, review._LineMap(TWINS, TWINS))
+    return ctx
+
+
+def harder(start):
+    """An edit to the difficulty box at these lines: Difficulty 1 -> 2."""
+    return {"kind": "suggestion", "path": MASTER, "start": start, "end": start + 5,
+            "replacement": "\n".join(BOX).replace("Difficulty: 1", "Difficulty: 2")}
+
+
 def context(head=HEAD, patch=PATCH):
     preview = {"pr": 7, "head_sha": HEAD_SHA, "masters": [MASTER]}
     ctx = review.ReviewContext(preview, lambda path: "\n".join(MERGED))
@@ -481,6 +504,60 @@ class PostingFlowTests(SimpleTestCase):
         self.assertContains(resp, "refused by GitHub (422)")
         self.assertEqual(calls[-1][0], "DELETE")
 
+    def test_a_review_left_unfinished_on_github_is_named_with_the_way_out(self):
+        """GitHub keeps one unsubmitted review for each person on a PR, and refuses another until it is submitted."""
+        state = self.authorize()["state"][0]
+        calls, patcher, post, delete = self.github(review_status=422)
+
+        def refused(url, **kwargs):
+            resp = post(url, **kwargs)
+            if not url.endswith("/login/oauth/access_token"):
+                resp.json.return_value = {"message": "Unprocessable Entity",
+                                          "errors": ["User can only have one pending review per pull request"]}
+            return resp
+
+        with patcher as mocks:
+            mocks["post"].side_effect, mocks["delete"].side_effect = refused, delete
+            resp = self.client.get("/review/github/callback/", {"code": "c0de", "state": state}, follow=True)
+        self.assertContains(resp, "Nothing was posted")
+        self.assertContains(resp, "You have an unfinished review on pull request #7")
+        self.assertContains(resp, 'href="https://github.com/ARENA-education/ARENA_materials/pull/7/files">Finish your review on GitHub')
+        self.assertContains(resp, "still in your browser", count=1)
+        self.assertNotContains(resp, "The usual cause")
+        self.assertNotContains(resp, "Partly posted")
+        self.assertContains(resp, "What you were submitting")
+        self.assertEqual(calls[-1][0], "DELETE", "the token is taken back all the same")
+
+    def test_comments_on_files_arent_tried_one_by_one_after_that_refusal(self):
+        answer = mock.Mock(ok=False, status_code=422)
+        answer.json.return_value = {"message": "Unprocessable Entity",
+                                    "errors": ["User can only have one pending review per pull request"]}
+        comment = lambda mode, n: {"mode": mode, "comment": {"path": MASTER, "body": str(n)}}
+        pending = {"pr": 7, "head_sha": HEAD_SHA, "summary": "", "comments": [comment("line", 0)] + [comment("file", n) for n in range(5)]}
+        with mock.patch.object(review.requests, "post", return_value=answer) as post:
+            result = review._post_review("ghu_token", pending)
+        self.assertEqual((result["unfinished"], result["posted"], len(result["errors"]), post.call_count), (True, 0, 1, 1))
+        pending["comments"] = pending["comments"][1:]  # nothing but comments on files: the first one's refusal says it
+        with mock.patch.object(review.requests, "post", return_value=answer) as post:
+            result = review._post_review("ghu_token", pending)
+        self.assertEqual((result["unfinished"], post.call_count), (True, 1))
+        answer.json.return_value = {"message": "Validation Failed", "errors": ["line must be part of the diff"]}
+        with mock.patch.object(review.requests, "post", return_value=answer) as post:
+            result = review._post_review("ghu_token", pending)
+        self.assertEqual((result["unfinished"], post.call_count, len(result["errors"])), (False, 5, 5), "any other refusal: each is tried")
+
+    def test_nothing_posted_isnt_called_partly_posted(self):
+        state = self.authorize()["state"][0]
+        calls, patcher, post, delete = self.github(review_status=422)
+        with patcher as mocks:
+            mocks["post"].side_effect, mocks["delete"].side_effect = post, delete
+            resp = self.client.get("/review/github/callback/", {"code": "c0de", "state": state}, follow=True)
+        self.assertContains(resp, "GitHub took none of your 1 comment on pull request #7")
+        self.assertContains(resp, "The usual cause")
+        self.assertContains(resp, "still in your browser")
+        self.assertNotContains(resp, "Partly posted")
+        self.assertNotContains(resp, "unfinished review")
+
     def test_callback_is_single_use_and_checks_state(self):
         state = self.authorize()["state"][0]
         calls, patcher, post, delete = self.github()
@@ -560,6 +637,53 @@ class CommitPlanningTests(SimpleTestCase):
         new, problems = review.apply_edits(text, [edit])
         self.assertEqual(problems, [])
         self.assertEqual(new.count("**straight**"), 1, "the copy without the heading above it stays")
+
+    def plan(self, start, head=TWINS):
+        return review.plan_edit(harder(start), twins().locate(MASTER, start, start + 5), head)
+
+    def test_the_same_lines_in_two_places_are_told_apart_by_what_is_around_them(self):
+        """(two exercises' difficulty boxes: the two lines either side of "Difficulty: 1" are the same in both)"""
+        text = "\n".join(TWINS)
+        for start, other in ((8, 25), (25, 8)):
+            edit = self.plan(start)
+            self.assertEqual((edit["old"], edit["new"], edit["hint"]), (["> Difficulty: 1"], ["> Difficulty: 2"], start + 1))
+            new, problems = review.apply_edits(text, [edit])
+            self.assertEqual(problems, [])
+            new = new.split("\n")
+            self.assertEqual((new[start], new[other]), ("> Difficulty: 2", "> Difficulty: 1"))
+            self.assertEqual(len(edit["before"]) + len(edit["after"]), 3 + 4, "no more lines than it takes: up to the heading")
+        both, problems = review.apply_edits(text, [self.plan(8), self.plan(25)])
+        self.assertEqual((problems, both.count("> Difficulty: 2"), both.count("> Difficulty: 1")), ([], 2, 0))
+
+    def test_without_the_file_it_cant_tell_them_apart_and_says_so(self):
+        _, problems = review.apply_edits("\n".join(TWINS), [self.plan(25, head=None)])
+        self.assertEqual(problems, [f"{MASTER} line 26: the text you edited appears more than once"])
+
+    def test_told_apart_in_a_later_version_of_the_file_too_and_never_by_guessing(self):
+        edit = self.plan(25)
+        moved = ["# a new first line", ""] + TWINS[:14] + ["Another line."] + TWINS[14:]
+        new, problems = review.apply_edits("\n".join(moved), [edit])
+        self.assertEqual(problems, [])
+        self.assertEqual([i for i, line in enumerate(new.split("\n")) if line == "> Difficulty: 2"], [28])
+        renamed = "\n".join(TWINS).replace("implement `GatedMLP`", "implement `silu`")  # the heading it was told by
+        new, problems = review.apply_edits(renamed, [edit])
+        self.assertEqual((new, len(problems)), (renamed, 1), "which of the two it was can't be known now: not placed")
+        self.assertIn("appears more than once", problems[0])
+
+    def test_lines_to_tell_an_edit_apart(self):
+        told = review._told_apart
+        lines = ["a", "x", "b", "c", "x", "b", "d"]
+        self.assertEqual(told(lines, 1, 2, 0, 0), (["a"], ["b"]), "the first x: a line more on each side, and it is the only one")
+        self.assertEqual(told(lines, 4, 5, 0, 1), (["c"], ["b", "d"]))
+        self.assertEqual(told(lines, 3, 4, 0, 0), ([], []), "c is there once: nothing more is taken")
+        self.assertEqual(told(["x", "x", "x"], 1, 2, 0, 0), (["x"], ["x"]), "up to the whole file")
+        self.assertEqual(told(["x", "y", "x", "y"], 0, 1, 0, 0), ([], ["y", "x"]), "at the start of the file: lines below only")
+        same = ["x"] * 1000
+        before, after = told(same, 500, 501, 2, 2)
+        self.assertLessEqual(len(before) + 1 + len(after), review.CONTEXT_MOST + 1, "and no further than CONTEXT_MOST lines")
+        for at in range(len(lines)):  # whatever it takes, the lines are found at that one place
+            before, after = told(lines, at, at + 1, 0, 0)
+            self.assertEqual(review._find(lines, before + lines[at : at + 1] + after), [at - len(before)])
 
     def test_overlapping_edits(self):
         where = self.where()
