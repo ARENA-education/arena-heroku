@@ -1420,37 +1420,181 @@ def authorize(request, review_id: str):
 
 
 def _post_review(token: str, pending: dict) -> dict:
-    """Post the review with the reviewer's token. Returns {"url", "posted", "errors"}."""
+    """Post the review with the reviewer's token. Returns {"url", "posted", "errors"}, and
+      "already"     how many of its comments the pull request had already, and so were not posted again
+      "unsure"      GitHub gave no answer or a server error, and not all of the review is on the pull request
+      "unfinished"  the reviewer has a review on GitHub that they haven't submitted (see _has_one_unfinished)
+    """
     headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
                "X-GitHub-Api-Version": "2022-11-28"}
     base = f"{api_url()}/repos/{repo()}/pulls/{pending['pr']}"
     line_comments = [c["comment"] for c in pending["comments"] if c["mode"] == "line"]
     file_comments = [c["comment"] for c in pending["comments"] if c["mode"] == "file"]
-    result = {"url": None, "posted": 0, "errors": [], "unfinished": False}
-    if line_comments or pending["summary"]:
-        body = pending["summary"] or ""
-        resp = requests.post(f"{base}/reviews", headers=headers, timeout=20, json={
-            "commit_id": pending["head_sha"], "event": "COMMENT", "body": body, "comments": line_comments,
-        })
-        if resp.ok:
+    head_sha, summary = pending["head_sha"], pending["summary"] or ""
+    started, give_up = time.time(), time.monotonic() + POSTING_FOR
+    result = {"url": None, "posted": 0, "errors": [], "unfinished": False, "already": 0, "unsure": False}
+
+    # What the pull request already has of this review is not posted again: a second submit (after an error that
+    # wasn't one, or a click too many) adds nothing
+    try:
+        there = _on_the_pr(headers, base, head_sha, started - LOOKED_BACK, time.monotonic() + LOOK_FOR)
+    except (requests.RequestException, ValueError, TypeError, AttributeError) as e:
+        logger.warning("review of PR #%s: its comments couldn't be read first (%s)", pending["pr"], type(e).__name__)
+        there = {}
+    new_lines = [c for c in line_comments if _sent_key(c) not in there]
+    new_files = [c for c in file_comments if _sent_key(c) not in there]
+    result["already"] = len(line_comments) + len(file_comments) - len(new_lines) - len(new_files)
+    if (earlier := next((there[key] for c in line_comments + file_comments if there.get(key := _sent_key(c))), None)):
+        result["url"] = f"{web_url()}/{repo()}/pull/{pending['pr']}#pullrequestreview-{earlier}"
+
+    # (a review whose line comments are all there was posted, its summary with them)
+    if new_lines or (summary and not line_comments):
+        resp = _answer(lambda: requests.post(f"{base}/reviews", headers=headers, timeout=GITHUB_GIVES, json={
+            "commit_id": head_sha, "event": "COMMENT", "body": summary, "comments": new_lines,
+        }))
+        if resp is not None and resp.ok:
             result["url"] = resp.json().get("html_url")
-            result["posted"] += len(line_comments)
+            result["posted"] += len(new_lines)
+        elif resp is None or resp.status_code >= 500:
+            _see_what_was_posted(result, resp, "the review", headers, base, head_sha, new_lines, started, give_up)
         else:
             result["unfinished"] = _has_one_unfinished(resp)
             result["errors"].append(f"The review was refused by GitHub ({resp.status_code}): {_github_message(resp)}")
-    for comment in file_comments:
+    for n, comment in enumerate(new_files):
         if result["unfinished"]:
             break  # GitHub refuses each of these for the same reason
-        resp = requests.post(f"{base}/comments", headers=headers, timeout=20,
-                             json={"commit_id": pending["head_sha"], **comment})
-        if resp.ok:
+        if time.monotonic() > give_up:
+            left = len(new_files) - n
+            result["errors"].append(f"There was no time left to post {left} comment{'s' if left != 1 else ''} on whole files.")
+            break
+        resp = _answer(lambda: requests.post(f"{base}/comments", headers=headers, timeout=GITHUB_GIVES,
+                                             json={"commit_id": head_sha, **comment}))
+        if resp is not None and resp.ok:
             result["posted"] += 1
             result["url"] = result["url"] or resp.json().get("html_url")
+        elif resp is None or resp.status_code >= 500:
+            _see_what_was_posted(result, resp, f"a comment on {comment['path']}", headers, base, head_sha, [comment],
+                                 started, min(give_up, time.monotonic() + 2 * CHECKED_EVERY))
         else:
             result["unfinished"] = _has_one_unfinished(resp)
             result["errors"].append(f"A comment on {comment['path']} was refused ({resp.status_code}): "
                                     f"{_github_message(resp)}")
     return result
+
+
+POSTING_FOR = 22  # seconds a review may take to post and to check: Heroku gives the whole request 30
+GITHUB_GIVES = 15  # seconds to wait for GitHub's answer to one write (it ends its own work on a request after 10)
+CHECKED_EVERY = 2.5  # seconds between two looks at the pull request for what GitHub didn't confirm
+LOOKED_BACK = 24 * 3600  # seconds back within which the same comment on the same lines is this review, posted before
+LOOK_PAGES = 5  # pages of a hundred comments read for that, newest first
+LOOK_FOR = 5  # seconds given to reading them before a review is posted
+
+
+def _answer(send):
+    """GitHub's answer to a request that writes, or None if none came (it timed out, or the connection broke). Then,
+    as when the answer is a server error, what GitHub did with the request is not known."""
+    try:
+        return send()
+    except requests.RequestException as e:
+        logger.warning("posting a review: no answer from GitHub (%s)", type(e).__name__)
+        return None
+
+
+def _sent_key(comment: dict) -> tuple:
+    """A comment as the site sends it, to find among those the pull request has (see _on_the_pr)."""
+    whole_file = comment.get("subject_type") == "file"
+    return _comment_key(comment["path"], None if whole_file else comment.get("start_line"),
+                        None if whole_file else comment.get("line"), comment.get("body"))
+
+
+def _comment_key(path, first, last, body) -> tuple:
+    return (path, first, last, (body or "").replace("\r\n", "\n").strip())
+
+
+def _on_the_pr(headers: dict, base: str, head_sha: str, since: float, until: float) -> dict:
+    """The review comments made on this commit of the pull request since that time: {key: the id of its review},
+    where the key is the comment's file, lines and text (GitHub keeps a comment's text as it was sent). Reads the
+    newest first, and stops at `until` (on time.monotonic's clock) with what it has."""
+    found = {}
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
+    for page in range(1, LOOK_PAGES + 1):
+        if page > 1 and time.monotonic() > until:
+            break
+        resp = requests.get(f"{base}/comments", headers=headers, timeout=max(2, min(10, until - time.monotonic())), params={
+            "per_page": 100, "page": page, "sort": "created", "direction": "desc", "since": stamp})
+        resp.raise_for_status()
+        rows = resp.json()
+        for c in rows:
+            if c.get("original_commit_id") != head_sha:
+                continue
+            whole_file = c.get("subject_type") == "file"
+            key = _comment_key(c.get("path"), None if whole_file else c.get("original_start_line"),
+                               None if whole_file else c.get("original_line"), c.get("body"))
+            found.setdefault(key, c.get("pull_request_review_id"))
+        if len(rows) < 100:
+            break
+    return found
+
+
+def _see_what_was_posted(result: dict, resp, what: str, headers: dict, base: str, head_sha: str, comments: list,
+                         started: float, give_up: float) -> None:
+    """After a server error from GitHub, or no answer: look at the pull request for what was sent, and say what is
+    there.
+
+    GitHub ends a request it has worked on for ten seconds with 502 "Server Error", and that is not a refusal: a
+    review of many comments on a long diff takes it longer, and is posted all the same. Taken at its word, a review
+    that was posted is reported as not posted, and the reviewer posts it again.
+    """
+    said = f"a server error ({resp.status_code})" if resp is not None else "no answer"
+    wanted = [_sent_key(c) for c in comments]
+    found = {}
+    while wanted:
+        try:
+            there = _on_the_pr(headers, base, head_sha, started - 120, max(give_up, time.monotonic() + 2))
+        except (requests.RequestException, ValueError, TypeError, AttributeError) as e:
+            logger.warning("posting a review: the pull request couldn't be read after %s (%s)", said, type(e).__name__)
+            found = None
+            break
+        found = {key: there[key] for key in wanted if key in there}
+        if len(found) == len(set(wanted)) or time.monotonic() + CHECKED_EVERY > give_up:
+            break
+        time.sleep(CHECKED_EVERY)
+    if found and len(found) == len(set(wanted)):
+        review_id = next((i for i in found.values() if i), None)
+        state, url = _review_state(headers, base, review_id)
+        if state == "PENDING":  # written, and not published: only the reviewer can finish it, on GitHub
+            logger.warning("posting a review: GitHub gave %s, and left the review unpublished", said)
+            result["unfinished"] = True
+            result["errors"].append(f"GitHub gave {said} while posting {what}, and left it unfinished on the pull request.")
+            return
+        logger.warning("posting a review: GitHub gave %s, and posted it", said)
+        result["posted"] += len(comments)
+        result["url"] = result["url"] or url
+        return
+    result["unsure"] = True
+    logger.warning("posting a review: GitHub gave %s, and %s of %s comments are on the pull request", said,
+                   "?" if found is None else sum(1 for key in wanted if key in found), len(wanted))
+    if found is None or not wanted:
+        result["errors"].append(f"GitHub gave {said} while posting {what}, and it couldn't be seen whether it was posted.")
+    else:
+        n = sum(1 for key in wanted if key in found)
+        result["posted"] += n
+        waited = max(1, round(time.time() - started))
+        result["errors"].append(f"GitHub gave {said} while posting {what}: {waited} seconds on, {n} of its "
+                                f"{len(wanted)} comment{'s are' if len(wanted) != 1 else ' is'} on the pull request.")
+
+
+def _review_state(headers: dict, base: str, review_id) -> tuple[str | None, str | None]:
+    """(state, address) of a review on the pull request, or (None, None) if it can't be read."""
+    if not review_id:
+        return None, None
+    try:
+        resp = requests.get(f"{base}/reviews/{review_id}", headers=headers, timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+        return data.get("state"), data.get("html_url")
+    except (requests.RequestException, ValueError, AttributeError):
+        return None, None
 
 
 def _has_one_unfinished(resp) -> bool:
@@ -1620,7 +1764,8 @@ def github_callback(request):
     return _show_result(pending, {
         "pr": pending["pr"], "pr_url": pr_url, "review_url": result["url"], "posted": result["posted"],
         "errors": result["errors"], "total": len(pending["comments"]), "done": True,
-        "unfinished": result.get("unfinished", False),
+        "unfinished": result.get("unfinished", False), "already": result.get("already", 0),
+        "unsure": result.get("unsure", False),
         "back_url": pending.get("back", ""), "report": pending.get("report", "") if result["errors"] else "",
     })
 

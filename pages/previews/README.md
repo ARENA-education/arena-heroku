@@ -662,6 +662,18 @@ main site's other pages still load scripts from other sites.
   long it is; a solution dropdown, whose source is a code cell, gets no tools.
   A PR that is pushed between opening the confirm page and posting can make
   GitHub refuse a comment whose lines moved: the result page says which.
+- **GitHub's answer isn't always what it did.** It ends a request it has
+  worked on for ten seconds with 502 "Server Error", and a review of many
+  comments on a long diff takes it longer: the review is posted all the same.
+  So after a server error, or no answer, the site looks at the pull request
+  for the comments it sent (for up to about ten seconds) and reports what is
+  there: posted, or "GitHub didn't confirm your review", with how many of the
+  comments are there and a link to look (`_see_what_was_posted`). And before
+  posting anything it reads the pull request's comments of the last day, and
+  leaves out those it already has (the same file, lines, commit and text,
+  `_on_the_pr`): a review submitted twice is posted once, and a second submit
+  after a partial failure posts only what is missing. The whole of it is kept
+  inside the 30 seconds Heroku gives a request (`POSTING_FOR`).
 - **One unfinished review each.** GitHub keeps one unsubmitted review for each
   person on a pull request, and takes no other comment from them until it is
   submitted or discarded. A reviewer who started one on GitHub itself ("Start
