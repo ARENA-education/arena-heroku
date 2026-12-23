@@ -34,6 +34,7 @@
   // comments are a draft in this browser.
   var audit = config.audit || null;
   var fileItems = [];  // the checkout's edits, as last read
+  if (audit) config.patchUrl = "";  // (an audit's patch is the checkout's own diff, from audit.patchUrl)
   var root = document.documentElement;
 
   // ------------------------------------------------------------------ small helpers
@@ -1426,15 +1427,15 @@
       patchBtn.type = "button";
       patchBtn.title = "Your edits as a patch file, to apply on the pull request's branch with git apply (comments aren't part of one)";
       patchBtn.addEventListener("click", function () { postForm(config.patchUrl, sendable()); });
-      if (!audit) backup.appendChild(patchBtn);
+      backup.appendChild(patchBtn);
     }
-    if (audit) {
+    backup.appendChild(restoreBtn);
+    if (audit) {  // (the patch of an audit is git's own, of the checkout: see where config.patchUrl is emptied)
       var diffLink = el("a", "rv-link", "Download as .patch");
       diffLink.href = audit.patchUrl;
       diffLink.title = "Everything your checkout changes since the pull request's commit (git diff " + audit.head + ")";
       backup.appendChild(diffLink);
     }
-    backup.appendChild(restoreBtn);
     panel.appendChild(backup);
 
     var actions = el("div", "rv-actions");
