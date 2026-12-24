@@ -8,6 +8,7 @@ from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from django.core.cache import cache
+from django.http import Http404
 from django.test import Client, RequestFactory, SimpleTestCase, override_settings
 
 from pages.previews import review
@@ -792,13 +793,15 @@ class ConverterApiTests(Flow):
     URL = "/pr-preview/pr-7/api/review/converter/"
     MODULES = ["__init__.py", "cell.py", "master_file.py"]
 
-    def ask(self, preview=None, listing=None, local=()):
+    def ask(self, preview=None, listing=None, local=(), gone=()):
         preview = preview or {"pr": 7, "masters": [MASTER], "config": False}
         listed = listing if listing is not None else [{"type": "file", "name": n} for n in self.MODULES]
         fetched = []
 
         def content(path, *a):
             fetched.append(path)
+            if path in gone:
+                raise Http404(path)
             return f"# {path}"
 
         with mock.patch.object(review.previews, "get_preview", return_value=preview), \
@@ -821,6 +824,16 @@ class ConverterApiTests(Flow):
         self.assertEqual(files["infrastructure/core/conversion/cell.py"], "# infrastructure/core/conversion/cell.py")
         self.assertIn("max-age=300", resp["Cache-Control"])
         self.assertIn("/contents/infrastructure/core/conversion?ref=main", self.github.call_args[0][0])
+
+    def test_the_old_streamlit_template_may_be_gone(self):
+        """The converter only needs it as long as it writes the old Streamlit pages. Any other missing file is an error."""
+        template = "infrastructure/core/templates/streamlit_template.py"
+        self.assertIn(template, self.ask().json()["files"])
+        resp = self.ask(gone=[template])
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn(template, resp.json()["files"])
+        self.assertIn("infrastructure/core/main.py", resp.json()["files"])
+        self.assertEqual(self.ask(gone=["infrastructure/core/main.py"]).status_code, 404)
 
     def test_only_python_modules_of_that_folder(self):
         listing = [{"type": "file", "name": "cell.py"}, {"type": "dir", "name": "sub.py"}, {"type": "file", "name": "notes.md"},

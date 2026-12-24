@@ -32,6 +32,7 @@ Environment:
 
 import base64
 import collections
+import contextlib
 import difflib
 import functools
 import hashlib
@@ -1075,8 +1076,9 @@ def where_api(request, pr: int):
 
 CONVERTER_DIR = "infrastructure/core/conversion"
 # What the converter reads besides its own modules (config.yaml is the preview's own, if it has one)
-CONVERTER_FILES = ("infrastructure/core/main.py", "infrastructure/core/templates/streamlit_template.py",
-                   "infrastructure/core/system_requirements.yaml")
+CONVERTER_FILES = ("infrastructure/core/main.py", "infrastructure/core/system_requirements.yaml")
+# Read only by a converter that still writes the old Streamlit pages: sent as long as main has it
+STREAMLIT_TEMPLATE = "infrastructure/core/templates/streamlit_template.py"
 _MODULE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.py")
 
 
@@ -1108,6 +1110,8 @@ def converter_api(request, pr: int):
     try:
         names = _converter_modules() + list(CONVERTER_FILES)
         files = {name: site._fetch_content(name) for name in names}
+        with contextlib.suppress(Http404):
+            files[STREAMLIT_TEMPLATE] = site._fetch_content(STREAMLIT_TEMPLATE)
         config = previews.CONFIG_PATH
         files[config] = previews.fetch_text(pr, config) if preview.get("config") else site._fetch_content(config)
     except requests.RequestException as e:
