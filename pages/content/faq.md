@@ -30,7 +30,7 @@ For detailed setup instructions (including how to set up a virtual machine), see
 
 ## How can I contribute to this website?
 
-This website is open source! If you find bugs, want to suggest improvements, or would like to contribute code, visit the [arena-heroku GitHub repository](https://github.com/callummcdougall/arena-heroku).
+This website is open source! If you find bugs, want to suggest improvements, or would like to contribute code, visit the [arena-heroku GitHub repository](https://github.com/ARENA-education/arena-heroku).
 
 - **Report issues** - open an issue on GitHub describing the bug or suggestion.
 - **Submit a pull request** - fork the repo, make your changes, and open a PR. We welcome contributions of all kinds: bug fixes, UI improvements, new features, and documentation.
