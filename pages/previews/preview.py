@@ -302,57 +302,94 @@ def parse_subsections(text: str, section: dict, preview: dict, prepare=lambda te
     return checked
 
 
-_pages_of: dict[tuple, list] = {}  # (pr, head, master) -> the blocks of that master the preview's pages show
-_pages_lock = threading.Lock()
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9_]+", text.lower()))
 
 
-def page_of(preview: dict, master: str, line: int) -> dict | None:
+ALIKE = 0.3  # the share of words two blocks must have in common for one to be taken for what the other became
+
+
+def page_of(preview: dict, master: str, line: int, digest: str | None = None, original: str | None = None) -> dict | None:
     """
-    The page of a preview that shows a line of one of its master files: {"url", "title", "exact"}, or None if no
-    page of the preview is built from that file. For "go to this edit" from another page of the preview: a review
-    is of the whole pull request, and its edits are listed on every page.
+    Where in a preview an edit or comment of a review belongs: {"url", "title", "exact", "start", "end", "by",
+    "score"}, or None if no page of the preview is built from that master file. A page of a day is one of its
+    subsections, and a page in the browser holds only its own blocks, so this is what can tell that an edit is on
+    another page, or which of two parts that look alike is the edit's.
 
-    Read from the pages' source maps (<page>.srcmap.md: a marker before each block, saying which lines of which
-    master it came from). A page is its subsections, each with an address of its own, so the answer is the
-    subsection with the block that holds the line; or, for a line no block holds (the pull request has moved on
-    since the edit was made), the nearest block of that file, and "exact" is false.
+    `line` is where its block started when it was made, `digest` that block's hash and `original` its text (what
+    review.js keeps in a draft). The pull request can have been pushed to since, so the block is looked for by what
+    it was, and by its line only when that fails. `by` says how it was found:
+      same  the block is there, unchanged: on that line, or once elsewhere ("exact" is then true)
+      like  it was changed, or there are several copies of it: the block that shares most words with it ("score"),
+            the nearest one if several do equally
+      near  nothing is like it (or it isn't known what it was): the block on that line, or the nearest to it
+    "exact" is also true for "near" when the block holds the line.
+
+    Read from the pages' source maps each time (a preview can be rebuilt, on a newer main, for the same commit of the
+    pull request). If one can't be read and the block isn't in the others, that is the error raised: not "no page".
     """
     site = _site()
-    key = (preview["pr"], preview.get("head_sha"), master)
-    with _pages_lock:
-        blocks = _pages_of.get(key)
-    if blocks is None:
-        blocks = []
-        for chapter in all_chapters(preview):
-            for section in chapter["sections"]:
-                page = section.get("path") or ""
-                if page not in preview.get("source_maps", []) or not page.endswith(".md"):
+    blocks, unread = [], None
+    for chapter in all_chapters(preview):
+        for section in chapter["sections"]:
+            page = section.get("path") or ""
+            if page not in preview.get("source_maps", []) or not page.endswith(".md"):
+                continue
+            try:
+                marked = fetch_text(preview["pr"], page[:-3] + ".srcmap.md")
+            except (Http404, requests.RequestException) as e:
+                logger.warning("Preview: no source map for '%s': %s", page, e)
+                unread = e
+                continue
+            if master not in marked:
+                continue
+            for index, part in enumerate(marked.split(site.SUBSECTION_DELIMITER)):
+                part = part.strip()
+                if not part:
                     continue
-                try:
-                    marked = fetch_text(preview["pr"], page[:-3] + ".srcmap.md")
-                except (Http404, requests.RequestException) as e:
-                    logger.warning("Preview: no source map for '%s': %s", page, e)
-                    continue
-                if master not in marked:
-                    continue
-                for index, part in enumerate(marked.split(site.SUBSECTION_DELIMITER)):
-                    part = part.strip()
-                    if not part:
-                        continue
-                    title = site._extract_title_from_markdown(part)
-                    where = {
-                        "url": f"{preview['base_path']}/{chapter['id']}/{section['id']}/{site._subsection_id(index, title)}/",
-                        "title": f"{section.get('title', section['id'])}: {'Introduction' if index == 0 else title}",
-                    }
-                    blocks += [(int(m["start"]), int(m["end"]), where) for m in MARKER_PARTS_RE.finditer(part) if m["path"] == master]
-        with _pages_lock:
-            _pages_of[key] = blocks
-            while len(_pages_of) > 200:
-                del _pages_of[next(iter(_pages_of))]
+                title = site._extract_title_from_markdown(part)
+                where = {
+                    "url": f"{preview['base_path']}/{chapter['id']}/{section['id']}/{site._subsection_id(index, title)}/",
+                    "title": f"{section.get('title', section['id'])}: {'Introduction' if index == 0 else title}",
+                }
+                blocks += [(int(m["start"]), int(m["end"]), m["hash"], where)
+                           for m in MARKER_PARTS_RE.finditer(part) if m["path"] == master]
+
+    def distance(block) -> int:
+        return 0 if block[0] <= line <= block[1] else min(abs(line - block[0]), abs(line - block[1]))
+
+    def found(block, by: str, score: float) -> dict:
+        exact = by == "same" or (by == "near" and distance(block) == 0)
+        return {**block[3], "exact": exact, "start": block[0], "end": block[1], "by": by, "score": round(score, 3)}
+
+    same = [b for b in blocks if digest and b[2] == digest]
+    here = next((b for b in same if b[0] == line), None)
+    if here or len(same) == 1:
+        return found(here or same[0], "same", 1)
+    if unread is not None and (digest or original is not None or not blocks):
+        raise unread
     if not blocks:
         return None
-    start, end, where = min(blocks, key=lambda b: 0 if b[0] <= line <= b[1] else min(abs(line - b[0]), abs(line - b[1])))
-    return {**where, "exact": start <= line <= end}
+    if same:
+        return found(min(same, key=distance), "like", 1)
+    if original is not None and original.strip():
+        lines, text = fetch_text(preview["pr"], master).splitlines(), original.split("\n")
+        at = [i + 1 for i in range(len(lines) - len(text) + 1) if lines[i] == text[0] and lines[i : i + len(text)] == text]
+        holding = [b for i in at for b in blocks if b[0] <= i <= b[1]]
+        if len(at) == 1 and holding:
+            return found(holding[0], "same", 1)
+        if holding:
+            return found(min(holding, key=distance), "like", 1)
+        was = _words(original)
+        if was:
+            scored = []
+            for block in blocks:
+                now = _words("\n".join(lines[block[0] - 1 : block[1]]))
+                scored.append((len(was & now) / len(was | now), -distance(block), block))
+            score, _, block = max(scored, key=lambda s: s[:2])
+            if score > ALIKE:
+                return found(block, "like", score)
+    return found(min(blocks, key=distance), "near", 0)
 
 
 @require_GET

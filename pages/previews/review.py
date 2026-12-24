@@ -52,7 +52,7 @@ from django.shortcuts import redirect, render
 from django.templatetags.static import static
 from django.views.decorators.cache import cache_control, never_cache
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from . import linediff
 from . import preview as previews
@@ -1055,19 +1055,29 @@ def master_api(request, pr: int):
     return JsonResponse({"path": path, "lines": merged})
 
 
-@require_GET
+@csrf_exempt  # it only looks something up; a POST because a block's text can be longer than an address may be
+@require_http_methods(["GET", "POST"])
 @_json_api
 def where_api(request, pr: int):
-    """GET .../api/review/where/?path=&start= : the page of this preview that shows a line of a master file (see
-    preview.page_of), so that an edit listed in the review panel can be gone to from any other page."""
+    """POST .../api/review/where/ {"path", "start", "hash", "original"} : the page and the block of this preview that
+    an edit or comment of the review belongs to (see preview.page_of), which the page in the browser can't tell by
+    itself when it isn't one of its own. Also GET ?path=&start= , by the line alone."""
     context = _context_for(pr)
-    path = request.GET.get("path", "")
+    try:
+        asked = _json_body(request) if request.method == "POST" else request.GET.dict()
+        line = int(asked.get("start", ""))
+    except (ValueError, TypeError):
+        return JsonResponse({"error": "start must be a line number"}, status=400)
+    path, digest, original = asked.get("path", ""), asked.get("hash") or None, asked.get("original")
+    if not (isinstance(path, str) and isinstance(digest, str | None) and isinstance(original, str | None)
+            and len(original or "") <= MAX_EDIT):
+        return JsonResponse({"error": "expected a path, and the block's hash and text"}, status=400)
     context.check_path(path)
     try:
-        line = int(request.GET.get("start", ""))
-    except ValueError:
-        return JsonResponse({"error": "start must be a line number"}, status=400)
-    found = previews.page_of(context.preview, path, line)
+        found = previews.page_of(context.preview, path, line, digest, original)
+    except (Http404, requests.RequestException) as e:
+        logger.warning("review where for PR #%s: %s", pr, e)
+        return JsonResponse({"error": "Couldn't read the preview from GitHub"}, status=502)
     if found is None:
         return JsonResponse({"error": "No page of this preview is built from that file"}, status=404)
     return JsonResponse(found)
