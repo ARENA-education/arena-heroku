@@ -357,6 +357,23 @@ class NestedListIndentTests(SimpleTestCase):
         out = self.render("<details>\n<summary>Hint</summary>\n\n- a\n  - b\n</details>\n")
         self.assertRegex(out, r"<li>a<ul>\s*<li>b</li>")
 
+    def test_nested_list_inside_block_quote(self):
+        for text in [
+            "> ##### Learning Objectives\n>\n> - a\n>   - b\n>   - c\n> - d\n",
+            "> - a\n>   - b\n>   - c\n> - d\n\nAfter the quote.\n",
+            "- before\n\n> - a\n>   - b\n>   - c\n> - d\n",
+        ]:
+            with self.subTest(text=text):
+                out = self.render(text)
+                self.assertEqual(out.count("<blockquote"), 1)
+                self.assertRegex(out, r"<li>a<ul>\s*<li>b</li>\s*<li>c</li>\s*</ul>\s*</li>\s*<li>d</li>\s*</ul>\s*</blockquote>")
+
+    def test_block_quote_without_nesting_is_unchanged(self):
+        for text in ["> text\n> more text\n>\n> - a\n> - b\n", "> - a\n>     - b\n"]:
+            with self.subTest(text=text):
+                self.assertEqual(self.render(text), md.markdown(text))
+        self.assertIn("code\n  - more", self.render(">     code\n>       - more\n"))
+
 
 @override_settings(STORAGES=PLAIN_STATIC)
 @mock.patch.object(views, "_try_read_local_arena", return_value=None)
