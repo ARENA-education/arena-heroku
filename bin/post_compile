@@ -4,3 +4,7 @@
 # footer (pages/build_info.py).
 set -eu
 printf '{"commit": "%s", "built_at": "%s"}\n' "${SOURCE_VERSION:-}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > build_info.json
+# The course as it is now, for a start while GitHub doesn't answer (pages/github_cache.py)
+mkdir -p course_at_build
+curl -fsSL -m 60 https://github.com/ARENA-education/ARENA_materials/archive/refs/heads/main.tar.gz | tar xz -C course_at_build \
+  --strip-components=1 --wildcards '*/instructions/pages/*' '*/exercises/*/solutions.py' '*/core/config.yaml' '*/core/system_requirements.json' || true

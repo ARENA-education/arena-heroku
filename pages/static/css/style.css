@@ -134,7 +134,6 @@
 
 html {
     font-size: 16px;
-    scroll-behavior: smooth;
 }
 
 body {
@@ -159,6 +158,11 @@ img {
     max-width: 100%;
     height: auto;
 }
+
+/* First stop of the Tab key: past the menus, to the text */
+.skip-link { position: fixed; top: -100px; left: 8px; z-index: 1100; padding: 8px 16px; background: var(--color-surface); border: 1px solid var(--color-border); }
+.skip-link:focus { top: 8px; }
+#main, #content-area { scroll-margin-top: var(--header-height); outline: none; }
 
 /* --------------------------------------------------------------------------
    Top Navigation
@@ -257,7 +261,8 @@ img {
     padding: var(--spacing-xs);
 }
 
-.nav-dropdown:hover .nav-dropdown-menu {
+.nav-dropdown:hover .nav-dropdown-menu,
+.nav-dropdown:has(:focus-visible) .nav-dropdown-menu {
     opacity: 1;
     visibility: visible;
     transform: translateY(0);
@@ -408,13 +413,13 @@ img {
     margin: 0 auto;
 }
 
-.hero-description a {
+.hero-description a, .overview-description a {
     color: var(--color-primary);
     text-decoration: underline;
     text-underline-offset: 2px;
 }
 
-.hero-description a:hover {
+.hero-description a:hover, .overview-description a:hover {
     color: var(--color-primary-hover);
 }
 
@@ -669,13 +674,14 @@ img {
     top: var(--header-height);
     height: calc(100vh - var(--header-height));
     overflow-y: auto;
-    transition: width 0.2s ease;
+    transition: width 0.2s ease, visibility 0.2s;
 }
 
 .chapter-sidebar.collapsed {
     width: 0 !important;
     overflow: hidden;
     border-right: none;
+    visibility: hidden; /* out of the Tab order too */
 }
 
 .chapter-sidebar.resizing {
@@ -791,11 +797,12 @@ img {
     z-index: 99;
     overflow-y: auto;
     /* Only transition transform for collapse/expand - width changes should be instant */
-    transition: transform 0.2s ease;
+    transition: transform 0.2s ease, visibility 0.2s;
 }
 
 .right-sidebar.collapsed {
     transform: translateX(100%);
+    visibility: hidden; /* out of the Tab order too */
 }
 
 .right-sidebar.resizing {
@@ -899,6 +906,7 @@ img {
 }
 
 .help-button.inline-help {
+    position: relative; /* its tooltip hangs on it */
     width: 16px;
     height: 16px;
     font-size: 0.625rem;
@@ -926,13 +934,15 @@ img {
 }
 
 .help-button:hover + .help-tooltip,
+.help-button:focus-visible + .help-tooltip,
 .help-tooltip:hover {
     opacity: 1;
     visibility: visible;
 }
 
 /* Inline help tooltip */
-.help-button.inline-help[data-tooltip]:hover::after {
+.help-button.inline-help[data-tooltip]:hover::after,
+.help-button.inline-help[data-tooltip]:focus-visible::after {
     content: attr(data-tooltip);
     position: absolute;
     bottom: 100%;
@@ -1158,6 +1168,7 @@ img {
     max-width: 90%;
     word-break: break-word;
     overflow-wrap: break-word;
+    white-space: pre-wrap;
 }
 
 .chat-message.user {
@@ -1387,37 +1398,25 @@ body:has(.right-sidebar:not(.collapsed)) .main-content:not(:has(.chapter-layout)
 
 .section-tree-connector {
     position: absolute;
-    left: calc(var(--spacing-md) + 0.75rem);
+    left: calc(var(--spacing-md) + 0.25rem);
     top: 0;
-    bottom: 50%;
-    width: 12px;
+    height: 0.875rem; /* the middle of the number */
+    width: 8px;
     border-left: 1.5px solid var(--color-border);
     border-bottom: 1.5px solid var(--color-border);
     border-bottom-left-radius: 4px;
     pointer-events: none;
 }
 
-/* Extend the line for non-last children */
-.section-child:not(:last-child) .section-tree-connector,
-.section-child:has(+ .section-child) .section-tree-connector {
-    bottom: -50%;
-}
-
 /* Vertical line through all children except the last */
-.section-child:not(:last-child):not(:has(+ li:not(.section-child)))::before {
+.section-child:has(+ .section-child)::before {
     content: '';
     position: absolute;
-    left: calc(var(--spacing-md) + 0.75rem);
-    top: 50%;
-    bottom: -50%;
+    left: calc(var(--spacing-md) + 0.25rem);
+    top: 0;
+    bottom: -2px; /* the gap to the next one */
     border-left: 1.5px solid var(--color-border);
     pointer-events: none;
-}
-
-/* Handle the last child in a group - only show horizontal portion */
-.section-child:has(+ li:not(.section-child)) .section-tree-connector,
-.section-child:last-child .section-tree-connector {
-    bottom: 50%;
 }
 
 .section-child > .section-link {
@@ -1893,7 +1892,7 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
 .code-wrap-option:hover { background: var(--color-bg-secondary); }
 .code-wrap-option[aria-checked="true"] {
     background: var(--color-primary, #3b82f6);
-    color: #fff;
+    color: var(--color-bg);
 }
 
 /* Pygments code blocks (token colours are in pygments.css) */
@@ -2026,6 +2025,11 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
 
 /* Pygments syntax highlighting token colors are in pygments.css */
 
+/* On a screen a wide table scrolls in its own box, instead of breaking words until a column is one letter wide */
+@media screen {
+    .markdown-content table:not(.sysreq-table) { display: block; overflow-x: auto; word-break: normal; }
+}
+
 .markdown-content table {
     width: 100%;
     margin: var(--spacing-lg) 0;
@@ -2034,7 +2038,7 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
 }
 
 .markdown-content th, .markdown-content td {
-    padding: var(--spacing-sm) var(--spacing-md);
+    padding: var(--spacing-sm);
     border: 1px solid var(--color-border);
     text-align: left;
 }
@@ -2057,6 +2061,11 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
 .markdown-content embed,
 .markdown-content video {
     max-width: 100%;
+}
+
+/* A saved output without a background of its own has black text */
+.markdown-content embed {
+    background: #fff;
 }
 
 .markdown-content hr {
@@ -2634,7 +2643,7 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
     }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), print {
     :root {
         --nav-height: 48px;
     --header-height: calc(var(--nav-height) + var(--banner-height));
@@ -2680,9 +2689,10 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
         min-width: 100% !important;
         overflow-y: auto;
         border-right: none;
+        visibility: visible;
     }
 
-    .sidebar-toggle,
+    .sidebar-toggle.collapsed,
     .sidebar-resize-handle,
     .sidebar-collapse-btn {
         display: none;
@@ -2693,7 +2703,7 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
     }
 
     .right-sidebar,
-    .right-sidebar-toggle,
+    .right-sidebar-toggle.collapsed,
     .right-sidebar-resize-handle {
         display: none;
     }
@@ -2880,11 +2890,6 @@ details.sysreq-card[open] .sysreq-card-title::before {
 /* .markdown-content's word-break lets auto table layout squeeze columns to one letter wide */
 .sysreq-table td, .sysreq-table th { vertical-align: top; word-break: normal; overflow-wrap: normal; }
 .sysreq-table th { white-space: nowrap; }
-.sysreq-table tr.sysreq-row td:nth-child(1) { min-width: 12rem; }
-.sysreq-table tr.sysreq-row td:nth-child(2) { min-width: 11rem; }
-.sysreq-table tr.sysreq-row td:nth-child(4) { min-width: 9rem; }
-.sysreq-table tr.sysreq-row td:nth-child(6) { min-width: 7rem; }
-.sysreq-table tr.sysreq-row td:nth-child(8) { min-width: 9rem; }
 .sysreq-table tr.sysreq-chap td {
     background: var(--color-bg-tertiary);
     font-family: var(--font-heading);
@@ -2941,4 +2946,15 @@ details.sysreq-card[open] .sysreq-card-title::before {
     .nav-link { padding: 6px 8px; }
     .nav-link-contribute .nav-link-label,
     .nav-link-slack .nav-link-label { display: none; }
+}
+
+/* On paper: no menus, and long lines of code wrap (nobody can scroll a sheet) */
+@media print {
+    .top-nav, .chapter-sidebar, .skip-link { display: none; }
+
+    html[data-code-wrap] .markdown-content pre,
+    html[data-code-wrap] .markdown-content pre code {
+        white-space: pre-wrap !important;
+        overflow-wrap: anywhere;
+    }
 }

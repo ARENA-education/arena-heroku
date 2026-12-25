@@ -41,6 +41,7 @@ ALLOWED_HOSTS = ["*"]  # TODO - tighten later
 # is not marked Secure, and its form fails Django's same-origin check.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if ON_HEROKU else None
 CSRF_COOKIE_SECURE = ON_HEROKU
+SECURE_SSL_REDIRECT = ON_HEROKU
 
 
 # Application definition
@@ -56,6 +57,8 @@ MIDDLEWARE = [
     "pages.previews.hosts.SplitPreviewOriginMiddleware",
     # Pages are ~1 MB of HTML and Heroku doesn't compress; gzip cuts that ~8x
     "django.middleware.gzip.GZipMiddleware",
+    # A page that the browser still has, unchanged, is answered with an empty 304
+    "django.middleware.http.ConditionalGetMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -144,6 +147,12 @@ LOGGING = {
         "pages": {
             "handlers": ["console"],
             "level": "INFO",
+        },
+        # (Django itself only mails server errors to ADMINS, and there are none)
+        "django.request": {
+            "handlers": ["console"],
+            "level": "ERROR",
+            "propagate": False,
         },
     },
 }

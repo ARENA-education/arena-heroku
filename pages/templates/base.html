@@ -3,6 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <script>
+      // In a browser that may not keep data for this site, localStorage throws or is null, which would stop every script below
+      try { localStorage.getItem(""); } catch (e) {
+        Object.defineProperty(window, "localStorage", { value: { getItem() { return null; }, setItem() {}, removeItem() {} } });
+      }
       (function () {
         var t = localStorage.getItem("arena-theme");
         if (!t)
@@ -29,14 +33,17 @@
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- The fonts don't hold the page up: if their host hangs, the text still shows -->
     <link
       href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&family=Inter:wght@400;500;600&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
     {% load static %}
     <link rel="stylesheet" href="{% static 'css/style.css' %}" />
     <link rel="stylesheet" href="{% static 'css/pygments.css' %}" />
-    <!-- KaTeX for LaTeX rendering -->
+    <!-- KaTeX for LaTeX rendering (it holds the page up: maths drawn without it changes size later, and a page opened at a #heading ends elsewhere) -->
     <link
       rel="stylesheet"
       href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css"
@@ -47,6 +54,7 @@
     {% block extra_css %}{% endblock %}
   </head>
   <body>
+    <a class="skip-link" href="#{% block text_id %}main{% endblock %}">Skip to the text</a>
     {% if preview %}{% include "previews/banner.html" %}{% endif %}
     <nav class="top-nav">
       <div class="nav-container">
@@ -126,7 +134,7 @@
       </div>
     </nav>
 
-    <main class="main-content">{% block content %}{% endblock %}</main>
+    <main class="main-content" id="main">{% block content %}{% endblock %}</main>
 
     <!-- Right sidebar toggle button -->
     <button
@@ -524,13 +532,13 @@
     </noscript>
     <!-- End of Statcounter Code -->
 
-    <!-- Mermaid diagram rendering: turn ```mermaid code blocks into diagrams -->
-    <script type="module">
+    <!-- Mermaid diagram rendering: turn ```mermaid code blocks into diagrams (async: the maths and the buttons don't wait for it) -->
+    <script type="module" async>
       import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
 
       // pygments tags mermaid fences as generic code (no language class), so we
       // detect blocks whose text starts with a mermaid diagram keyword.
-      const MERMAID_RE = /^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(-v2)?|erDiagram|gantt|pie|mindmap|journey|gitGraph|quadrantChart|timeline|xychart-beta)\b/;
+      const MERMAID_RE = /^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(-v2)?|erDiagram|gantt|pie|mindmap|journey|gitGraph|quadrantChart|timeline|xychart-beta)\b(?! *[=.,(\[:])/; // not Python such as `graph = ...`
       const theme = () => (document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "default");
       mermaid.initialize({ startOnLoad: false, theme: theme(), securityLevel: "loose" });
 

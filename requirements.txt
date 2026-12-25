@@ -4,6 +4,5 @@ whitenoise
 requests
 markdown
 Pygments
-tiktoken
 openai
 pyyaml

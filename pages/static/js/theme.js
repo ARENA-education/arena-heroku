@@ -24,7 +24,6 @@
     // Apply theme to document
     function setTheme(theme) {
         document.documentElement.setAttribute('data-theme', theme);
-        localStorage.setItem(THEME_KEY, theme);
     }
 
     // Toggle between themes
@@ -32,6 +31,7 @@
         const current = document.documentElement.getAttribute('data-theme');
         const next = current === DARK ? LIGHT : DARK;
         setTheme(next);
+        localStorage.setItem(THEME_KEY, next);
     }
 
     // Initialize theme on page load

@@ -743,7 +743,7 @@ class SignInTests(Flow):
             self.assertNotIn("__Host-", confirm.cookies.output())
             self.assertEqual(resp.status_code, 403, "without the setting Django takes the visitor's https page for another origin")
 
-    def test_settings_trust_the_routers_header_on_heroku_only(self):
+    def test_settings_trust_the_routers_header_and_ask_for_https_on_heroku_only(self):
         import importlib
         import warnings
 
@@ -757,7 +757,8 @@ class SignInTests(Flow):
                 os.environ.update(env)
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    return getattr(importlib.reload(module), "SECURE_PROXY_SSL_HEADER", None)
+                    importlib.reload(module)
+                    return module.SECURE_PROXY_SSL_HEADER, module.SECURE_SSL_REDIRECT
             finally:
                 for k, v in keep.items():
                     os.environ.pop(k, None)
@@ -765,8 +766,8 @@ class SignInTests(Flow):
                         os.environ[k] = v
                 importlib.reload(module)
 
-        self.assertEqual(load(DYNO="web.1"), ("HTTP_X_FORWARDED_PROTO", "https"))
-        self.assertIsNone(load(), "a visitor could forge the header where no router sets it")
+        self.assertEqual(load(DYNO="web.1"), (("HTTP_X_FORWARDED_PROTO", "https"), True))
+        self.assertEqual(load(), (None, False), "a visitor could forge the header where no router sets it")
 
 
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)

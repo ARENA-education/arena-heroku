@@ -88,7 +88,7 @@
           var d = row.dataset;
           var ok = (!chap.value || body.dataset.chapter === chap.value)
             && (!gpu.value || (gpu.value === "cpu" ? (d.gpu === "none" || d.gpu === "optional") : d.gpu !== "big"))
-            && (!colab.checked || d.colab === "free" || d.colab === "pro_recommended" || d.colab === "works" || d.colab === "partial")
+            && (!colab.checked || ["cpu", "free", "pro_recommended"].includes(d.colab))
             && (!nokey.checked || d.paid === "0");
           row.hidden = !ok;
           if (!ok) { row.nextElementSibling.hidden = true; row.setAttribute("aria-expanded", "false"); }

@@ -7,7 +7,6 @@
 /* Light theme */
 .codehilite .hll { background-color: #fff8c5 }
 .codehilite .c { color: #57606a; font-style: italic } /* Comment */
-.codehilite .err { color: #82071e; background-color: #ffebe9 } /* Error */
 .codehilite .k { color: #cf222e } /* Keyword */
 .codehilite .o { color: #1e293b } /* Operator */
 .codehilite .ch { color: #57606a; font-style: italic } /* Comment.Hashbang */
@@ -77,7 +76,6 @@
 /* Dark theme */
 [data-theme="dark"] .codehilite .hll { background-color: #264f78 }
 [data-theme="dark"] .codehilite .c { color: #6A9955; font-style: italic } /* Comment */
-[data-theme="dark"] .codehilite .err { color: #F44747 } /* Error */
 [data-theme="dark"] .codehilite .k { color: #569CD6 } /* Keyword */
 [data-theme="dark"] .codehilite .o { color: #D4D4D4 } /* Operator */
 [data-theme="dark"] .codehilite .ch { color: #6A9955; font-style: italic } /* Comment.Hashbang */
