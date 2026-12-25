@@ -29,9 +29,6 @@
             <ul class="section-list" id="section-list">
                 {% for section in chapter.sections %}
                 <li class="{% if section.is_group %}section-group{% endif %}{% if section.parent %} section-child{% endif %}">
-                    {% if section.parent %}
-                    <span class="section-tree-connector"></span>
-                    {% endif %}
                     <a href="{{ base_path }}/{{ chapter.id }}/{{ section.id }}/"
                        class="section-link {% if current_section == section.id %}active{% endif %}{% if section.is_group %} is-group{% endif %}{% if section.parent %} is-child{% endif %}{% if preview and section.path in preview.pages %} preview-changed{% endif %}"
                        {% if preview and section.path in preview.pages %}title="Changed in this pull request"{% endif %}

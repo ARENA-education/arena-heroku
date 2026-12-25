@@ -174,14 +174,6 @@
             rightSidebar.style.width = savedWidth + 'px';
             document.documentElement.style.setProperty('--right-sidebar-width', savedWidth + 'px');
         }
-
-        // Stay collapsed across pages until expanded again. `resizing` turns
-        // the slide transition off, so the page does not load with it animating.
-        if (localStorage.getItem('rightSidebarCollapsed') === 'true') {
-            rightSidebar.classList.add('resizing');
-            collapseRightSidebar();
-            requestAnimationFrame(() => requestAnimationFrame(() => rightSidebar.classList.remove('resizing')));
-        }
     }
 
     /**
@@ -320,9 +312,6 @@
             currentChapter = JSON.parse(chapterData.textContent);
             // Strip the PR-preview prefix (/pr-preview/pr-<N>), as chapter-nav.js does
             const basePath = window.ARENA_BASE_PATH || '';
-            // The choice "Paper(s)" is only for chapters that have some
-            if (!currentChapter.sections.some(section => section.papers.length)) document.querySelector('input[name="download-format"][value="papers"]').closest('label').remove();
-
             let path = window.location.pathname;
             if (basePath && path.startsWith(basePath)) path = path.slice(basePath.length);
             const parts = path.split('/').filter(p => p);
@@ -330,6 +319,9 @@
             if (parts.length >= 2) {
                 currentSectionId = parts[1];
             }
+
+            // The choice "Paper(s)" is only for chapters that have some
+            if (!currentChapter.sections.some(section => section.papers.length)) document.querySelector('input[name="download-format"][value="papers"]').closest('label').remove();
 
             // Populate section checkboxes
             populateSectionCheckboxes();
@@ -635,7 +627,6 @@
         });
     }
 
-        if (!papers.size) throw new Error('there are no papers for the selected sections');
     /**
      * Download the selected sections' papers as one ZIP. The browser fetches them itself: the PDFs from arXiv, the texts from this site
      */
@@ -644,6 +635,7 @@
         for (const section of currentChapter.sections) {
             if (selectedSectionIds.includes(section.id)) section.papers.forEach(paper => papers.set(paper.url, paper.name));
         }
+        if (!papers.size) throw new Error('there are no papers for the selected sections');
 
         const files = [];
         for (const [url, name] of papers) {

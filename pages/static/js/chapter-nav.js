@@ -60,6 +60,10 @@
             console.warn('Chapter navigation: content-area not found');
             return;
         }
+        // Runs at the start, and when a section, a dropdown or a side bar changes the size of the text or of the room around it
+        const plots = new ResizeObserver(() => requestAnimationFrame(fitPlots));
+        plots.observe(contentArea);
+        plots.observe(contentArea.parentElement);
 
         // Get initial state from data attributes
         const chapterDataEl = document.getElementById('chapter-data');
@@ -116,6 +120,32 @@
 
         // Handle browser back/forward
         window.addEventListener('popstate', handlePopState);
+    }
+
+    /**
+     * Show saved plots whole: their width is fixed, and often larger than the text's. A plot takes the free space next
+     * to the text first, and then shrinks. To 70% at most, because smaller can't be read, so the rest scrolls. Not with
+     * CSS zoom: Safari before 26.4 doesn't zoom the page inside a frame.
+     */
+    function fitPlots() {
+        const inside = element => {
+            const box = element.getBoundingClientRect(), css = getComputedStyle(element);
+            return { left: box.left + parseFloat(css.borderLeftWidth) + parseFloat(css.paddingLeft), right: box.right - parseFloat(css.borderRightWidth) - parseFloat(css.paddingRight) };
+        };
+        const page = inside(contentArea.parentElement), plots = [...contentArea.querySelectorAll('embed[src$=".html"][width], iframe[src$=".html"][width]')];
+        const styles = plots.map(plot => {
+            const text = inside(plot.parentElement), textWidth = text.right - text.left, full = Number(plot.getAttribute('width'));
+            if (textWidth <= 0) return {};  // in a closed dropdown
+            const room = plot.closest('li, blockquote, table') ? textWidth : page.right - page.left;
+            const scale = Math.min(1, Math.max(0.7, room / full)), width = Math.min(full, room / scale), shown = width * scale;
+            // If it's wider than the text, it sticks out as far on both sides, unless that would push it over an edge of the page
+            const extra = Math.max(0, shown - textWidth), shift = extra && Math.max(page.left - text.left, Math.min(-extra / 2, page.right - text.right - extra));
+            return {
+                maxWidth: 'none', width: `${width}px`, transform: `scale(${scale})`, transformOrigin: '0 0', marginLeft: `${shift}px`,
+                marginRight: `${shown - width - extra - shift}px`, marginBottom: `${(scale - 1) * plot.getAttribute('height')}px`,
+            };
+        });
+        plots.forEach((plot, i) => Object.assign(plot.style, styles[i]));  // only now: a change before a measurement makes the browser lay out the page again
     }
 
     /**
@@ -178,7 +208,7 @@
         if (savedWidth) {
             sidebar.style.width = savedWidth + 'px';
         } else {
-            sidebar.style.width = '280px'; // Default width
+            sidebar.style.width = ''; // Default width
         }
     }
 
