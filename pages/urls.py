@@ -6,7 +6,6 @@ from .views import (
     chapter_view,
     chat_api,
     dev_page,
-    download_papers_api,
     faq,
     home,
     legacy_section_redirect,
@@ -44,8 +43,6 @@ urlpatterns = [
     path("api/chat/", chat_api, name="chat_api"),
     # API endpoint for static page context (for chat on non-chapter pages)
     path("api/static-context/", static_context_api, name="static_context_api"),
-    # API endpoint for downloading papers
-    path("api/download-papers/", download_papers_api, name="download_papers_api"),
     # API endpoint for raw file content (local-first, then GitHub)
     path("api/raw/<path:file_path>", raw_content_api, name="raw_content_api"),
 ]

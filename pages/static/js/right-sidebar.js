@@ -174,14 +174,6 @@
             rightSidebar.style.width = savedWidth + 'px';
             document.documentElement.style.setProperty('--right-sidebar-width', savedWidth + 'px');
         }
-
-        // Stay collapsed across pages until expanded again. `resizing` turns
-        // the slide transition off, so the page does not load with it animating.
-        if (localStorage.getItem('rightSidebarCollapsed') === 'true') {
-            rightSidebar.classList.add('resizing');
-            collapseRightSidebar();
-            requestAnimationFrame(() => requestAnimationFrame(() => rightSidebar.classList.remove('resizing')));
-        }
     }
 
     /**
@@ -327,6 +319,9 @@
             if (parts.length >= 2) {
                 currentSectionId = parts[1];
             }
+
+            // The choice "Paper(s)" is only for chapters that have some
+            if (!currentChapter.sections.some(section => section.papers.length)) document.querySelector('input[name="download-format"][value="papers"]').closest('label').remove();
 
             // Populate section checkboxes
             populateSectionCheckboxes();
@@ -562,7 +557,7 @@
                 const btnText = downloadBtn.querySelector('.download-btn-text');
                 if (btnText) btnText.textContent = 'Downloading...';
 
-                // Handle papers download separately (uses backend API)
+                // The papers come as a ZIP, everything else as one text
                 if (format === 'papers') {
                     await downloadPapers(selectedSections);
                 } else {
@@ -633,33 +628,53 @@
     }
 
     /**
-     * Download papers for selected sections via backend API
+     * Download the selected sections' papers as one ZIP. The browser fetches them itself: the PDFs from arXiv, the texts from this site
      */
     async function downloadPapers(selectedSectionIds) {
-        const response = await fetch('/api/download-papers/', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ section_ids: selectedSectionIds })
-        });
-
-        if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
-            throw new Error(errorData.error || `Failed to download papers: ${response.status}`);
+        const papers = new Map(); // address -> name, because sections share papers
+        for (const section of currentChapter.sections) {
+            if (selectedSectionIds.includes(section.id)) section.papers.forEach(paper => papers.set(paper.url, paper.name));
         }
+        if (!papers.size) throw new Error('there are no papers for the selected sections');
 
-        // Get the ZIP file as a blob and trigger download
-        const blob = await response.blob();
-        const url = URL.createObjectURL(blob);
+        const files = [];
+        for (const [url, name] of papers) {
+            try {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                files.push({ name, data: new Uint8Array(await response.arrayBuffer()) });
+            } catch (e) {
+                console.warn(`Could not fetch ${url}:`, e);
+                files.push({ name: `NOT INCLUDED - ${name.replace(/\.\w+$/, '')}.txt`, data: new TextEncoder().encode(`This paper could not be fetched just now: ${url}\n`) });
+            }
+        }
+        saveFile(makeZip(files), 'arena_papers.zip');
+    }
 
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'arena_papers.zip';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+    /**
+     * Pack files [{ name, data: Uint8Array }] into a ZIP, uncompressed (PDFs don't get smaller)
+     */
+    function makeZip(files) {
+        const crcTable = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n; });
+        const crc32 = data => { let crc = ~0; for (const byte of data) crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8); return ~crc >>> 0; };
+        const parts = [], directory = [];
+        let offset = 0;
+        for (const { name, data } of files) {
+            const encodedName = new TextEncoder().encode(name);
+            // These 26 bytes stand before the file, and again in the directory at the end: version, UTF-8 name, no compression, 1 January 1980
+            const info = new DataView(new ArrayBuffer(26));
+            [[0, 20], [2, 0x0800], [8, 0x21], [22, encodedName.length]].forEach(([at, value]) => info.setUint16(at, value, true));
+            [[10, crc32(data)], [14, data.length], [18, data.length]].forEach(([at, value]) => info.setUint32(at, value, true));
+            const position = new DataView(new ArrayBuffer(14)); // ten bytes of attributes that stay 0, then where the file starts
+            position.setUint32(10, offset, true);
+            parts.push(new Uint8Array([0x50, 0x4b, 3, 4]), info, encodedName, data);
+            directory.push(new Uint8Array([0x50, 0x4b, 1, 2, 20, 0]), info, position, encodedName);
+            offset += 30 + encodedName.length + data.length;
+        }
+        const end = new DataView(new ArrayBuffer(22));
+        [[8, files.length], [10, files.length]].forEach(([at, value]) => end.setUint16(at, value, true));
+        [[0, 0x06054b50], [12, directory.reduce((size, part) => size + part.byteLength, 0)], [16, offset]].forEach(([at, value]) => end.setUint32(at, value, true));
+        return new Blob([...parts, ...directory, end], { type: 'application/zip' });
     }
 
     /**
@@ -811,7 +826,13 @@ ${file.content}
             filename = `arena_${selectedSectionIds.length}_sections.${ext}`;
         }
 
-        const blob = new Blob([content], { type: 'text/plain' });
+        saveFile(new Blob([content], { type: 'text/plain' }), filename);
+    }
+
+    /**
+     * Let the browser save a file
+     */
+    function saveFile(blob, filename) {
         const url = URL.createObjectURL(blob);
 
         const a = document.createElement('a');
