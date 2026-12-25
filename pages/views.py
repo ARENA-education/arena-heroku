@@ -1,10 +1,10 @@
 import hashlib
 import html
-import io
 import json
 import logging
 import os
 import re
+import tempfile
 import threading
 import time
 import uuid
@@ -14,7 +14,7 @@ from urllib.parse import unquote
 
 import markdown as md
 import requests
-from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import cache_control
 from django.views.decorators.csrf import csrf_exempt
@@ -57,6 +57,7 @@ _RENDER_VERSION = "2026-12-25-v12-what-is-code"
 _RENDER_CACHE_MAX_ENTRIES = 100  # ~0.4 MB of HTML each; the live site uses ~45
 _render_cache: dict[str, list[dict]] = {}
 _render_lock = threading.Lock()
+_rendering = threading.Lock()  # one page at a time: threads that all render the same new page only slow each other down
 
 
 def invalidate_render_cache() -> None:
@@ -509,7 +510,13 @@ def _parse_subsections(markdown_text: str) -> list[dict]:
         cached = _render_cache.get(cache_key)
     if cached is not None:
         return cached
+    with _rendering:
+        with _render_lock:
+            cached = _render_cache.get(cache_key)  # another thread may just have done it
+        return cached if cached is not None else _render_subsections(cache_key, markdown_text)
 
+
+def _render_subsections(cache_key: str, markdown_text: str) -> list[dict]:
     parts = markdown_text.split(SUBSECTION_DELIMITER)
     subsections = []
 
@@ -1022,7 +1029,7 @@ DEFAULT_CHAT_MODEL = "gpt-4.1-mini"
 
 def _stream_chat_response(messages: list, model: str):
     """Ask OpenAI and return its answer piece by piece. If it refuses (no credit, too long), this raises, before any answer starts."""
-    client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+    client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), timeout=25)  # (seconds; the default is 10 minutes)
     stream = client.chat.completions.create(model=model, messages=messages, stream=True)
     return (chunk.choices[0].delta.content for chunk in stream if chunk.choices[0].delta.content)
 
@@ -1290,8 +1297,8 @@ def download_papers_api(request):
         if not papers_to_fetch:
             return JsonResponse({"error": "No papers found for selected sections"}, status=404)
 
-        # Create ZIP file in memory
-        zip_buffer = io.BytesIO()
+        # The ZIP file is written to disk: with every day ticked it is over 100 MB
+        zip_buffer = tempfile.TemporaryFile()
 
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
             for key, paper in papers_to_fetch.items():
@@ -1319,9 +1326,8 @@ def download_papers_api(request):
 
         zip_buffer.seek(0)
 
-        # Return ZIP file
-        response = HttpResponse(zip_buffer.getvalue(), content_type="application/zip")
-        response["Content-Disposition"] = 'attachment; filename="arena_papers.zip"'
+        response = FileResponse(zip_buffer, as_attachment=True, filename="arena_papers.zip", content_type="application/zip")
+        response["Content-Encoding"] = "identity"  # (so that GZipMiddleware doesn't compress it again)
         return response
 
     except json.JSONDecodeError:
