@@ -386,6 +386,19 @@ class NestedListIndentTests(SimpleTestCase):
                 self.assertEqual(out.count("<blockquote"), 1)
                 self.assertRegex(out, r"<li>a<ul>\s*<li>b</li>\s*<li>c</li>\s*</ul>\s*</li>\s*<li>d</li>\s*</ul>\s*</blockquote>")
 
+    def test_code_block_inside_a_block_quote(self):
+        for text in [
+            "> Run this:\n> ```bash\n> if x\n>\n>   pip\n> ```\n> Then go on.\n",
+            "> Run this:\n>\n> - a\n>   ```bash\n>   if x\n>\n>     pip\n>   ```\n>\n> Then go on.\n",
+            "> Then go on.\n> ```bash\n> if x\n>\n>   pip\n> ```\n",
+        ]:
+            with self.subTest(text=text):
+                quote = re.search(r"<blockquote>(.*)</blockquote>", self.render(text), re.DOTALL)[1]
+                code = re.search(r'<div class="codehilite"><pre>(.*?)</pre>', quote, re.DOTALL)[1]
+                self.assertEqual(re.sub(r"<[^>]+>", "", code), "if x\n\n  pip\n")
+                self.assertIn("<p>Then go on.</p>", quote)
+                self.assertNotIn("<p><div", quote)
+
     def test_block_quote_without_nesting_is_unchanged(self):
         for text in ["> text\n> more text\n>\n> - a\n> - b\n", "> - a\n>     - b\n"]:
             with self.subTest(text=text):

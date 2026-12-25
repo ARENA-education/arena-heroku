@@ -53,7 +53,7 @@ SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
 
 # Bump this string whenever _render_markdown logic changes so that cached
 # entries from a previous code version are automatically invalidated.
-_RENDER_VERSION = "2026-12-25-v12-code-in-lists"
+_RENDER_VERSION = "2026-12-25-v13-code-in-lists-and-quotes"
 
 # Render cache: sha256(version + raw_text) -> parsed subsections list. Bounded:
 # every edit to a page (and every PR preview) adds a new key, and nothing else
@@ -212,26 +212,46 @@ class _ListInterruptsParagraph(BlockProcessor):
         blocks[:0] = [block[:start].rstrip("\n"), block[start:]]
 
 
-class _FencesInLists(Preprocessor):
-    """
-    Show a fenced block that is indented under a list item as code, like GitHub, Jupyter and VS Code.
+class _InQuotesToo(Preprocessor):
+    """A preprocessor whose `edit` runs on the text of each block quote first (it is Markdown of its own), then on the page."""
 
-    Python-Markdown finds a fence only at the start of a line. So this hands it each indented block without the
-    indent, and puts the placeholder that comes back where the block was: it stays in its list item.
-    """
-
-    BLOCK = re.compile(r"^( +)(`{3,}|~{3,})[^`\n]*\n(?:.*\n)*? *\2 *$", re.MULTILINE)
+    QUOTE = re.compile(r"^( {0,3})> ?")
 
     def run(self, lines):
+        out = []
+        for quoted, group in groupby(lines, key=lambda line: bool(self.QUOTE.match(line))):
+            group = list(group)
+            if quoted:
+                marker = self.QUOTE.match(group[0]).group(1) + "> "
+                group = [marker + line for line in self.run([self.QUOTE.sub("", line) for line in group])]
+            out += group
+        return self.edit(out)
+
+
+class _NestedFences(_InQuotesToo):
+    """
+    Show a fenced block inside a list or a block quote as code, like GitHub, Jupyter and VS Code.
+
+    Python-Markdown finds a fence only at the start of a line. So this hands it each such block without what
+    stands in front of it, and puts the placeholder that comes back where the block was.
+    """
+
+    BLOCK = re.compile(r"^( *)(`{3,}|~{3,})[^`\n]*\n(?:.*\n)*? *\2 *$", re.MULTILINE)
+
+    def edit(self, lines):
         def stash(m):
-            block = re.sub(rf"^ {{1,{len(m[1])}}}", "", m[0], flags=re.MULTILINE)
+            block = re.sub(rf"^ {{1,{len(m[1])}}}", "", m[0], flags=re.MULTILINE) if m[1] else m[0]
             stashed = "\n".join(self.md.preprocessors["fenced_code_block"].run(block.split("\n"))).strip("\n")
-            return m[0] if stashed == block else m[1] + stashed
+            if stashed == block:
+                return m[0]
+            if m[1]:
+                return m[1] + stashed  # no blank lines around it: they'd space out the list
+            return f"\n{stashed}" + "\n" * (m.end() < len(m.string))
 
         return self.BLOCK.sub(stash, "\n".join(lines)).split("\n")
 
 
-class _CommonMarkListIndent(Preprocessor):
+class _CommonMarkListIndent(_InQuotesToo):
     """
     Nest lists the way CommonMark does, by re-indenting them to 4 spaces per level.
 
@@ -240,43 +260,22 @@ class _CommonMarkListIndent(Preprocessor):
     needs 4 per level, so it flattens such lists and drops an item's indented
     paragraphs out of the list. This moves the nested items, and the blocks that start
     inside an item after a blank line, to 4 spaces per level. An item's own wrapped
-    lines, text outside lists, and fences in block quotes (and the rest of their list) are
-    left as they are; other fences and raw HTML are already stashed when this runs.
+    lines and text outside lists are left as they are; fences and raw HTML are already
+    stashed when this runs.
     """
 
     ITEM = re.compile(r"^ *([*+-]|\d+\.)( +|$)")
-    FENCE = re.compile(r"^ *(```|~~~)")
     # Headings, thematic breaks and setext underlines end a list
     BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|([*_-])(?: *\1){2,} *$|=+ *$|-+ *$)")
-    QUOTE = re.compile(r"^( {0,3})> ?")
 
-    def run(self, lines):
-        # The lists inside each block quote first (its text is Markdown of its own), then the others
-        out = []
-        for quoted, group in groupby(lines, key=lambda line: bool(self.QUOTE.match(line))):
-            group = list(group)
-            if quoted:
-                marker = self.QUOTE.match(group[0]).group(1) + "> "
-                group = [marker + line for line in self.run([self.QUOTE.sub("", line) for line in group])]
-            out += group
-        return self._indent_items(out)
-
-    def _indent_items(self, lines):
+    def edit(self, lines):
         out = []
         items = []  # open items, outermost first: (content column, its new content column)
         shift = None  # how far the lines of the current block inside an item move
         chunk_col = None  # where the current blank-line-separated chunk starts, if 4+ spaces in
-        in_fence = False
         prev_blank = True
 
         for line in lines:
-            if in_fence or self.FENCE.match(line):
-                # A fence in a block quote, which Python-Markdown doesn't parse as code
-                # anyway: leave it, and what follows it, as it is
-                in_fence = in_fence != bool(self.FENCE.match(line))
-                items, shift, chunk_col, prev_blank = [], None, None, False
-                out.append(line)
-                continue
             if not line.strip():
                 shift, prev_blank = None, True
                 out.append(line)
@@ -328,7 +327,7 @@ class _CommonMarkListsExtension(Extension):
             _ListInterruptsParagraph(md_instance.parser), "list_interrupts_paragraph", 11
         )
         # Priority 22: after the fences at the start of a line (25), so that what is inside them stays as it is
-        md_instance.preprocessors.register(_FencesInLists(md_instance), "fences_in_lists", 22)
+        md_instance.preprocessors.register(_NestedFences(md_instance), "nested_fences", 22)
         # Priority 15: after fenced code (25) and raw HTML (20) are stashed
         md_instance.preprocessors.register(_CommonMarkListIndent(md_instance), "commonmark_list_indent", 15)
 
