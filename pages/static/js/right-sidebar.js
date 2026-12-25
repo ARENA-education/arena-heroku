@@ -678,12 +678,7 @@
 
         const a = document.createElement('a');
         a.href = url;
-        const chapterId = String(currentChapter?.id || '')
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '_')
-            .replace(/^_+|_+$/g, '')
-            .slice(0, 80);
-        a.download = chapterId ? `arena_${chapterId}_papers.zip` : 'arena_papers.zip';
+        a.download = `arena_${currentChapter.id}_papers.zip`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
