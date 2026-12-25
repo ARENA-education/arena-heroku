@@ -47,7 +47,7 @@ pr-preview branch
 |---|---|
 | `/pr-preview/pr-<N>/…` routes — the chapter pages and the section API again, with a `pr` argument | `urls.py` |
 | `get_preview()` reads `pr-<N>/preview.json` (404 → no such preview); `fetch_content()` serves a page from the preview if the manifest lists it, otherwise from main as usual | `preview.py` |
-| `mark_changed_subsections()` flags the subsections whose rendered HTML differs from main's (`changed`), after giving main's text the same Colab-link rewrite and requirements card; the sidebar tints those, and the sections the PR changes, green | `preview.py`, `pages/templates/chapter.html`, `pages/static/js/chapter-nav.js` |
+| `mark_changed_subsections()` flags the subsections whose rendered HTML differs from main's (`changed`), after giving main's text the same Colab-link rewrite and requirements card, and adds the parts only main has, as such; the sidebar tints those, and the sections the PR changes, green | `preview.py`, `pages/templates/chapter.html`, `pages/static/js/chapter-nav.js` |
 | `colab_links()` points the Colab links of the notebooks the manifest lists at the PR's copies | `preview.py` |
 | `preview_index` — landing page listing the pages the PR changes | `preview.py`, `templates/previews/preview_index.html` |
 | Banner, `noindex`, `window.ARENA_BASE_PATH` (included by `pages/templates/base.html` when the view passes a `preview`); `{{ base_path }}` on in-site links so navigation stays inside the preview | `templates/previews/head.html`, `banner.html`, `scripts.html`; `pages/templates/chapter.html` |
@@ -315,7 +315,9 @@ On a preview page (`static/previews/js/review.js`):
 - If the site can't post a review, the page that says so also shows what the
   preview sent, in a box with a **Copy** button (to put in a report of a
   fault), and a link back to the preview (unless the preview itself is gone).
-  The draft is still in the browser.
+  The draft is still in the browser. Once all of a review is posted, the link
+  back takes it out of the draft (`#rv-posted=…`), except what you changed
+  after you submitted it.
 
 How a block finds its lines: next to each preview page the content repo
 publishes the same page with a marker before every block (a paragraph, a list,
@@ -742,11 +744,16 @@ main site's other pages still load scripts from other sites.
   for the comments it sent (for up to about ten seconds) and reports what is
   there: posted, or "GitHub didn't confirm your review", with how many of the
   comments are there and a link to look (`_see_what_was_posted`). And before
-  posting anything it reads the pull request's comments of the last day, and
-  leaves out those it already has (the same file, lines, commit and text,
-  `_on_the_pr`): a review submitted twice is posted once, and a second submit
-  after a partial failure posts only what is missing. The whole of it is kept
-  inside the 30 seconds Heroku gives a request (`POSTING_FOR`).
+  posting anything it reads the pull request's comments of the last month, and
+  leaves out those it already has (the same file and text, on the same lines
+  or where a push has moved them, `_on_the_pr`; a comment on the whole file
+  names its lines in its text): a review submitted twice is posted once, and a
+  second submit after a partial failure posts only what is missing. The whole
+  of it is kept inside the 30 seconds Heroku gives a request (`POSTING_FOR`).
+- **A very long change.** GitHub's API lists a changed file without its lines
+  when it, or the whole change, is long (3,000 changed lines were too many),
+  but it takes comments and suggestions on them all the same. The lines then
+  come from the change's `.diff` (`ReviewContext.files`).
 - **One unfinished review each.** GitHub keeps one unsubmitted review for each
   person on a pull request, and takes no other comment from them until it is
   submitted or discarded. A reviewer who started one on GitHub itself ("Start
@@ -766,13 +773,18 @@ main site's other pages still load scripts from other sites.
 - **Only the pages and the Colab links.** The right sidebar's download /
   copy-context / chat features read `/api/raw/…`, i.e. main's files, even
   inside a preview.
-- **Freshness.** raw.githubusercontent.com caches for up to about five minutes,
-  so a new build can take that long to reach this site after it is published;
-  the banner says "Rebuilding" meanwhile. Each process also keeps what it
-  fetched (`pages/github_cache.py`) and revalidates it at most once a minute.
-  When the content repo removes a preview (PR closed, or no changed page left),
-  the next revalidation gets a 404 and drops it, so the preview 404s here too.
-  Other fetch errors (GitHub down, rate limited) keep serving the last copy.
+- **Freshness.** Previews are read at the commit the `pr-preview` branch is at,
+  which GitHub is asked for at most every 20 seconds (`_published()` in
+  `preview.py`), so a new build is here within half a minute of being
+  published, all its files together, and a preview that the content repo
+  removed (PR closed, or no changed page left) is a 404 as soon. Without
+  `GH_TOKEN`, or while GitHub's API doesn't answer, they are read by the
+  branch's name: raw.githubusercontent.com keeps each file for about five
+  minutes, so a new build can take that long, and a page can be older than the
+  commit the banner names. Each process also keeps what it fetched
+  (`pages/github_cache.py`) and revalidates it at most once a minute; fetch
+  errors other than a 404 (GitHub down, rate limited) keep serving the last
+  copy.
 - **Blocks are matched by content**, so inserting an exercise mid-section shows
   later renumbered headings as edited (true, but noisy). A solution with a
   removed sentence opens on the left only.

@@ -678,6 +678,8 @@
     fill(article, prHtml);
 
     var prOnly = !toggle.checked;
+    // (until you choose: one column where two would be a few words wide each, as on a phone)
+    if (oneBox && load(ONE_KEY) === null) oneBox.checked = contentArea.clientWidth < 600;
     var oneColumn = !prOnly && !!(oneBox && oneBox.checked);
     view = document.createElement("div");
     view.className = "diff-view";

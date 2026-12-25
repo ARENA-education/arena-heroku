@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 from urllib.parse import unquote
 
 import requests
@@ -22,6 +23,8 @@ from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.cache import cache_control
 from django.views.decorators.http import require_GET
+
+from .. import github_cache
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +55,50 @@ def raw_url(pr: int, path: str) -> str:
         owner = os.environ.get("GH_OWNER", "ARENA-education")
         repo = os.environ.get("GH_REPO", "ARENA_materials")
         branch = os.environ.get("PR_PREVIEW_BRANCH", "pr-preview")
-        base = f"https://raw.githubusercontent.com/{owner}/{repo}/refs/heads/{branch}"
+        ref, there = _published(branch)
+        if there is not None and f"pr-{pr}" not in there:
+            raise Http404(f"No preview for PR #{pr}")
+        base = f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}"
     return f"{base.rstrip('/')}/pr-{pr}/{path}"
+
+
+_ASK_EVERY = 20  # seconds between two questions to GitHub about where the previews' branch is
+_branch: tuple[float, str, set[str] | None] = (0.0, "", None)  # when it was asked, and what it said (see _published)
+_branch_lock = threading.Lock()
+
+
+def _published(branch: str) -> tuple[str, set[str] | None]:
+    """
+    The commit the previews' branch is at, and the names of the previews in it.
+
+    GitHub's file server keeps each file of a branch for five minutes, each file by itself, so read by the branch's
+    name a new preview.json can come with a page as it was before. A commit's files never change. Without a token (60
+    questions an hour), or if GitHub doesn't say: the branch's name, and None.
+    """
+    global _branch
+    from . import review
+
+    # (while one request asks, the others go on with what was true 20 seconds ago)
+    if time.time() - _branch[0] >= _ASK_EVERY and _branch_lock.acquire(blocking=not _branch[1]):
+        try:
+            asked, was, names = _branch
+            if time.time() - asked >= _ASK_EVERY:
+                ref, repo = f"refs/heads/{branch}", f"/repos/{review.repo()}"
+                there = None
+                if os.environ.get("GH_TOKEN"):
+                    try:
+                        commit = review._github_get(f"{repo}/git/ref/heads/{branch}")["object"]["sha"]
+                        there = names if commit == was else {e["path"] for e in review._github_get(f"{repo}/git/trees/{commit}")["tree"]}
+                        ref = commit
+                    except (requests.RequestException, KeyError, TypeError) as e:
+                        logger.warning("Previews: GitHub didn't say where %s is: %s", branch, e)
+                if was and ref != was:  # (or the files of every build would stay in memory)
+                    for url in [u for u in list(github_cache._cache) if f"/{was}/pr-" in u]:
+                        github_cache.invalidate_cache(url)
+                _branch = (time.time(), ref, there)
+        finally:
+            _branch_lock.release()
+    return _branch[1:]
 
 
 def fetch_text(pr: int, path: str) -> str:
@@ -234,7 +279,8 @@ def mark_changed_subsections(subsections: list[dict], section: dict, preview: di
     course's other pages in the preview. Main's text gets the same Colab-link
     rewrite and requirements card first, so only the PR's own edits count. A
     section the PR did not regenerate is unchanged throughout; a subsection
-    main lacks is changed. Returns copies: `subsections` may be the render
+    main lacks is changed, and a part only main has is listed at the end, with
+    a note instead of its text. Returns copies: `subsections` may be the render
     cache's own list.
     """
     if preview is None:
@@ -255,7 +301,13 @@ def mark_changed_subsections(subsections: list[dict], section: dict, preview: di
         logger.warning("Preview: could not load main's '%s' to compare: %s", section["path"], e)
         main = []
     main_html = {s["id"]: comparable(s["html"]) for s in main}
-    return [shown(s, changed=main_html.get(s["id"]) != comparable(s["html"])) for s in subsections]
+    # Nothing else in a preview would say that a part is gone, and "diff vs main" can show it only if it is listed
+    ids = {s["id"] for s in subsections}
+    note = ("<p>Main has this part and this pull request doesn't: it was taken out, or its title was changed. "
+            "(<strong>diff vs main</strong> shows it.)</p>")
+    gone = [{**s, "title": f"{s['title']} (only on main)", "html": note, "headers": [], "changed": True}
+            for s in main if s["id"] not in ids]
+    return [shown(s, changed=main_html.get(s["id"]) != comparable(s["html"])) for s in subsections] + gone
 
 
 def strip_source_markers(html_text: str) -> str:

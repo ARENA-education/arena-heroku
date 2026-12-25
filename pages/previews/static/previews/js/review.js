@@ -72,6 +72,7 @@
     if (!d || typeof d !== "object" || !Array.isArray(d.items)) return out;
     if (typeof d.summary === "string") out.summary = d.summary;
     if (typeof d.submittedAt === "string" || typeof d.submittedAt === "number") out.submittedAt = d.submittedAt;
+    if (typeof d.sent === "string") out.sent = d.sent;  // (the overall comment, as it was last submitted)
     var seen = {};
     d.items.forEach(function (i) {
       if (!i || typeof i !== "object" || (i.kind !== "comment" && i.kind !== "suggestion")) return;
@@ -1107,6 +1108,7 @@
           .catch(function (err) { del.disabled = false; toast(err.message); });
         return;
       }
+      if (!item.applied && !confirm("Delete this " + (item.kind === "suggestion" ? "edit" : "comment") + "? There is no undo.")) return;
       draft.items = draft.items.filter(function (i) { return i !== item; });
       saveDraft();
       renderCards();
@@ -1562,6 +1564,7 @@
     item.replacement = text.replace(/\s+$/, "");
     item.conflict = false;
     item.merge = null;
+    delete item.sent;
     draft.submittedAt = null;
     saveDraft();
     renderCards();
@@ -2061,18 +2064,22 @@
     setTimeout(function () { card.classList.remove("rv-flash"); }, 1600);
   }
 
-  // The result page sends you back with #rv-committed=<ids>-<sha>: those edits are in the PR now
+  // The result page sends you back with #rv-committed=<ids>-<sha>: those edits are in the PR now. Or with
+  // #rv-posted=<ids>: those comments are on it, and the overall comment
   function takeCommitted() {
-    var m = /^#rv-committed=([a-z0-9.]*)-([0-9a-f]{7})$/.exec(location.hash);
+    var m = /^#rv-(?:posted|committed)=([a-z0-9.]*)(?:-([0-9a-f]{7}))?$/.exec(location.hash);
     if (!m) return;
     var ids = m[1].split(".");
+    // (what you changed after you submitted it, in another tab, isn't what was posted: that stays)
+    if (!m[2] && draft.summary === draft.sent) draft.summary = "";
+    if (!m[2]) draft.submittedAt = null;
     var before = draft.items.length;
-    draft.items = draft.items.filter(function (i) { return ids.indexOf(i.id) < 0; });
+    draft.items = draft.items.filter(function (i) { return ids.indexOf(i.id) < 0 || (!m[2] && !i.sent); });
     var n = before - draft.items.length;
     saveDraft();
     history.replaceState(null, "", location.pathname + location.search);
-    var toast = el("div", "rv-toast", "Committed " + n + " edit" + (n === 1 ? "" : "s") + " as " + m[2] +
-      ". This preview shows them once it has rebuilt from the new commit, in a few minutes.");
+    var toast = el("div", "rv-toast", !m[2] ? "Your review is on the pull request, so it is out of your draft." :
+      "Committed " + n + " edit" + (n === 1 ? "" : "s") + " as " + m[2] + ". This preview shows them once it has rebuilt from the new commit, in a few minutes.");
     document.body.appendChild(toast);
     setTimeout(function () { toast.remove(); }, 12000);
   }
@@ -2108,6 +2115,8 @@
       form.appendChild(input);
     });
     draft.submittedAt = new Date().toISOString();
+    draft.sent = draft.summary;
+    draft.items.forEach(function (i) { i.sent = true; });  // (an item saved again is a new one, without this)
     persist();
     document.body.appendChild(form);
     form.submit();

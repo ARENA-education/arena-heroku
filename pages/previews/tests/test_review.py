@@ -217,6 +217,41 @@ class LocateAndBuildTests(SimpleTestCase):
         planned = review.build_comment({"kind": "comment", "body": "Hm"}, where)
         self.assertEqual((planned["mode"], planned["comment"]["start_line"], planned["comment"]["line"]), ("line", 5, 6))
 
+    def github(self, asked=None, others=0, **master):
+        """GitHub's answers about PR 7: what its commit HEAD_SHA changes, and what it changes by now (line 6)."""
+        def answer(path, accept=None, **kwargs):
+            if asked is not None:
+                asked.append((path.split("/7", 1)[-1] if "/pulls/" in path else path.rsplit("/", 1)[-1], accept))
+            if accept:
+                return (f"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/{MASTER} b/{MASTER}\n"
+                        f"index 1..2 100644\n--- a/{MASTER}\n+++ b/{MASTER}\n{PATCH}")
+            if "/compare/" in path:
+                more = [{"filename": f"{n}.png", "status": "added"} for n in range(others)]
+                return {"files": [{"filename": MASTER, "status": "modified", **master}, *more]}
+            if "/files" in path:
+                return [{"filename": MASTER, "status": "modified", "patch": "@@ -6,1 +6,1 @@"}]
+            return {"head": {"sha": "b" * 40}, "base": {"ref": "main"}}
+
+        return mock.patch.object(review, "_github_get", side_effect=answer)
+
+    def test_a_comment_is_on_the_diff_of_the_commit_the_preview_shows(self):
+        """The PR may have been pushed since: until the preview is rebuilt its lines are the older commit's."""
+        for others, line in ((0, 4), (299, 6)):  # (GitHub lists at most 300 files of one commit: then the latest's)
+            ctx = context()
+            ctx._files = None
+            with self.github(others=others, patch="@@ -4,1 +4,1 @@"):
+                planned = review.build_comment({"kind": "comment", "body": "Hm"}, ctx.locate(MASTER, 5, 9))
+            self.assertEqual((planned["mode"], planned["comment"]["line"]), ("line", line))
+
+    def test_a_long_change_that_github_lists_without_its_lines_is_read_from_the_diff(self):
+        """(It takes comments and suggestions on such a file all the same.)"""
+        asked, ctx = [], context()
+        ctx._files = None
+        with self.github(asked):
+            self.assertEqual(ctx.locate(MASTER, 5, 9), context().locate(MASTER, 5, 9))
+        change = f"main...{HEAD_SHA}"
+        self.assertEqual(asked, [("", None), (f"{change}?per_page=1", None), (change, "application/vnd.github.diff")])
+
     def test_comment_with_a_quote_goes_on_the_quoted_line(self):
         where = context(patch="@@ -1,9 +1,9 @@\n").locate(MASTER, 5, 9)
         planned = review.build_comment({"kind": "comment", "body": "Why?", "quote": "straight lines"}, where)

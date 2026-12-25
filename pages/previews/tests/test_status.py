@@ -1,13 +1,14 @@
 """Whether a preview is of the pull request's latest commit (status.py), for the banner."""
 
 import datetime
+import os
 from unittest import mock
 
 import requests
 from django.http import Http404
 from django.test import SimpleTestCase, override_settings
 
-from pages import views
+from pages import github_cache, views
 from pages.previews import preview as previews
 from pages.previews import review, status
 
@@ -25,6 +26,41 @@ def at(seconds_ago: int) -> str:
 def run(workflow: str, state: str, conclusion=None, started=600, ended=500) -> dict:
     return {"path": f".github/workflows/{workflow}", "status": state, "conclusion": conclusion, "created_at": at(started),
             "updated_at": at(ended), "html_url": "https://github.com/x/y/actions/runs/1"}
+
+
+class PublishedTests(SimpleTestCase):
+    """Previews are read at the commit that their branch is at (previews._published)."""
+
+    def setUp(self):
+        github_cache.invalidate_cache()
+        self.addCleanup(github_cache.invalidate_cache)
+        for patcher in (mock.patch.object(previews, "_branch", (0.0, "", None)), mock.patch.dict(os.environ, {"GH_TOKEN": "t"})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_previews_are_read_at_the_commit_their_branch_is_at(self):
+        tree = {"tree": [{"path": "pr-7"}, {"path": "README.md"}]}
+        answers = [{"object": {"sha": SHOWN}}, tree, {"object": {"sha": SHOWN}}, {"object": {"sha": NEWER}}, tree,
+                   requests.ConnectTimeout("ten seconds")]
+        with mock.patch.object(previews.time, "time", return_value=1000.0) as clock, \
+             mock.patch.object(review, "_github_get", side_effect=answers) as github, self.assertLogs(previews.logger, "WARNING"):
+            for asked, ref, kept in ((2, SHOWN, 0), (3, SHOWN, 1), (5, NEWER, 0), (6, "refs/heads/pr-preview", 0)):
+                for _ in range(3):
+                    url = previews.raw_url(7, "preview.json")
+                    self.assertTrue(url.endswith(f"/{ref}/pr-7/preview.json"), url)
+                self.assertEqual((github.call_count, len(github_cache._cache)), (asked, kept), "asked once; the build before is forgotten")
+                github_cache._cache[url] = github_cache.CacheEntry("{}", "", 1000.0)
+                clock.return_value += 20
+
+    def test_a_preview_that_the_branch_does_not_have_is_not_asked_for(self):
+        answers = [{"object": {"sha": SHOWN}}, {"tree": [{"path": "pr-7"}]}]
+        with mock.patch.object(review, "_github_get", side_effect=answers), \
+             mock.patch.object(views, "_fetch_text", return_value="{}") as fetched:
+            self.assertEqual(previews.get_preview(7)["pr"], 7)
+            for pr in (8, 9, 77):
+                with self.assertRaises(Http404):
+                    previews.get_preview(pr)
+        self.assertEqual(fetched.call_count, 1)
 
 
 class StatusTests(SimpleTestCase):

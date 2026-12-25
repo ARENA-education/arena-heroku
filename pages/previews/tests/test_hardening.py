@@ -500,7 +500,24 @@ class ReportTests(Flow):
         done = self.client.get(landed["Location"])
         self.assertContains(done, "Posted 1 comment")
         self.assertNotContains(done, "What you were submitting")
-        self.assertContains(done, 'href="/pr-preview/pr-7/x/"', msg_prefix="with the way back to the preview")
+        self.assertContains(done, 'href="/pr-preview/pr-7/x/#rv-posted="', msg_prefix="with the way back to the preview")
+
+    def test_what_was_posted_is_named_in_the_way_back_to_the_draft(self):
+        items = [{**COMMENT, "id": "c1"}, {**EDIT, "id": "e1"}]
+        landed, _ = self.finish(self.start(items))
+        self.assertContains(self.client.get(landed["Location"]), 'href="/pr-preview/pr-7/x/#rv-posted=c1.e1"')
+        # ...and not when something wasn't posted: then all of it stays in the draft
+        with mock.patch.object(review, "_post_review", return_value={"posted": 1, "errors": ["no"], "url": "", "summary": False}):
+            landed, _ = self.finish(self.start(items))
+        partly = self.client.get(landed["Location"])
+        self.assertContains(partly, 'href="/pr-preview/pr-7/x/"')
+        self.assertNotContains(partly, "rv-posted")
+
+    def test_a_file_the_pull_request_does_not_change_is_said_before_the_sign_in(self):
+        ctx = context()
+        ctx._files = {"infrastructure/core/x.py": {"filename": "infrastructure/core/x.py", "patch": "@@ -1 +1 @@"}}
+        with mock.patch.object(review, "_context_for", return_value=ctx):
+            self.assertContains(self.start([COMMENT]), "doesn&#x27;t change master_0_1.py", status_code=400)
 
 
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
