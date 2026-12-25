@@ -2745,6 +2745,11 @@ details.sysreq-card[open] .sysreq-card-title::before {
 /* .markdown-content's word-break lets auto table layout squeeze columns to one letter wide */
 .sysreq-table td, .sysreq-table th { vertical-align: top; word-break: normal; overflow-wrap: normal; }
 .sysreq-table th { white-space: nowrap; }
+@media (max-width: 1400px) {
+    /* makes room for all columns on a laptop */
+    .sysreq-table th { white-space: normal; }
+    .sysreq-table th, .sysreq-table td { padding-left: .45rem; padding-right: .45rem; }
+}
 .sysreq-table tr.sysreq-chap td {
     background: var(--color-bg-tertiary);
     font-family: var(--font-heading);
