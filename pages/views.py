@@ -662,6 +662,15 @@ def faq(request):
 
 @require_safe
 @cache_control(public=True, max_age=3600)
+def changelog(request):
+    """What's new in the course: CHANGELOG.md of ARENA_materials."""
+    context = _get_context_base()
+    context["content"] = _render_markdown(_fetch_content("CHANGELOG.md"))
+    return render(request, "changelog.html", context)
+
+
+@require_safe
+@cache_control(public=True, max_age=3600)
 def dev_page(request):
     """/dev/: how to contribute, and how to review a PR on its preview. Markdown in pages/content/, like the FAQ."""
     context = _get_context_base()

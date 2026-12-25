@@ -901,6 +901,15 @@ class DevPagesTests(SimpleTestCase):
             self.assertContains(resp, f'src="/static/images/dev/{image}.png"')
         self.assertContains(resp, 'id="opening-a-pull-request"')
 
+    def test_changelog_page(self, _):
+        text = "# What's new in the course\n\n| Day |\n|---|\n| [[0.3]](https://example.org/) Optimization |"
+        with mock.patch.object(views, "_fetch_content", return_value=text) as fetch:
+            resp = self.client.get("/changelog/")
+        fetch.assert_called_once_with("CHANGELOG.md")
+        self.assertContains(resp, "<title>What's new - ARENA</title>", html=True)
+        self.assertContains(resp, '<td><a href="https://example.org/">[0.3]</a> Optimization</td>')
+        self.assertContains(resp, 'href="/changelog/"', count=1)  # the link in the footer
+
     def test_no_subpages(self, _):
         with mock.patch.object(views, "get_chapter", return_value=None):  # (/dev/x/ is looked up as a chapter's page)
             self.assertEqual(self.client.get("/dev/pr-previews/").status_code, 404)
