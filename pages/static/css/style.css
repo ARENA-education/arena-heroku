@@ -37,8 +37,8 @@
     --banner-height: 0px;
     /* Everything below the pinned header (banner + nav) offsets by this. */
     --header-height: calc(var(--nav-height) + var(--banner-height));
-    --sidebar-width: 220px;
-    --right-sidebar-width: 300px;
+    --sidebar-width: 13.75rem;
+    --right-sidebar-width: 18.75rem;
     /* Keep readable line lengths on desktop without collapsing content on tablets/mobiles */
     --content-max-width: min(100%, clamp(42rem, 52vw, 64rem));
 }
@@ -130,10 +130,6 @@
 
 ::-webkit-scrollbar-corner {
     background: transparent;
-}
-
-html {
-    font-size: 16px;
 }
 
 body {
@@ -788,7 +784,7 @@ img {
     top: var(--header-height);
     width: var(--right-sidebar-width);
     min-width: 0; /* Allow shrinking for drag-to-collapse */
-    max-width: 400px;
+    max-width: 25rem;
     height: calc(100vh - var(--header-height));
     background: var(--color-bg-secondary);
     border-left: 1px solid var(--color-border);
@@ -1483,6 +1479,7 @@ body:has(.right-sidebar:not(.collapsed)) .main-content:not(:has(.chapter-layout)
     font-weight: 700;
     color: var(--color-text);
     margin: 0 0 var(--spacing-xs) 0;
+    overflow-wrap: break-word;
 }
 
 .overview-description {
@@ -2278,7 +2275,7 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
     transform: translateX(2px);
 }
 
-@media (max-width: 560px) {
+@media (max-width: 35em) {
     .subsection-pager {
         flex-direction: column;
     }
@@ -2489,13 +2486,13 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
    Responsive Design
    -------------------------------------------------------------------------- */
 
-@media (max-width: 1100px) {
+@media (max-width: 68.75em) {
     .chapters-grid {
         grid-template-columns: repeat(2, 1fr);
     }
 }
 
-@media (max-width: 768px), print {
+@media (max-width: 48em), print {
     :root {
         --nav-height: 48px;
     --header-height: calc(var(--nav-height) + var(--banner-height));
@@ -2589,7 +2586,7 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
     }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 35em) {
     .home-container {
         padding: var(--spacing-lg) var(--spacing-md);
     }
@@ -2712,9 +2709,11 @@ details.sysreq-card[open] .sysreq-card-title::before {
     display: flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
 }
 
 .sysreq-filters select {
+    min-width: 0;
     padding: 3px 8px;
     border: 1px solid var(--color-border);
     border-radius: var(--radius-sm);
@@ -2788,7 +2787,7 @@ details.sysreq-card[open] .sysreq-card-title::before {
 /* Narrow windows: the links stay on one line, and the logo keeps its size */
 .nav-logo { flex-shrink: 0; }
 .nav-link { white-space: nowrap; }
-@media (max-width: 1000px) {
+@media (max-width: 62.5em) {
     .nav-container { gap: var(--spacing-sm); }
     .nav-links { gap: 2px; margin-right: 0; }
     .nav-link { padding: 6px 8px; }
@@ -2797,10 +2796,11 @@ details.sysreq-card[open] .sysreq-card-title::before {
 }
 
 /* Phones: the four page links, next to the logo (which leads to the chapters) */
-@media (max-width: 580px) {
+@media (max-width: 36.25em) {
     .nav-dropdown, .nav-divider, .nav-link.nav-link-contribute, .nav-link.nav-link-slack { display: none; }
     .nav-links { overflow-x: auto; }
     .nav-link { padding: 6px 3px; font-size: 0.75rem; }
+    .sysreq-chip { white-space: normal; }
 }
 
 /* On paper: no menus, and long lines of code wrap (nobody can scroll a sheet) */
