@@ -613,6 +613,12 @@ class JsonApiInputTests(SimpleTestCase):
             self.client.get("/")
         self.assertIn("RuntimeError: boom", log.getvalue())
 
+    def test_chat_with_too_much_text_says_what_to_do(self):
+        messages = [{"role": "user", "content": "hi"}]
+        resp = self.post("/api/chat/", json.dumps({"messages": messages, "context": "x" * 3_000_000}))
+        self.assertEqual(resp.status_code, 413)
+        self.assertIn("Tick fewer days", resp.json()["error"])
+
     @mock.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
     def test_chat_refusal_is_an_error_not_an_answer(self):
         with mock.patch.object(views, "OpenAI") as client, self.assertLogs("pages.views", "ERROR") as logs:

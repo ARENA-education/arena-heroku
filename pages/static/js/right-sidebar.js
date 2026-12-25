@@ -1041,8 +1041,11 @@ ${file.content}
             assistantMessageEl.textContent = `${fullResponse}\n\nError: ${error.message}`.trim();
             if (fullResponse) {
                 chatHistory.push({ role: 'assistant', content: fullResponse });
-                saveChatHistory();
+            } else {
+                chatHistory.pop(); // no answer: take the question back, so that it can be sent again
+                chatInput.value ||= message;
             }
+            saveChatHistory();
         } finally {
             isStreaming = false;
         }
