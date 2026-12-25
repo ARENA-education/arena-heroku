@@ -38,7 +38,6 @@
     let subsectionList = null;
     let tocContainer = null;
     let tocList = null;
-    let statusBanner = null;
     let pager = null;
     let sidebar = null;
     let sidebarToggle = null;
@@ -55,13 +54,16 @@
         subsectionList = document.getElementById('subsection-list');
         tocContainer = document.getElementById('sidebar-toc');
         tocList = document.getElementById('toc-list');
-        statusBanner = document.getElementById('status-banner');
         pager = document.getElementById('subsection-pager');
 
         if (!contentArea) {
             console.warn('Chapter navigation: content-area not found');
             return;
         }
+        // Runs at the start, and when a section, a dropdown or a side bar changes the size of the text or of the room around it
+        const plots = new ResizeObserver(() => requestAnimationFrame(fitPlots));
+        plots.observe(contentArea);
+        plots.observe(contentArea.parentElement);
 
         // Get initial state from data attributes
         const chapterDataEl = document.getElementById('chapter-data');
@@ -118,6 +120,32 @@
 
         // Handle browser back/forward
         window.addEventListener('popstate', handlePopState);
+    }
+
+    /**
+     * Show saved plots whole: their width is fixed, and often larger than the text's. A plot takes the free space next
+     * to the text first, and then shrinks. To 70% at most, because smaller can't be read, so the rest scrolls. Not with
+     * CSS zoom: Safari before 26.4 doesn't zoom the page inside a frame.
+     */
+    function fitPlots() {
+        const inside = element => {
+            const box = element.getBoundingClientRect(), css = getComputedStyle(element);
+            return { left: box.left + parseFloat(css.borderLeftWidth) + parseFloat(css.paddingLeft), right: box.right - parseFloat(css.borderRightWidth) - parseFloat(css.paddingRight) };
+        };
+        const page = inside(contentArea.parentElement), plots = [...contentArea.querySelectorAll('embed[src$=".html"][width], iframe[src$=".html"][width]')];
+        const styles = plots.map(plot => {
+            const text = inside(plot.parentElement), textWidth = text.right - text.left, full = Number(plot.getAttribute('width'));
+            if (textWidth <= 0) return {};  // in a closed dropdown
+            const room = plot.closest('li, blockquote, table') ? textWidth : page.right - page.left;
+            const scale = Math.min(1, Math.max(0.7, room / full)), width = Math.min(full, room / scale), shown = width * scale;
+            // If it's wider than the text, it sticks out as far on both sides, unless that would push it over an edge of the page
+            const extra = Math.max(0, shown - textWidth), shift = extra && Math.max(page.left - text.left, Math.min(-extra / 2, page.right - text.right - extra));
+            return {
+                maxWidth: 'none', width: `${width}px`, transform: `scale(${scale})`, transformOrigin: '0 0', marginLeft: `${shift}px`,
+                marginRight: `${shown - width - extra - shift}px`, marginBottom: `${(scale - 1) * plot.getAttribute('height')}px`,
+            };
+        });
+        plots.forEach((plot, i) => Object.assign(plot.style, styles[i]));  // only now: a change before a measurement makes the browser lay out the page again
     }
 
     /**
@@ -180,7 +208,7 @@
         if (savedWidth) {
             sidebar.style.width = savedWidth + 'px';
         } else {
-            sidebar.style.width = '280px'; // Default width
+            sidebar.style.width = ''; // Default width
         }
     }
 
@@ -503,9 +531,6 @@
      * Render a section
      */
     function renderSection(data, subsection) {
-        // Update status banner
-        updateStatusBanner(data.section);
-
         // Update right sidebar context selection
         if (window.rightSidebarSelectSection) {
             window.rightSidebarSelectSection(currentSectionId);
@@ -519,50 +544,6 @@
         } else {
             contentArea.innerHTML = '<p>No content available.</p>';
             updateTitle(null);
-        }
-    }
-
-    /**
-     * Update the status banner based on section status
-     */
-    function updateStatusBanner(section) {
-        if (!statusBanner) return;
-
-        const status = section?.status;
-        
-        // Only show status banner if status exists
-        if (!status) {
-            statusBanner.style.display = 'none';
-            return;
-        }
-
-        const isComplete = status === "All exercises complete and verified";
-
-        statusBanner.style.display = 'flex';
-        
-        if (isComplete) {
-            statusBanner.className = 'status-banner status-banner-complete';
-            statusBanner.innerHTML = `
-                <svg class="status-banner-icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="9 11 12 14 22 4"></polyline>
-                    <path d="m21 12c0 4.97-4.03 9-9 9s-9-4.03-9-9 4.03-9 9-9c.84 0 1.65.12 2.42.34"></path>
-                </svg>
-                <div class="status-banner-content">
-                    <strong>Exercise Status:</strong> ${escapeHtml(status)}
-                </div>
-            `;
-        } else {
-            statusBanner.className = 'status-banner';
-            statusBanner.innerHTML = `
-                <svg class="status-banner-icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="12" cy="12" r="10"></circle>
-                    <line x1="12" y1="8" x2="12" y2="12"></line>
-                    <line x1="12" y1="16" x2="12.01" y2="16"></line>
-                </svg>
-                <div class="status-banner-content">
-                    <strong>Exercise Status:</strong> ${escapeHtml(status)}
-                </div>
-            `;
         }
     }
 
@@ -834,11 +815,6 @@
     function showLoading() {
         if (!contentArea) return;
         
-        // Hide status banner during loading
-        if (statusBanner) {
-            statusBanner.style.display = 'none';
-        }
-
         // Hide the pager too, so it doesn't linger pointing at the old section
         if (pager) {
             pager.hidden = true;

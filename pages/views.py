@@ -4,19 +4,18 @@ import json
 import logging
 import os
 import re
-import tempfile
 import threading
 import time
 import uuid
-import zipfile
 from itertools import groupby
 from pathlib import Path
 from urllib.parse import unquote
 
 import markdown as md
 import requests
-from django.http import FileResponse, Http404, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
+from django.templatetags.static import static
 from django.views.decorators.cache import cache_control
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_safe
@@ -985,7 +984,7 @@ def chapter_view(
                 "current_subsection": None,
                 "content": None,
                 "subsections": None,
-                "chapter_json": _json_for_script({"id": chapter_id, **chapter}),
+                "chapter_json": _chapter_json(chapter_id, chapter),
             }
         )
         return render(request, "chapter.html", context)
@@ -1056,7 +1055,7 @@ def chapter_view(
             "subsections": subsections,
             "current_subsection_data": current_subsection_data,
             # Pass data to JavaScript for client-side navigation
-            "chapter_json": _json_for_script({"id": chapter_id, **chapter}),
+            "chapter_json": _chapter_json(chapter_id, chapter),
             "subsections_json": "" if failed else _json_for_script(subsections),
         }
     )
@@ -1318,13 +1317,10 @@ def chat_api(request):
 # PAPERS DOWNLOAD FEATURE
 # =============================================================================
 
-# Directory for local paper text files (for non-arXiv content like blog posts)
-PAPERS_DIR = Path(__file__).parent / "papers"
-
-# Mapping of section IDs to their associated papers
+# Mapping of section IDs to their associated papers. The reader's browser fetches the files and packs them.
 # Each paper is either:
-#   - {"arxiv": "XXXX.XXXXX"} for arXiv papers (will be fetched as PDF)
-#   - {"local": "filename.txt"} for local text files (blog posts, etc.)
+#   - {"arxiv": "XXXX.XXXXX"} for arXiv papers (the PDF comes straight from arXiv)
+#   - {"local": "filename.txt"} for text files in static/papers (blog posts, etc.)
 SECTION_PAPERS = {
     "01_transformers": [  # 1.1 Transformer from Scratch
         {"arxiv": "1706.03762", "title": "Attention Is All You Need"},
@@ -1403,96 +1399,14 @@ SECTION_PAPERS = {
 }
 
 
-def _arxiv_to_pdf_url(arxiv_id: str) -> str:
-    """Convert arXiv ID to PDF download URL."""
-    return f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+def _chapter_json(chapter_id: str, chapter: dict) -> str:
+    """The chapter for the page's scripts, with the files of each section's papers: their names in the ZIP, and where they are."""
 
+    def file(paper: dict) -> dict:
+        name = re.sub(r'[<>:"/\\|?*]', "", paper["title"])[:50]
+        if "arxiv" in paper:
+            return {"name": f"{name} [{paper['arxiv']}].pdf", "url": f"https://arxiv.org/pdf/{paper['arxiv']}"}
+        return {"name": f"{name}.txt", "url": static(f"papers/{paper['local']}")}
 
-def _fetch_arxiv_pdf(arxiv_id: str) -> bytes:
-    """Fetch PDF content from arXiv."""
-    pdf_url = _arxiv_to_pdf_url(arxiv_id)
-    response = requests.get(pdf_url, timeout=60)
-    response.raise_for_status()
-    return response.content
-
-
-def _read_local_paper(filename: str) -> str:
-    """Read a local paper text file."""
-    filepath = PAPERS_DIR / filename
-    if not filepath.exists():
-        raise Http404(f"Paper file not found: {filename}")
-    return filepath.read_text(encoding="utf-8")
-
-
-@csrf_exempt
-@require_POST
-def download_papers_api(request):
-    """
-    API endpoint to download papers for selected sections.
-    Returns a ZIP file containing PDFs (from arXiv) and text files (local).
-
-    Accepts JSON body with:
-    - section_ids: list of section IDs to get papers for
-    """
-    try:
-        data = _json_object(request.body)
-        section_ids = data.get("section_ids", [])
-
-        if not section_ids:
-            return JsonResponse({"error": "No sections provided"}, status=400)
-        if not isinstance(section_ids, list) or not all(isinstance(s, str) for s in section_ids):
-            return JsonResponse({"error": "'section_ids' must be a list of strings"}, status=400)
-
-        # Collect unique papers across all sections
-        papers_to_fetch = {}  # Use dict to deduplicate by arxiv ID or filename
-
-        for section_id in section_ids:
-            papers = SECTION_PAPERS.get(section_id, [])
-            for paper in papers:
-                if "arxiv" in paper:
-                    key = f"arxiv:{paper['arxiv']}"
-                    papers_to_fetch[key] = paper
-                elif "local" in paper:
-                    key = f"local:{paper['local']}"
-                    papers_to_fetch[key] = paper
-
-        if not papers_to_fetch:
-            return JsonResponse({"error": "No papers found for selected sections"}, status=404)
-
-        # The ZIP file is written to disk: with every day ticked it is over 100 MB
-        zip_buffer = tempfile.TemporaryFile()
-
-        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-            for key, paper in papers_to_fetch.items():
-                title = paper.get("title", "Unknown")
-                # Sanitize title for filename
-                safe_title = re.sub(r'[<>:"/\\|?*]', "", title)[:50]
-
-                try:
-                    if "arxiv" in paper:
-                        # Fetch PDF from arXiv
-                        arxiv_id = paper["arxiv"]
-                        pdf_content = _fetch_arxiv_pdf(arxiv_id)
-                        filename = f"{safe_title} [{arxiv_id}].pdf"
-                        zip_file.writestr(filename, pdf_content)
-                    elif "local" in paper:
-                        # Read local text file
-                        local_filename = paper["local"]
-                        text_content = _read_local_paper(local_filename)
-                        filename = f"{safe_title}.txt"
-                        zip_file.writestr(filename, text_content.encode("utf-8"))
-                except Exception as e:
-                    # Log error but continue with other papers
-                    logger.warning("Error fetching paper %s: %s", key, e)
-                    zip_file.writestr(f"NOT INCLUDED - {safe_title}.txt", f"This paper could not be fetched just now: https://arxiv.org/abs/{paper.get('arxiv', '')}\n")
-
-        zip_buffer.seek(0)
-
-        response = FileResponse(zip_buffer, as_attachment=True, filename="arena_papers.zip", content_type="application/zip")
-        response["Content-Encoding"] = "identity"  # (so that GZipMiddleware doesn't compress it again)
-        return response
-
-    except json.JSONDecodeError:
-        return JsonResponse({"error": "Invalid JSON"}, status=400)
-    except Exception as e:
-        return JsonResponse({"error": str(e)}, status=500)
+    sections = [{**section, "papers": [file(paper) for paper in SECTION_PAPERS.get(section["id"], [])]} for section in chapter["sections"]]
+    return _json_for_script({"id": chapter_id, **chapter, "sections": sections})

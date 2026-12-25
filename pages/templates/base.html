@@ -138,9 +138,9 @@
 
     <!-- Right sidebar toggle button -->
     <button
-      class="right-sidebar-toggle"
+      class="right-sidebar-toggle collapsed"
       id="right-sidebar-toggle"
-      aria-label="Toggle right sidebar"
+      title="Open the panel with the downloads and the chat"
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -153,10 +153,11 @@
       >
         <polyline points="15 18 9 12 15 6"></polyline>
       </svg>
+      Downloads &amp; chat
     </button>
 
-    <!-- Right sidebar with download and chat -->
-    <aside class="right-sidebar" id="right-sidebar">
+    <!-- Right sidebar with download and chat: closed until the reader opens it, then as they left it (see the script below it) -->
+    <aside class="right-sidebar collapsed" id="right-sidebar">
       <div
         class="right-sidebar-resize-handle"
         id="right-sidebar-resize-handle"
@@ -419,6 +420,11 @@
         </button>
       </div>
     </aside>
+    <script>
+      // Here and not in right-sidebar.js, which runs so late that the page would jump
+      if (localStorage.getItem("rightSidebarCollapsed") === "false")
+        for (const id of ["right-sidebar", "right-sidebar-toggle"]) document.getElementById(id).classList.remove("collapsed");
+    </script>
 
     <footer class="site-footer">
       <div class="footer-container">
