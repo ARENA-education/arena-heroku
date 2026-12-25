@@ -339,6 +339,7 @@ class NestedListIndentTests(SimpleTestCase):
         for text, literal in [
             ("- a\n\n```\n  - not nested\n```\n", "  - not nested"),  # fenced code after a list
             ("Text\n\n    - code\n      - more\n", "  - more"),  # an indented code block
+            ("Text\n\n    >>> x = 1\n", "&gt;&gt;&gt; x = 1"),  # Python prompts in one
         ]:
             out = self.render(text)
             self.assertIn(literal, out)
@@ -373,6 +374,9 @@ class NestedListIndentTests(SimpleTestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.render(text), md.markdown(text))
         self.assertIn("code\n  - more", self.render(">     code\n>       - more\n"))
+
+    def test_a_numbered_list_goes_on_with_its_own_number(self):
+        self.assertIn('<ol start="2">', self.render("1. one\n\nSome text.\n\n2. two\n"))
 
 
 @override_settings(STORAGES=PLAIN_STATIC)

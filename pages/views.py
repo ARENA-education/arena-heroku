@@ -53,7 +53,7 @@ SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
 
 # Bump this string whenever _render_markdown logic changes so that cached
 # entries from a previous code version are automatically invalidated.
-_RENDER_VERSION = "2026-12-24-v10-lists-in-quotes"
+_RENDER_VERSION = "2026-12-25-v11-list-numbers"
 
 # Render cache: sha256(version + raw_text) -> parsed subsections list. Bounded:
 # every edit to a page (and every PR preview) adds a new key, and nothing else
@@ -229,7 +229,7 @@ class _CommonMarkListIndent(Preprocessor):
     FENCE = re.compile(r"^ *(```|~~~)")
     # Headings, thematic breaks and setext underlines end a list
     BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|([*_-])(?: *\1){2,} *$|=+ *$|-+ *$)")
-    QUOTE = re.compile(r"^( *)> ?")
+    QUOTE = re.compile(r"^( {0,3})> ?")
 
     def run(self, lines):
         # The lists inside each block quote first (its text is Markdown of its own), then the others
@@ -440,7 +440,7 @@ def _preprocess_details_blocks(text: str) -> tuple[str, dict]:
         # headers inside <details> shouldn't appear in the page-level TOC)
         rendered_content = md.markdown(
             content,
-            extensions=["codehilite", "fenced_code", "tables", "md_in_html", _CommonMarkListsExtension()],
+            extensions=["codehilite", "fenced_code", "tables", "md_in_html", "sane_lists", _CommonMarkListsExtension()],
             extension_configs={
                 "codehilite": {
                     "css_class": "codehilite",
@@ -496,6 +496,7 @@ def _render_markdown(text: str) -> str:
             "tables",
             "toc",
             "md_in_html",
+            "sane_lists",
             _CommonMarkListsExtension(),
         ],
         extension_configs={
