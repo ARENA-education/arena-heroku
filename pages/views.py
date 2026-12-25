@@ -53,7 +53,7 @@ SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
 
 # Bump this string whenever _render_markdown logic changes so that cached
 # entries from a previous code version are automatically invalidated.
-_RENDER_VERSION = "2026-12-25-v11-list-numbers"
+_RENDER_VERSION = "2026-12-25-v12-exercise-rating-text"
 
 # Render cache: sha256(version + raw_text) -> parsed subsections list. Bounded:
 # every edit to a page (and every PR preview) adds a new key, and nothing else
@@ -132,6 +132,18 @@ def _read_local_content(filename: str) -> str:
     return filepath.read_text(encoding="utf-8")
 
 
+def _rating_html(circles: str) -> str:
+    """
+    A rating such as "🔴🔴⚪⚪⚪", labelled for screen readers ("2 of 5"), which
+    would otherwise read out each emoji's name.
+    """
+    marks = circles.replace(" ", "").replace("\ufe0f", "")
+    if not marks or set(marks) - {"🔴", "🔵", "⚪"}:
+        return f'<span class="exercise-info-value">{circles}</span>'
+    filled = len(marks) - marks.count("⚪")
+    return f'<span class="exercise-info-value" role="img" aria-label="{filled} of {len(marks)}">{circles}</span>'
+
+
 def _preprocess_exercise_blocks(text: str) -> str:
     """
     Pre-process markdown text to transform exercise info blocks.
@@ -173,11 +185,11 @@ def _preprocess_exercise_blocks(text: str) -> str:
         html = f"""<div class="exercise-info">
 <div class="exercise-info-row">
 <span class="exercise-info-label">Difficulty:</span>
-<span class="exercise-info-value">{difficulty}</span>
+{_rating_html(difficulty)}
 </div>
 <div class="exercise-info-row">
 <span class="exercise-info-label">Importance:</span>
-<span class="exercise-info-value">{importance}</span>
+{_rating_html(importance)}
 </div>
 {f'<div class="exercise-info-description">{description}</div>' if description else ""}
 </div>"""
