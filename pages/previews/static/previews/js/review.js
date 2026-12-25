@@ -1339,50 +1339,56 @@
     return view;
   }
 
-  // Where an edit belongs on the page now. It's kept by the line it started on; if the PR has moved on since, its
-  // original text is looked for in the master file instead. Gone or ambiguous: it's a conflict.
+  // Where an edit belongs on the page now, or null if that isn't on this page. It is the block it was made on: by its
+  // hash and its text, wherever a commit has moved it. A page holds only the blocks of its own subsection, so what
+  // is on this page never settles it alone: the same text can be on another page too (two exercises' difficulty
+  // boxes are the same lines), and the part an edit was made on can have changed there. What is found is checked
+  // against the whole master file, and what isn't is asked of the site, which has all the pages (whereIs).
   //
   // The lines it is found on are noted on the item, in this tab, and NOT written to the draft here: they are saved
   // with the next thing you change. Showing the draft must never write it. Two tabs can be showing two builds of
   // the preview (one loaded before the pull request was pushed to, one after), where the same block is on other
   // lines: if each wrote down the lines it found, each write would wake the other to find its own lines again,
   // for ever, with both tabs' pages frozen by it.
+  function cellFrom(path, start) {
+    for (var i = 0; i < cells.length; i++) if (cells[i].path === path && cells[i].start === start) return cells[i];
+    return null;
+  }
+  // The lines of `lines` that `part` starts on (1-indexed)
+  function copiesOf(part, lines) {
+    var at = [];
+    for (var j = 0; j + part.length <= lines.length; j++) {
+      var k = 0;
+      while (k < part.length && lines[j + k] === part[k]) k++;
+      if (k === part.length) at.push(j + 1);
+    }
+    return at;
+  }
   function placeItem(item) {
     item.applied = false;
     item.merge = null;
-    // The block whose lines hash the same as when the edit was made: its text is unchanged, wherever it moved to
+    var cell = cellFrom(item.path, item.start), lines = masters[item.path];
+    // (the master file is on its way, and the cards are drawn again when it is here)
+    if (!lines) return cell && (!item.hash || !cell.hash || cell.hash === item.hash) ? cell : null;
+    function found(there) {
+      item.conflict = false;
+      item.partial = false;
+      if (there) { item.start = there.start; item.end = there.end; }
+      return there;
+    }
     if (item.hash) {
+      // Where it was, unchanged: on this page, or on another
+      if (sha1(lines.slice(item.start - 1, item.end).join("\n")).slice(0, item.hash.length) === item.hash) return found(cell);
+      // Moved: a block of this page with the same lines, if the file has them once
       var same = cells.filter(function (c) { return c.path === item.path && c.hash === item.hash; });
-      if (same.length === 1) {
-        item.conflict = false;
-        item.partial = false;
-        item.start = same[0].start;
-        item.end = same[0].end;
-        return same[0];
-      }
+      if (same.length === 1 && copiesOf(lines.slice(same[0].start - 1, same[0].end), lines).length === 1) return found(same[0]);
     }
-    var cell = null;
-    for (var i = 0; i < cells.length; i++) {
-      if (cells[i].path === item.path && cells[i].start === item.start) { cell = cells[i]; break; }
-    }
-    var lines = masters[item.path];
-    if (item.original == null || !lines) return cell;
+    if (item.original == null) return item.hash ? displacedTo(item, 0) : cell;
     var orig = item.original.split("\n");
-    function at(start) {
-      for (var k = 0; k < orig.length; k++) if (lines[start - 1 + k] !== orig[k]) return false;
-      return true;
-    }
-    if (cell && at(item.start)) { item.conflict = false; item.partial = false; return cell; }
-    var hits = [];
-    if (at(item.start)) hits = [item.start];
-    else for (var j = 1; j + orig.length - 1 <= lines.length; j++) if (at(j)) hits.push(j);
-    if (hits.length !== 1) {
-      // What the part is now: the block most like what the edit was made on. (Not the block that now starts on
-      // the edit's old line: after a commit that is some other part of the page.) Like enough, and the edit is
-      // merged into it; only roughly like, and the edit's card goes by it, to be redone by hand.
-      var like = nearestCell(item, orig, true);
-      return displaced(item, like && like.score >= MERGEABLE ? like.cell : null, (like && like.cell) || cell, hits.length);
-    }
+    var hits = copiesOf(orig, lines);
+    if (cell && hits.indexOf(item.start) >= 0) return found(cell);
+    if (hits.indexOf(item.start) >= 0) hits = [item.start];
+    if (hits.length !== 1) return displacedTo(item, hits.length);
     item.conflict = false;
     if (item.start !== hits[0]) {
       item.start = hits[0];
@@ -1390,21 +1396,66 @@
     }
     // The block that holds it. An edit can start partway into a block (one saved before blocks claimed their
     // opening ``` or <details> line): then it's shown as a card, not in place of the whole block.
-    for (var m = 0; m < cells.length; m++) {
-      var c = cells[m];
-      if (c.path === item.path && c.start <= item.start && item.start <= c.end) {
-        item.partial = c.start !== item.start;
-        return c;
-      }
+    var c = cellAt(item.path, item.start);
+    if (c) item.partial = c.start !== item.start;
+    return c;
+  }
+
+  // The site's answer to where an edit belongs (preview.page_of): {url, start, by, score}, {none: true} if no page
+  // is built from its file any more, null if the site couldn't say, undefined while it is being asked
+  var placed = {};
+  function placeKey(item) { return item.path + "#" + item.start + ":" + (item.hash || "") + ":" + (item.original || ""); }
+  function askWhere(item) {
+    var ask = { path: item.path, start: item.start };
+    if (item.hash) ask.hash = item.hash;
+    if (item.original != null) ask.original = item.original;
+    return fetch(basePath + "/api/review/where/", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ask),
+    }).then(function (r) {
+      if (r.status === 404) return { none: true };
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    });
+  }
+  function whereIs(item) {
+    var key = placeKey(item);
+    if (!(key in placed)) {
+      placed[key] = undefined;
+      askWhere(item).then(function (said) { placed[key] = said; renderCards(); }, function () {
+        placed[key] = null;
+        setTimeout(function () { delete placed[key]; renderCards(); }, 30000);  // (asked again)
+      });
     }
-    return null;
+    return placed[key];
+  }
+  // An edit whose block isn't in the file as it was, or is there `copies` times: the part it is about now
+  function displacedTo(item, copies) {
+    item.conflict = true;
+    item.partial = false;
+    var said = whereIs(item);
+    // (not known yet, or the site couldn't say: no guess from what is on this page. The review panel lists it)
+    if (!said || said.none) return null;
+    var gone = said.by === "near" && !copies;
+    if (!samePage(said.url)) return displaced(item, null, null, gone);
+    var there = cellFrom(item.path, said.start);
+    // (its card is always on the page it is said to be on, by the nearest block if need be: it can be dealt with there)
+    return displaced(item, there && said.by !== "near" && said.score >= MERGEABLE ? there : null, there || closestCell(item.path, said.start), gone);
+  }
+  function closestCell(path, line) {
+    var best = null, least = Infinity;
+    cells.forEach(function (c) {
+      var far = c.start <= line && line <= c.end ? 0 : Math.min(Math.abs(line - c.start), Math.abs(line - c.end));
+      if (c.path === path && far < least) { best = c; least = far; }
+    });
+    return best;
   }
 
   // An edit whose part the pull request has changed since it was made (`their`: what that part is now, if it can
-  // be told). Either the pull request now has the edit, and nothing is left to do (item.applied); or the edit is
+  // be told, and is on this page; `beside`: where its card goes otherwise; `gone`: no page has anything like the
+  // part any more). Either the pull request now has the edit, and nothing is left to do (item.applied); or the edit is
   // merged into the part as it is now (merge.js), which goes cleanly or leaves conflicts to settle (item.merge).
   var MERGEABLE = 0.5;  // the share of words a block must have in common with what an edit was made on, to be the same part
-  function displaced(item, their, beside, copies) {
+  function displaced(item, their, beside, gone) {
     item.conflict = true;
     var M = window.arenaReviewMerge;
     if (item.kind !== "suggestion" || item.replacement == null || !M) return their || beside;
@@ -1415,17 +1466,13 @@
     if (theirs === null) {
       // No part of the page resembles what the edit was made on. If the edit's own text is in the file, once, the
       // pull request has it; if the edit removed the part, it is removed.
-      var lines = masters[item.path], madeLines = newLines(made), at = [];
+      var madeLines = newLines(made);
       if (!madeLines.length) {
-        if (!copies && !beside) { item.conflict = false; item.applied = true; }
+        if (gone) { item.conflict = false; item.applied = true; }
         return beside;
       }
       if (made.replace(/\s/g, "").length < 20) return beside;  // (too little to know it by)
-      for (var j = 0; j + madeLines.length <= lines.length && at.length < 2; j++) {
-        var k = 0;
-        while (k < madeLines.length && lines[j + k] === madeLines[k]) k++;
-        if (k === madeLines.length) at.push(j + 1);
-      }
+      var at = copiesOf(madeLines, masters[item.path]);
       if (at.length === 1) { item.conflict = false; item.applied = true; return cellAt(item.path, at[0]) || beside; }
       return beside;
     }
@@ -1452,25 +1499,6 @@
     draft.submittedAt = null;
     saveDraft();
     renderCards();
-  }
-
-  // For an edit whose text the PR has changed: the block on this page whose source shares most words with it
-  function words(text) { return (text.toLowerCase().match(/[a-z0-9_]+/g) || []); }
-  function nearestCell(item, orig, scored) {
-    var lines = masters[item.path], mine = {}, best = null, bestScore = 0.3;
-    if (!lines) return null;
-    words(orig.join(" ")).forEach(function (w) { mine[w] = 1; });
-    var n = Object.keys(mine).length;
-    if (!n) return null;
-    cells.forEach(function (c) {
-      if (c.path !== item.path) return;
-      var theirs = {}, both = 0;
-      words(lines.slice(c.start - 1, c.end).join(" ")).forEach(function (w) { theirs[w] = 1; });
-      Object.keys(theirs).forEach(function (w) { if (mine[w]) both++; });
-      var score = both / (n + Object.keys(theirs).length - both);
-      if (score > bestScore) { best = c; bestScore = score; }
-    });
-    return scored ? best && { cell: best, score: bestScore } : best;
   }
 
   function renderCards() {
@@ -1657,15 +1685,7 @@
           .replace(/\s+/g, " ").slice(0, 80);
         a.appendChild(el("span", "rv-panel-snippet", text));
         a.addEventListener("click", function () {
-          var card = article && article.querySelector('[data-rv-item="' + item.id + '"]');
-          if (card) {
-            panelOpen = false;
-            renderBar();
-            card.scrollIntoView({ block: "center", behavior: "smooth" });
-            card.classList.add("rv-flash");
-            setTimeout(function () { card.classList.remove("rv-flash"); }, 1200);
-          }
-          else goToItsPage(item, a);
+          if (!showCard(item)) goToItsPage(item, a);
         });
         li.appendChild(a);
         list.appendChild(li);
@@ -1900,22 +1920,38 @@
     };
     return norm(new URL(url, location.href).pathname) === norm(location.pathname);
   }
+  function showCard(item) {
+    var card = article && article.querySelector('[data-rv-item="' + item.id + '"]');
+    if (!card) return false;
+    panelOpen = false;
+    renderBar();
+    card.scrollIntoView({ block: "center", behavior: "smooth" });
+    card.classList.add("rv-flash");
+    setTimeout(function () { card.classList.remove("rv-flash"); }, 1200);
+    return true;
+  }
   function goToItsPage(item, link) {
     if (link.classList.contains("rv-panel-going")) return;
     link.classList.add("rv-panel-going");
-    var gone = "Its text is no longer in the pull request: use Copy my edits to keep it, or Discard all to drop it.";
-    fetch(basePath + "/api/review/where/?" + new URLSearchParams({ path: item.path, start: item.start }), { credentials: "same-origin" })
-      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, said: d }; }); })
-      .then(function (res) {
-        link.classList.remove("rv-panel-going");
-        if (!res.ok || !res.said.url) { toast("No page of this preview shows that " + (item.kind === "suggestion" ? "edit" : "comment") + " now. " + gone); return; }
-        if (samePage(res.said.url)) { toast("This is the page that " + (item.kind === "suggestion" ? "edit" : "comment") + " was made on, and its place isn't here any more. " + gone); return; }
-        location.assign(res.said.url + "#rv-item=" + encodeURIComponent(item.id));
-      })
-      .catch(function () {
-        link.classList.remove("rv-panel-going");
-        toast("Couldn't find which page that is on. Try again in a moment.");
-      });
+    askWhere(item).then(function (said) {
+      link.classList.remove("rv-panel-going");
+      if (said.none) {
+        toast("No page of this preview is built from " + fileName(item.path) + " any more, so that " +
+          (item.kind === "suggestion" ? "edit" : "comment") + " can't be shown. Use Copy my edits to keep it, or Discard all to drop it.");
+        return;
+      }
+      var to = said.url + "#rv-item=" + encodeURIComponent(item.id);
+      if (!samePage(said.url)) { location.assign(to); return; }
+      // It is on this page after all: the answer places it, or this page is older than the preview, and is loaded again
+      placed[placeKey(item)] = said;
+      renderCards();
+      if (showCard(item)) return;
+      history.replaceState(null, "", to);
+      location.reload();
+    }).catch(function () {
+      link.classList.remove("rv-panel-going");
+      toast("Couldn't find which page that is on. Try again in a moment.");
+    });
   }
   var arriving = null;  // the item this page was opened for, until its card is there to scroll to
   (function () {
