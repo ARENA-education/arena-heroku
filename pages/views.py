@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 import zipfile
+from itertools import groupby
 from pathlib import Path
 
 import markdown as md
@@ -21,6 +22,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
+from markdown.preprocessors import Preprocessor
 from openai import OpenAI
 
 from .build_info import get_build_info
@@ -51,7 +53,7 @@ SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
 
 # Bump this string whenever _render_markdown logic changes so that cached
 # entries from a previous code version are automatically invalidated.
-_RENDER_VERSION = "2026-12-23-v8-output-that-wraps"
+_RENDER_VERSION = "2026-12-25-v13-code-in-lists-and-quotes"
 
 # Render cache: sha256(version + raw_text) -> parsed subsections list. Bounded:
 # every edit to a page (and every PR preview) adds a new key, and nothing else
@@ -210,12 +212,124 @@ class _ListInterruptsParagraph(BlockProcessor):
         blocks[:0] = [block[:start].rstrip("\n"), block[start:]]
 
 
+class _InQuotesToo(Preprocessor):
+    """A preprocessor whose `edit` runs on the text of each block quote first (it is Markdown of its own), then on the page."""
+
+    QUOTE = re.compile(r"^( {0,3})> ?")
+
+    def run(self, lines):
+        out = []
+        for quoted, group in groupby(lines, key=lambda line: bool(self.QUOTE.match(line))):
+            group = list(group)
+            if quoted:
+                marker = self.QUOTE.match(group[0]).group(1) + "> "
+                group = [marker + line for line in self.run([self.QUOTE.sub("", line) for line in group])]
+            out += group
+        return self.edit(out)
+
+
+class _NestedFences(_InQuotesToo):
+    """
+    Show a fenced block inside a list or a block quote as code, like GitHub, Jupyter and VS Code.
+
+    Python-Markdown finds a fence only at the start of a line. So this hands it each such block without what
+    stands in front of it, and puts the placeholder that comes back where the block was.
+    """
+
+    BLOCK = re.compile(r"^( *)(`{3,}|~{3,})[^`\n]*\n(?:.*\n)*? *\2 *$", re.MULTILINE)
+
+    def edit(self, lines):
+        def stash(m):
+            block = re.sub(rf"^ {{1,{len(m[1])}}}", "", m[0], flags=re.MULTILINE) if m[1] else m[0]
+            stashed = "\n".join(self.md.preprocessors["fenced_code_block"].run(block.split("\n"))).strip("\n")
+            if stashed == block:
+                return m[0]
+            if m[1]:
+                return m[1] + stashed  # no blank lines around it: they'd space out the list
+            return f"\n{stashed}" + "\n" * (m.end() < len(m.string))
+
+        return self.BLOCK.sub(stash, "\n".join(lines)).split("\n")
+
+
+class _CommonMarkListIndent(_InQuotesToo):
+    """
+    Nest lists the way CommonMark does, by re-indenting them to 4 spaces per level.
+
+    CommonMark (GitHub, Jupyter, VS Code) nests a line under a list item when it is
+    indented to the item's text: 2 spaces under "- a", 3 under "1. a". Python-Markdown
+    needs 4 per level, so it flattens such lists and drops an item's indented
+    paragraphs out of the list. This moves the nested items, and the blocks that start
+    inside an item after a blank line, to 4 spaces per level. An item's own wrapped
+    lines and text outside lists are left as they are; fences and raw HTML are already
+    stashed when this runs.
+    """
+
+    ITEM = re.compile(r"^ *([*+-]|\d+\.)( +|$)")
+    # Headings, thematic breaks and setext underlines end a list
+    BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|([*_-])(?: *\1){2,} *$|=+ *$|-+ *$)")
+
+    def edit(self, lines):
+        out = []
+        items = []  # open items, outermost first: (content column, its new content column)
+        shift = None  # how far the lines of the current block inside an item move
+        chunk_col = None  # where the current blank-line-separated chunk starts, if 4+ spaces in
+        prev_blank = True
+
+        for line in lines:
+            if not line.strip():
+                shift, prev_blank = None, True
+                out.append(line)
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            item = self.ITEM.match(line)
+            if item and indent >= (items[-1][0] if items else 0) + 4:
+                item = None  # indented code (or a wrapped line), not a list item
+            if self.BREAK.match(line):
+                items, shift = [], None
+            elif item:
+                while items and indent < items[-1][0]:
+                    items.pop()
+                marker, gap = item.group(1), len(item.group(2))
+                width = len(marker) + (gap if 1 <= gap <= 4 else 1)  # 5+ spaces: the text is indented code
+                base = items[-1][1] if items else 0
+                if items:  # a top-level item may keep its indent: anything under 4 works
+                    line = " " * base + line[indent:]
+                items.append((indent + width, base + 4))
+                shift = None  # the item's wrapped lines need no indent
+            elif shift is not None:
+                line = " " * max(0, indent + shift) + line[indent:]  # the rest of a block inside an item
+            elif not prev_blank:
+                pass  # a wrapped line of an item, which needs no indent
+            elif items and indent >= items[0][0]:  # a block inside an item, after a blank line
+                while indent < items[-1][0]:
+                    items.pop()
+                shift = items[-1][1] - items[-1][0]
+                line = " " * (indent + shift) + line[indent:]
+            else:
+                items = []  # unindented text after a blank line ends the list
+            col = len(line) - len(line.lstrip(" "))
+            if item and chunk_col is not None and col < chunk_col:
+                # Python-Markdown reads a chunk that starts 4+ spaces in as the previous item's
+                # content, so an item less indented than that must start a new chunk
+                out.append("")
+                prev_blank = True
+            if prev_blank:
+                chunk_col = col if col >= 4 else None
+            out.append(line)
+            prev_blank = False
+        return out
+
+
 class _CommonMarkListsExtension(Extension):
     def extendMarkdown(self, md_instance):
         # Priority 11: just above "paragraph" (10), below every other block processor
         md_instance.parser.blockprocessors.register(
             _ListInterruptsParagraph(md_instance.parser), "list_interrupts_paragraph", 11
         )
+        # Priority 22: after the fences at the start of a line (25), so that what is inside them stays as it is
+        md_instance.preprocessors.register(_NestedFences(md_instance), "nested_fences", 22)
+        # Priority 15: after fenced code (25) and raw HTML (20) are stashed
+        md_instance.preprocessors.register(_CommonMarkListIndent(md_instance), "commonmark_list_indent", 15)
 
 
 def _protect_latex(text: str) -> tuple[str, dict]:
@@ -346,7 +460,7 @@ def _preprocess_details_blocks(text: str) -> tuple[str, dict]:
         # headers inside <details> shouldn't appear in the page-level TOC)
         rendered_content = md.markdown(
             content,
-            extensions=["codehilite", "fenced_code", "tables", "md_in_html", _CommonMarkListsExtension()],
+            extensions=["codehilite", "fenced_code", "tables", "md_in_html", "sane_lists", _CommonMarkListsExtension()],
             extension_configs={
                 "codehilite": {
                     "css_class": "codehilite",
@@ -366,7 +480,9 @@ def _preprocess_details_blocks(text: str) -> tuple[str, dict]:
 
     pieces, last = [], 0
     for start, end in _top_level_details_spans(text):
-        pieces += [text[last:start], render_block(text[start:end])]
+        indent = re.search(r"^ *\Z", text[:start], re.MULTILINE)  # of a dropdown in a list: its text has it too
+        block = re.sub(rf"^ {{1,{len(indent[0])}}}", "", text[start:end], flags=re.MULTILINE) if indent and indent[0] else text[start:end]
+        pieces += [text[last:start], render_block(block)]
         last = end
     pieces.append(text[last:])
     return "".join(pieces), placeholders
@@ -402,6 +518,7 @@ def _render_markdown(text: str) -> str:
             "tables",
             "toc",
             "md_in_html",
+            "sane_lists",
             _CommonMarkListsExtension(),
         ],
         extension_configs={
