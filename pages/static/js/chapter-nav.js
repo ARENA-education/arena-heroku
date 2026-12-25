@@ -38,7 +38,6 @@
     let subsectionList = null;
     let tocContainer = null;
     let tocList = null;
-    let statusBanner = null;
     let pager = null;
     let sidebar = null;
     let sidebarToggle = null;
@@ -55,7 +54,6 @@
         subsectionList = document.getElementById('subsection-list');
         tocContainer = document.getElementById('sidebar-toc');
         tocList = document.getElementById('toc-list');
-        statusBanner = document.getElementById('status-banner');
         pager = document.getElementById('subsection-pager');
 
         if (!contentArea) {
@@ -503,9 +501,6 @@
      * Render a section
      */
     function renderSection(data, subsection) {
-        // Update status banner
-        updateStatusBanner(data.section);
-
         // Update right sidebar context selection
         if (window.rightSidebarSelectSection) {
             window.rightSidebarSelectSection(currentSectionId);
@@ -518,50 +513,6 @@
             renderSubsection(subsection);
         } else {
             contentArea.innerHTML = '<p>No content available.</p>';
-        }
-    }
-
-    /**
-     * Update the status banner based on section status
-     */
-    function updateStatusBanner(section) {
-        if (!statusBanner) return;
-
-        const status = section?.status;
-        
-        // Only show status banner if status exists
-        if (!status) {
-            statusBanner.style.display = 'none';
-            return;
-        }
-
-        const isComplete = status === "All exercises complete and verified";
-
-        statusBanner.style.display = 'flex';
-        
-        if (isComplete) {
-            statusBanner.className = 'status-banner status-banner-complete';
-            statusBanner.innerHTML = `
-                <svg class="status-banner-icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="9 11 12 14 22 4"></polyline>
-                    <path d="m21 12c0 4.97-4.03 9-9 9s-9-4.03-9-9 4.03-9 9-9c.84 0 1.65.12 2.42.34"></path>
-                </svg>
-                <div class="status-banner-content">
-                    <strong>Exercise Status:</strong> ${escapeHtml(status)}
-                </div>
-            `;
-        } else {
-            statusBanner.className = 'status-banner';
-            statusBanner.innerHTML = `
-                <svg class="status-banner-icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="12" cy="12" r="10"></circle>
-                    <line x1="12" y1="8" x2="12" y2="12"></line>
-                    <line x1="12" y1="16" x2="12.01" y2="16"></line>
-                </svg>
-                <div class="status-banner-content">
-                    <strong>Exercise Status:</strong> ${escapeHtml(status)}
-                </div>
-            `;
         }
     }
 
@@ -820,11 +771,6 @@
     function showLoading() {
         if (!contentArea) return;
         
-        // Hide status banner during loading
-        if (statusBanner) {
-            statusBanner.style.display = 'none';
-        }
-
         // Hide the pager too, so it doesn't linger pointing at the old section
         if (pager) {
             pager.hidden = true;
