@@ -4,11 +4,11 @@ import json
 import os
 import re
 import tempfile
-import zipfile
 import zlib
 from pathlib import Path
 from unittest import mock
 
+from django.contrib.staticfiles import finders
 from django.http import Http404
 from django.test import SimpleTestCase, override_settings
 
@@ -430,10 +430,9 @@ class JsonApiInputTests(SimpleTestCase):
         return self.client.post(url, data=body, content_type="application/json")
 
     def test_non_object_bodies(self):
-        for url in ("/api/chat/", "/api/download-papers/"):
-            for body in ("[]", '"x"', "1", "null", "{"):
-                with self.subTest(url=url, body=body):
-                    self.assertEqual(self.post(url, body).status_code, 400)
+        for body in ("[]", '"x"', "1", "null", "{"):
+            with self.subTest(body=body):
+                self.assertEqual(self.post("/api/chat/", body).status_code, 400)
 
     @mock.patch.object(views, "OpenAI", side_effect=AssertionError("must not call OpenAI"))
     def test_chat_rejects_malformed_messages(self, _):
@@ -493,19 +492,27 @@ class JsonApiInputTests(SimpleTestCase):
         self.assertEqual(resp.json(), {"error": "You exceeded your current quota"})
         self.assertIn("RuntimeError: You exceeded", logs.output[0])
 
-    def test_download_papers_bad_section_ids(self):
-        for ids in ("01_transformers", [["x"]], [{"a": 1}]):
-            with self.subTest(ids=ids):
-                self.assertEqual(self.post("/api/download-papers/", json.dumps({"section_ids": ids})).status_code, 400)
 
-
-class PapersWiringTests(SimpleTestCase):
+class PapersTests(SimpleTestCase):
     def test_every_local_paper_file_exists(self):
         for section_id, papers in views.SECTION_PAPERS.items():
             for paper in papers:
                 if "local" in paper:
                     with self.subTest(section=section_id, paper=paper["local"]):
-                        self.assertTrue((views.PAPERS_DIR / paper["local"]).is_file())
+                        self.assertIsNotNone(finders.find(f"papers/{paper['local']}"))
+
+    @override_settings(STORAGES=PLAIN_STATIC)
+    def test_the_page_tells_the_browser_where_each_paper_is(self):
+        papers = {"a": [{"arxiv": "1706.03762", "title": "Attention: Is All You Need?"}, {"local": "petri_blog_post.txt", "title": "Petri (blog post)"}]}
+        with mock.patch.dict(views.SECTION_PAPERS, papers, clear=True):
+            sections = json.loads(views._chapter_json("ch", {"title": "T", "sections": [{"id": "a"}, {"id": "b"}]}))["sections"]
+        self.assertEqual(sections, [
+            {"id": "a", "papers": [
+                {"name": "Attention Is All You Need [1706.03762].pdf", "url": "https://arxiv.org/pdf/1706.03762"},
+                {"name": "Petri (blog post).txt", "url": "/static/papers/petri_blog_post.txt"},
+            ]},
+            {"id": "b", "papers": []},
+        ])
 
 
 
@@ -1093,11 +1100,3 @@ class CoursePageTests(SimpleTestCase):
     def test_a_chapter_of_one_section(self):
         with mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch5", "section_count": 1, **CHAPTER}]):
             self.assertContains(self.client.get("/"), ">1 section</span>")
-
-
-class PapersLeftOutTests(SimpleTestCase):
-    def test_a_paper_that_cant_be_fetched_is_named_in_the_zip(self):
-        with mock.patch.object(views, "_fetch_arxiv_pdf", side_effect=OSError("arXiv is down")):
-            resp = self.client.post("/api/download-papers/", json.dumps({"section_ids": ["12_function_vectors"]}), content_type="application/json")
-        names = zipfile.ZipFile(io.BytesIO(resp.getvalue())).namelist()
-        self.assertEqual(names, ["NOT INCLUDED - Function Vectors in Large Language Models.txt"])
