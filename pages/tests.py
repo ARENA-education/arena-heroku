@@ -869,6 +869,18 @@ class SystemRequirementsPageTests(SimpleTestCase):
             self.assertIn(cell, html)
         self.assertNotIn("🟧", html.split("<tbody", 1)[1])
 
+    def test_prerequisites_are_links_with_the_helpful_ones_in_brackets(self):
+        first, second, *_ = self._numbers()
+        cells = {**dict.fromkeys(("gpu", "runtime_gpu", "runtime_cpu", "download", "ram", "keys", "colab"), "x"), "levels": {}}
+        day = lambda *prereqs: {"cells": cells, "requirements": {"prereqs": [
+            {"day": d, "needed": needed, "for": "x"} for d, needed in prereqs]}}
+        cell = lambda days: re.sub(r"\s+", " ", self._table(days).split('<td class="sysreq-day">')[1].split("</td>")[1].split("<td>")[1]).strip()
+        urls = {str(s.get("number")): s["id"] for s in CHAPTER["sections"]}
+        link = lambda d: f'<a href="/ch0/{urls[d]}/">{d}</a>'
+        self.assertEqual(cell({first: day((first, True), (second, False))}), f"{link(first)} ({link(second)})")
+        self.assertEqual(cell({first: day()}), "–")
+        self.assertEqual(cell({first: {"cells": cells, "requirements": {}}}), "?")
+
     def test_unmeasured_day_is_a_row_of_question_marks(self):
         day = {"cells": {**dict.fromkeys(("gpu", "runtime_gpu", "runtime_cpu", "download", "ram", "keys", "colab"), "?"),
                          "gpu_text": "?", "colab_text": "?", "download_text": "?", "keys_short": "?", "ram": "?",
