@@ -50,7 +50,7 @@ SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
 
 # Bump this string whenever _render_markdown logic changes so that cached
 # entries from a previous code version are automatically invalidated.
-_RENDER_VERSION = "2026-12-25-v15-lazy-embedded-pages"
+_RENDER_VERSION = "2026-12-25-v16-code-in-lists"
 
 # Render cache: sha256(version + raw_text) -> parsed subsections list. Bounded:
 # every edit to a page (and every PR preview) adds a new key, and nothing else
@@ -220,6 +220,25 @@ class _ListInterruptsParagraph(BlockProcessor):
         blocks[:0] = [block[:start].rstrip("\n"), block[start:]]
 
 
+class _FencesInLists(Preprocessor):
+    """
+    Show a fenced block that is indented under a list item as code, like GitHub, Jupyter and VS Code.
+
+    Python-Markdown finds a fence only at the start of a line. So this hands it each indented block without the
+    indent, and puts the placeholder that comes back where the block was: it stays in its list item.
+    """
+
+    BLOCK = re.compile(r"^( +)(`{3,}|~{3,})[^`\n]*\n(?:.*\n)*? *\2 *$", re.MULTILINE)
+
+    def run(self, lines):
+        def stash(m):
+            block = re.sub(rf"^ {{1,{len(m[1])}}}", "", m[0], flags=re.MULTILINE)
+            stashed = "\n".join(self.md.preprocessors["fenced_code_block"].run(block.split("\n"))).strip("\n")
+            return m[0] if stashed == block else m[1] + stashed
+
+        return self.BLOCK.sub(stash, "\n".join(lines)).split("\n")
+
+
 class _CommonMarkListIndent(Preprocessor):
     """
     Nest lists the way CommonMark does, by re-indenting them to 4 spaces per level.
@@ -229,8 +248,8 @@ class _CommonMarkListIndent(Preprocessor):
     needs 4 per level, so it flattens such lists and drops an item's indented
     paragraphs out of the list. This moves the nested items, and the blocks that start
     inside an item after a blank line, to 4 spaces per level. An item's own wrapped
-    lines, text outside lists, and indented fences (and the rest of their list) are
-    left as they are; unindented fences and raw HTML are already stashed when this runs.
+    lines, text outside lists, and fences in block quotes (and the rest of their list) are
+    left as they are; other fences and raw HTML are already stashed when this runs.
     """
 
     ITEM = re.compile(r"^ *([*+-]|\d+\.)( +|$)")
@@ -260,7 +279,7 @@ class _CommonMarkListIndent(Preprocessor):
 
         for line in lines:
             if in_fence or self.FENCE.match(line):
-                # An indented fence, which Python-Markdown doesn't parse as code in a list
+                # A fence in a block quote, which Python-Markdown doesn't parse as code
                 # anyway: leave it, and what follows it, as it is
                 in_fence = in_fence != bool(self.FENCE.match(line))
                 items, shift, chunk_col, prev_blank = [], None, None, False
@@ -316,6 +335,8 @@ class _CommonMarkListsExtension(Extension):
         md_instance.parser.blockprocessors.register(
             _ListInterruptsParagraph(md_instance.parser), "list_interrupts_paragraph", 11
         )
+        # Priority 22: after the fences at the start of a line (25), so that what is inside them stays as it is
+        md_instance.preprocessors.register(_FencesInLists(md_instance), "fences_in_lists", 22)
         # Priority 15: after fenced code (25) and raw HTML (20) are stashed
         md_instance.preprocessors.register(_CommonMarkListIndent(md_instance), "commonmark_list_indent", 15)
 
@@ -511,7 +532,9 @@ def _preprocess_details_blocks(text: str) -> tuple[str, dict]:
 
     pieces, last = [], 0
     for start, end in _top_level_details_spans(text):
-        pieces += [text[last:start], render_block(text[start:end])]
+        indent = re.search(r"^ *\Z", text[:start], re.MULTILINE)  # of a dropdown in a list: its text has it too
+        block = re.sub(rf"^ {{1,{len(indent[0])}}}", "", text[start:end], flags=re.MULTILINE) if indent and indent[0] else text[start:end]
+        pieces += [text[last:start], render_block(block)]
         last = end
     pieces.append(text[last:])
     return "".join(pieces), placeholders
