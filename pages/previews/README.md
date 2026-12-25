@@ -284,12 +284,13 @@ On a preview page (`static/previews/js/review.js`):
 - A review is of the whole pull request, so the Review panel lists its
   comments and edits on every page of the preview. One that is on this page
   is scrolled to when clicked. One that is on another page is marked ↗, and a
-  click goes to that page, to the edit itself: the site says which page shows
-  those lines of the master (`/api/review/where/`, `preview.page_of`, read
-  from the pages' source maps), and the page it opens scrolls to the card
-  named in its address (`#rv-item=<id>`, `arrive` in review.js). If the lines
-  are in no block any more (the pull request moved on), it is the page of the
-  nearest block of that file.
+  click goes to that page, to the edit itself: the site says which page and
+  block it belongs to (`/api/review/where/`, `preview.page_of`, read from the
+  pages' source maps), and the page it opens scrolls to the card named in its
+  address (`#rv-item=<id>`, `arrive` in review.js). The block is looked for by
+  its hash and text, so a push to the pull request doesn't lose it: unchanged
+  wherever it moved to, or else the block most like it, or else the nearest to
+  its old lines. Its card is always shown there, to settle a conflict on.
 - **Download as .patch**, in the Review panel and on the confirmation page,
   gives the review's edits as a patch file against the pull request's head
   (`review.patch`): apply it on the PR's branch with `git apply`. It holds
@@ -422,7 +423,12 @@ didn't change the same lines. In prose, where a paragraph is one line, the same
 is tried on words before giving up, and taken only if the two changes are at
 least three words apart: two rewordings that touch are for a person to read.
 Which part an edit's part has become is the block that shares at least half its
-words with it (`placeItem` in `review.js`); nothing a page works out about an
+words with it (`placeItem` in `review.js`). A page has only its own subsection's
+blocks, so when an edit's part isn't in the file as it was, or is there more than
+once, the site is asked, which has them all (`preview.page_of`): an edit is never
+put on a block of the page you are on because its own isn't there. Two blocks
+with the same lines (exercises' difficulty boxes) that have both moved can't be
+told apart: the edit goes to the nearer one as a conflict, to confirm; nothing a page works out about an
 edit this way is written to the draft until the reviewer acts on it.
 
 ### Credentials: a GitHub App, used once per review
