@@ -1,15 +1,18 @@
 """An audit on your own machine (audit.py): a checkout's master files, read as the preview's edits and written by it."""
 
+import io
 import json
 import os
 import random
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import yaml
@@ -529,16 +532,57 @@ class ToolTests(SimpleTestCase):
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
+    def test_an_audit_that_just_ended_leaves_its_port_free(self):
+        with socket.create_server(("127.0.0.1", 0)) as site:
+            port = site.getsockname()[1]
+            self.assertNotEqual(self.tool.free_port(port), port, "another audit's site is there")
+            tab = socket.create_connection(("127.0.0.1", port))
+            site.accept()[0].close()  # the site ends first, as when it is stopped
+        tab.close()
+        self.assertEqual(self.tool.free_port(port), port, "the comments kept in the browser are of this address")
+
     def test_the_days_a_pull_request_changes(self):
         ids, shared = self.tool.sections_changed(self.repo, self.base, self.head)
         self.assertEqual(ids, ["0.1"])
         self.assertTrue(shared, "it changes the list of days too")
+
+    def test_a_module_in_the_checkout_isnt_taken_for_one_the_tool_needs(self):
+        self.write("yaml.py", "raise ImportError('not the module, a file of the same name')")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)  # (where git runs an alias)
+        with mock.patch.object(self.tool, "NEEDS", ("yaml",)):
+            self.assertTrue(self.tool.has_all(sys.executable))
+        self.test_a_list_both_sides_added_a_day_to_keeps_both()
 
     def test_a_list_both_sides_added_a_day_to_keeps_both(self):
         path = "infrastructure/core/system_requirements.yaml"
         data, note = self.tool.merged(self.repo, path, self.head, self.base, self.main, sys.executable)
         self.assertEqual(sorted(yaml.safe_load(data)["days"]), ["0.1", "0.2", "0.3"])
         self.assertIn("both sides kept", note)
+
+    def test_a_pull_requests_build_scripts_are_used_only_if_asked_for(self):
+        self.write("infrastructure/core/README.md", "not a script")
+        pr = {"pr": 7, "head": self.commit("no script"), "base": self.base, "main": self.main}
+        self.tool.check_build_scripts(self.repo, pr)  # (doesn't stop)
+        for path in ("infrastructure/core/yaml.py", "infrastructure/core/conversion/cell.py"):
+            self.write(path, "print('the pull request's')")
+        pr["head"] = self.commit("scripts of its own")
+        with mock.patch.object(sys, "stderr", io.StringIO()) as said, self.assertRaises(SystemExit):
+            self.tool.check_build_scripts(self.repo, pr)
+        for text in ("core/yaml.py", "core/conversion/cell.py", " 7 --unsafe"):
+            self.assertIn(text, said.getvalue())
+        self.assertNotIn("README", said.getvalue())
+        for unsafe in (False, True):
+            built_with = []
+
+            def convert(tree, *_):
+                built_with.extend(path.name for path in (tree / "infrastructure/core").rglob("*.py"))
+                return [], {}
+
+            with tempfile.TemporaryDirectory() as into, mock.patch.object(self.tool, "say"), mock.patch.object(sys, "stderr"), \
+                 mock.patch.object(self.tool, "convert", convert), self.assertRaises(SystemExit):
+                self.tool.build(self.repo, pr, sys.executable, SimpleNamespace(all=False, section=None, unsafe=unsafe), Path(into))
+            self.assertEqual(sorted(built_with), ["cell.py", "yaml.py"] if unsafe else [])
 
     def test_the_pull_requests_commit_is_the_one_git_audit_pr_noted(self):
         args = mock.Mock(pr=7, head=None)
@@ -554,3 +598,111 @@ class ToolTests(SimpleTestCase):
             self.tool.export(self.repo, self.base, Path(out))
             self.assertEqual((Path(out) / MASTER).read_text().split("\n"), HEAD)
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class AliasTests(SimpleTestCase):
+    """`git audit-pr` and `git audit-done` themselves, in a checkout made here, with a stand-in for gh and no site."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        gh = self.home / "bin" / "gh"
+        gh.parent.mkdir()
+        gh.write_text('#!/bin/sh\ncase $2 in view) echo "pr-$3";; checkout) git checkout -q "pr-$3" && git merge -q --ff-only "origin/pr-$3";; esac\n')
+        gh.chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{gh.parent}:{os.environ['PATH']}", "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": str(self.home / "gitconfig")}
+        tool, self.repo = _tool(), self.home / "co"
+        for name, value in (("user.name", "t"), ("user.email", "t@example.invalid"), ("alias.audit-pr", tool.AUDIT_PR),
+                            ("alias.audit-done", tool.AUDIT_DONE), ("arena.website", str(self.home / "no-site"))):
+            self.git("config", "--global", name, value, cwd=self.home)
+        self.git("init", "-q", "-b", "main", str(self.home / "github"), cwd=self.home)
+        self.commit("main.py", cwd=self.home / "github")
+        for pr in ("pr-1", "pr-2"):
+            self.git("checkout", "-q", "-b", pr, "main", cwd=self.home / "github")
+            self.commit(pr + ".py", cwd=self.home / "github")
+        self.git("clone", "-q", "-b", "main", str(self.home / "github"), str(self.repo), cwd=self.home)
+
+    def git(self, *args, cwd=None, fails=False):
+        done = subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode != 0, fails, done.stdout + done.stderr)
+        return done.stdout.strip()
+
+    def commit(self, name, cwd=None, end=""):
+        ((cwd or self.repo) / name).write_text(f"{name}\n" * 9 + end)
+        self.git("add", "-A", cwd=cwd)
+        self.git("commit", "-q", "-m", name, cwd=cwd)
+        return self.git("rev-parse", "HEAD", cwd=cwd)
+
+    def test_an_audit_and_its_end(self):
+        self.git("audit-pr", "1")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "origin/main"))
+        self.assertEqual(self.git("status", "--porcelain"), "A pr-1.py", "what the pull request changes, unstaged")
+        self.assertIn("already auditing", self.git("audit-pr", "1"))
+        self.git("audit-done")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "origin/pr-1"))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_its_options_are_the_tools(self):
+        tool = self.home / "site/pages/previews/tools/audit-preview"
+        tool.parent.mkdir(parents=True)
+        tool.write_text('#!/bin/sh\necho "options: $*"\n')
+        tool.chmod(0o755)
+        self.git("config", "--global", "arena.website", str(self.home / "site"))
+        self.assertIn("options: start --pr 1 --unsafe", self.git("audit-pr", "1", "--unsafe"))
+
+    def test_audit_done_leaves_a_branch_that_isnt_audited_as_it_is(self):
+        self.git("checkout", "-q", "-b", "mine", "--track", "origin/main")
+        mine = self.commit("work.py")  # (not pushed)
+        self.git("audit-done", fails=True)
+        self.assertEqual(self.git("rev-parse", "HEAD"), mine)
+        self.git("update-ref", "refs/audit/mine", "HEAD~1")  # (an audit that was ended in another way, and work since)
+        self.git("audit-done", fails=True)
+        self.assertEqual(self.git("rev-parse", "HEAD"), mine)
+
+    def test_a_commit_made_in_the_middle_of_an_audit(self):
+        self.git("audit-pr", "1")
+        self.commit("work.py")
+        self.git("audit-done")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "origin/pr-1"))
+        self.assertEqual(self.git("status", "--porcelain"), "?? work.py", "its text is still here")
+
+    def test_a_second_audit_waits_for_the_end_of_the_first(self):
+        self.git("audit-pr", "1")
+        self.assertIn("audit-done first", self.git("audit-pr", "2", fails=True))
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), "pr-1", "its changes haven't come along to pr-2")
+        self.git("reset", "-q", "--hard", "origin/pr-1")  # (ended by hand: the note of it is still there)
+        self.git("audit-pr", "2")
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), "pr-2")
+
+    def test_a_pull_request_from_a_forks_main(self):
+        gh = self.home / "bin" / "gh"
+        gh.write_text(gh.read_text().replace('echo "pr-$3"', "echo main"))  # (its branch has another name here than there)
+        self.git("audit-pr", "1")
+        self.git("audit-done")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.git("rev-parse", "origin/pr-1"))
+
+    def test_audited_again_after_a_push_to_the_file_with_your_edits(self):
+        self.git("audit-pr", "1")
+        file = self.repo / "pr-1.py"
+        file.write_text("my edit\n" + file.read_text())
+        self.git("checkout", "-q", "pr-1", cwd=self.home / "github")
+        pushed = self.commit("pr-1.py", cwd=self.home / "github", end="the author's line\n")
+        self.git("audit-done")
+        self.git("audit-pr", "1")
+        self.assertEqual(self.git("rev-parse", "refs/audit/pr-1"), pushed)
+        self.assertEqual(file.read_text().split("\n")[0::10], ["my edit", "the author's line"])
+
+    def test_a_branch_that_never_was_audited_isnt_being_audited(self):
+        self.git("branch", "-q", "--no-track", "pr-1", "origin/main")  # (made here, its commits pushed from elsewhere)
+        self.git("branch", "-q", "-u", "origin/pr-1", "pr-1")
+        self.git("checkout", "-q", "pr-1")
+        self.assertNotIn("already auditing", self.git("audit-pr", "1"))
+
+    def test_from_one_worktree_a_pull_request_that_is_checked_out_in_another(self):
+        self.git("worktree", "add", "-q", "-b", "mine", str(self.home / "a"), "origin/main")
+        self.git("worktree", "add", "-q", str(self.home / "b"), "pr-1")
+        self.assertIn("auditing there", self.git("audit-pr", "1", cwd=self.home / "a"))
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.home / "b"), "A pr-1.py")

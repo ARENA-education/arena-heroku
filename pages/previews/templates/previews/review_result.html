@@ -19,14 +19,18 @@
     <p class="review-eyebrow">Nothing was committed</p>
     <h1>{{ errors.0 }}</h1>
     {% if errors|length > 1 %}<ul class="review-errors">{% for e in errors|slice:"1:" %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+    {% elif done and not errors and summary and not posted %}
+    <p class="review-eyebrow">Done</p>
+    <h1>Posted your overall comment to pull request #{{ pr }}</h1>
+    {% if already %}<p class="review-lede">The comments on lines were there already, from an earlier submit, and weren't posted again.</p>{% endif %}
     {% elif done and not errors and already and not posted %}
     <p class="review-eyebrow">Already posted</p>
     <h1>{% if already == 1 %}This comment is{% else %}All {{ already }} of these comments are{% endif %} already on pull request #{{ pr }}</h1>
-    <p class="review-lede">The same text, on the same lines of the same commit, was posted there in the last day, so nothing was posted a second time.</p>
+    <p class="review-lede">The same text, on the same lines, was posted there before, so nothing was posted a second time.</p>
     {% elif done and not errors %}
     <p class="review-eyebrow">Done</p>
     <h1>Posted {{ posted }} comment{{ posted|pluralize }} to pull request #{{ pr }}</h1>
-    <p class="review-lede">They're on GitHub now, under your name, and they'll show on the preview too.{% if already %} {{ already }} more {{ already|pluralize:"was,were" }} there already, from an earlier submit, and {{ already|pluralize:"wasn't,weren't" }} posted again.{% endif %}</p>
+    <p class="review-lede">{{ posted|pluralize:"It's,They're" }} on GitHub now, under your name, and {{ posted|pluralize:"it'll,they'll" }} show on the preview too.{% if already %} {{ already }} more {{ already|pluralize:"was,were" }} there already, from an earlier submit, and {{ already|pluralize:"wasn't,weren't" }} posted again.{% endif %}</p>
     {% elif done and unfinished %}
     <p class="review-eyebrow">Nothing was posted</p>
     <h1>You have an unfinished review on pull request #{{ pr }}</h1>
@@ -38,18 +42,18 @@
     <ul class="review-errors">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
     <p class="review-lede">GitHub can answer with an error and post a review all the same, a little later. Look at the pull request before anything else.</p>
     <p class="review-lede">If comments are missing there, go back to the preview and submit again: a comment the pull request already has is never posted a second time, and yours are all still in your browser.</p>
-    {% elif done and not posted %}
+    {% elif done and not posted and not summary %}
     <p class="review-eyebrow">Nothing was posted</p>
     <h1>GitHub took none of your {{ total }} comment{{ total|pluralize }} on pull request #{{ pr }}</h1>
     <ul class="review-errors">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
     <p class="review-note">The usual cause is a push to the PR after you opened the preview: the lines moved. Reload the preview and try again.</p>
     {% elif done %}
     <p class="review-eyebrow">Partly posted</p>
-    <h1>Posted {{ posted }} of {{ total }} comment{{ total|pluralize }} to pull request #{{ pr }}</h1>
+    <h1>Posted {% if summary %}your overall comment and {% endif %}{{ posted }} of {{ total }} comment{{ total|pluralize }} to pull request #{{ pr }}</h1>
     <ul class="review-errors">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
     <p class="review-note">The usual cause is a push to the PR after you opened the preview: the lines moved. Reload the preview and try those again.</p>
     {% else %}
-    <p class="review-eyebrow">Nothing was posted</p>
+    <p class="review-eyebrow">{% if check %}Check the pull request{% else %}Nothing was posted{% endif %}</p>
     <h1>{{ error }}</h1>
     {% endif %}
     {% if report %}
@@ -62,7 +66,7 @@
             </button>
         </div>
         <pre id="review-report-text" class="review-report-text" tabindex="0">{{ report }}</pre>
-        <p class="review-note">{% if not done or not posted and not commit and not unfinished and not unsure %}Your comments and edits are still in your browser, on the preview: nothing is lost. {% endif %}If this looks like a fault in the site, copy this and send it with the message above, in the <code>#errata</code> channel on Slack or as an issue on GitHub.</p>
+        <p class="review-note">{% if not back_url %}Copy this before you leave the page. {% elif not done or not posted and not commit and not unfinished and not unsure %}Your comments and edits are still in your browser, on the preview: nothing is lost. {% endif %}If this looks like a fault in the site, copy this and send it with the message above, in the <code>#errata</code> channel on Slack or as an issue on GitHub.</p>
     </section>
     {% endif %}
     <div class="review-actions">

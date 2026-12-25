@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 from urllib.parse import unquote
 
 import requests
@@ -22,6 +23,8 @@ from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.cache import cache_control
 from django.views.decorators.http import require_GET
+
+from .. import github_cache
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +55,50 @@ def raw_url(pr: int, path: str) -> str:
         owner = os.environ.get("GH_OWNER", "ARENA-education")
         repo = os.environ.get("GH_REPO", "ARENA_materials")
         branch = os.environ.get("PR_PREVIEW_BRANCH", "pr-preview")
-        base = f"https://raw.githubusercontent.com/{owner}/{repo}/refs/heads/{branch}"
+        ref, there = _published(branch)
+        if there is not None and f"pr-{pr}" not in there:
+            raise Http404(f"No preview for PR #{pr}")
+        base = f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}"
     return f"{base.rstrip('/')}/pr-{pr}/{path}"
+
+
+_ASK_EVERY = 20  # seconds between two questions to GitHub about where the previews' branch is
+_branch: tuple[float, str, set[str] | None] = (0.0, "", None)  # when it was asked, and what it said (see _published)
+_branch_lock = threading.Lock()
+
+
+def _published(branch: str) -> tuple[str, set[str] | None]:
+    """
+    The commit the previews' branch is at, and the names of the previews in it.
+
+    GitHub's file server keeps each file of a branch for five minutes, each file by itself, so read by the branch's
+    name a new preview.json can come with a page as it was before. A commit's files never change. Without a token (60
+    questions an hour), or if GitHub doesn't say: the branch's name, and None.
+    """
+    global _branch
+    from . import review
+
+    # (while one request asks, the others go on with what was true 20 seconds ago)
+    if time.time() - _branch[0] >= _ASK_EVERY and _branch_lock.acquire(blocking=not _branch[1]):
+        try:
+            asked, was, names = _branch
+            if time.time() - asked >= _ASK_EVERY:
+                ref, repo = f"refs/heads/{branch}", f"/repos/{review.repo()}"
+                there = None
+                if os.environ.get("GH_TOKEN"):
+                    try:
+                        commit = review._github_get(f"{repo}/git/ref/heads/{branch}")["object"]["sha"]
+                        there = names if commit == was else {e["path"] for e in review._github_get(f"{repo}/git/trees/{commit}")["tree"]}
+                        ref = commit
+                    except (requests.RequestException, KeyError, TypeError) as e:
+                        logger.warning("Previews: GitHub didn't say where %s is: %s", branch, e)
+                if was and ref != was:  # (or the files of every build would stay in memory)
+                    for url in [u for u in list(github_cache._cache) if f"/{was}/pr-" in u]:
+                        github_cache.invalidate_cache(url)
+                _branch = (time.time(), ref, there)
+        finally:
+            _branch_lock.release()
+    return _branch[1:]
 
 
 def fetch_text(pr: int, path: str) -> str:
@@ -230,21 +275,39 @@ def fetch_content(md_path: str, preview: dict) -> str:
 def mark_changed_subsections(subsections: list[dict], section: dict, preview: dict | None) -> list[dict]:
     """
     In a PR preview, flag each subsection whose rendered HTML differs from
-    main's (`changed`), so the sidebar can tint it. Main's text gets the same
-    Colab-link rewrite first, so only the PR's own edits count. A section the
-    PR did not regenerate is unchanged throughout; a subsection main lacks is
-    changed. Returns copies: `subsections` may be the render cache's own list.
+    main's (`changed`), so the sidebar can tint it, and keep the links to the
+    course's other pages in the preview. Main's text gets the same Colab-link
+    rewrite and requirements card first, so only the PR's own edits count. A
+    section the PR did not regenerate is unchanged throughout; a subsection
+    main lacks is changed, and a part only main has is listed at the end, with
+    a note instead of its text. Returns copies: `subsections` may be the render
+    cache's own list.
     """
-    if preview is None or section.get("path") not in preview["pages"]:
+    if preview is None:
         return subsections
+
+    def shown(s: dict, **more) -> dict:
+        # (in the HTML: with other Markdown than main's, a page the PR leaves alone would be rendered again for each preview)
+        live, here = 'href="https://learn.arena.education/chapter', f'href="{preview["base_path"]}/chapter'
+        return {**s, **more, "html": s["html"].replace(live, here)}
+
+    if section.get("path") not in preview["pages"]:
+        return [shown(s) for s in subsections]
     site = _site()
     try:
-        main = site._parse_subsections(colab_links(site._fetch_content(section["path"]), preview))
+        text = colab_links(site._fetch_content(section["path"]), preview)
+        main = site._parse_subsections(site._inject_requirements(text, section.get("number")))
     except (Http404, requests.RequestException) as e:
         logger.warning("Preview: could not load main's '%s' to compare: %s", section["path"], e)
         main = []
     main_html = {s["id"]: comparable(s["html"]) for s in main}
-    return [{**s, "changed": main_html.get(s["id"]) != comparable(s["html"])} for s in subsections]
+    # Nothing else in a preview would say that a part is gone, and "diff vs main" can show it only if it is listed
+    ids = {s["id"] for s in subsections}
+    note = ("<p>Main has this part and this pull request doesn't: it was taken out, or its title was changed. "
+            "(<strong>diff vs main</strong> shows it.)</p>")
+    gone = [{**s, "title": f"{s['title']} (only on main)", "html": note, "headers": [], "changed": True}
+            for s in main if s["id"] not in ids]
+    return [shown(s, changed=main_html.get(s["id"]) != comparable(s["html"])) for s in subsections] + gone
 
 
 def strip_source_markers(html_text: str) -> str:
@@ -309,7 +372,13 @@ def _words(text: str) -> set[str]:
 ALIKE = 0.3  # the share of words two blocks must have in common for one to be taken for what the other became
 
 
-def page_of(preview: dict, master: str, line: int, digest: str | None = None, original: str | None = None) -> dict | None:
+def heading_above(lines: list[str], start: int) -> str:
+    """The heading that line `start` is under. Two exercises' difficulty boxes are the same text: it tells them apart."""
+    return next((l for l in reversed(lines[: start - 1]) if l.startswith("##")), "")
+
+
+def page_of(preview: dict, master: str, line: int, digest: str | None = None, original: str | None = None,
+            under: str | None = None) -> dict | None:
     """
     Where in a preview an edit or comment of a review belongs: {"url", "title", "exact", "start", "end", "by",
     "score"}, or None if no page of the preview is built from that master file. A page of a day is one of its
@@ -318,7 +387,8 @@ def page_of(preview: dict, master: str, line: int, digest: str | None = None, or
 
     `line` is where its block started when it was made, `digest` that block's hash and `original` its text (what
     review.js keeps in a draft). The pull request can have been pushed to since, so the block is looked for by what
-    it was, and by its line only when that fails. `by` says how it was found:
+    it was, and by its line only when that fails; if it is one of several copies, under the heading it was `under`,
+    unless that is gone. `by` says how it was found:
       same  the block is there, unchanged: on that line, or once elsewhere ("exact" is then true)
       like  it was changed, or there are several copies of it: the block that shares most words with it ("score"),
             the nearest one if several do equally
@@ -362,6 +432,9 @@ def page_of(preview: dict, master: str, line: int, digest: str | None = None, or
         exact = by == "same" or (by == "near" and distance(block) == 0)
         return {**block[3], "exact": exact, "start": block[0], "end": block[1], "by": by, "score": round(score, 3)}
 
+    lines = fetch_text(preview["pr"], master).splitlines() if under else []
+    if under in lines:
+        blocks = [b for b in blocks if heading_above(lines, b[0]) == under]
     same = [b for b in blocks if digest and b[2] == digest]
     here = next((b for b in same if b[0] == line), None)
     if here or len(same) == 1:
@@ -405,4 +478,6 @@ def preview_index(request, pr: int):
                 changed.append({"chapter": chapter, "section": section})
     context = site._get_context_base(preview, request)
     context["changed_sections"] = changed
+    placed = {c["section"]["path"] for c in changed}
+    context["unplaced"] = [page.rsplit("/", 1)[-1] for page in preview["pages"] if page not in placed]
     return render(request, "previews/preview_index.html", context)

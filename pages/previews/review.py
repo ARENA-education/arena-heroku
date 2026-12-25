@@ -50,7 +50,7 @@ from django.core.cache import cache
 from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect, render
 from django.templatetags.static import static
-from django.views.decorators.cache import cache_control, never_cache
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
@@ -119,7 +119,7 @@ _api_lock = threading.Lock()
 
 
 def _github_get(path: str, accept: str | None = None, paginate: bool = False, keep: float = _API_CACHE_SECONDS):
-    """GET from the GitHub API with the site's own read token, cached for a few seconds (or `keep`)."""
+    """GET from the GitHub API with the site's own read token, cached for a few seconds (or `keep`; 0: not at all)."""
     key = f"{accept}:{path}"
     with _api_lock:
         hit = _api_cache.get(key)
@@ -139,10 +139,13 @@ def _github_get(path: str, accept: str | None = None, paginate: bool = False, ke
             break
         result.extend(resp.json())
         url = resp.links.get("next", {}).get("url")
-    with _api_lock:
-        _api_cache[key] = (time.time(), result)
-        while len(_api_cache) > _API_CACHE_ENTRIES:
-            _api_cache.pop(next(iter(_api_cache)))
+    if keep:
+        with _api_lock:
+            _api_cache[key] = (time.time(), result)
+            for old in [k for k, (at, _) in _api_cache.items() if time.time() - at > 3600]:  # (nothing is kept longer)
+                del _api_cache[old]
+            while len(_api_cache) > _API_CACHE_ENTRIES:
+                _api_cache.pop(next(iter(_api_cache)))
     return result
 
 
@@ -330,15 +333,16 @@ def _normalise(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[*_`#>\[\]()!|\\$]", "", text)).strip().lower()
 
 
-def quote_lines(lines: list[str], quote: str) -> tuple[int, int] | None:
-    """The (0-indexed, inclusive) source lines a quote of the rendered page came from, if it can be found."""
+def quote_lines(lines: list[str], quote: str, line: str = "") -> tuple[int, int] | None:
+    """The (0-indexed, inclusive) source lines a quote of the rendered page came from, if it can be found. `line` is
+    the whole line of the page it begins on: a name can be on many lines of a code cell."""
     quoted = [_normalise(l) for l in quote.splitlines() if _normalise(l)]
     if not quoted:
         return None
     first, last = quoted[0][:40], quoted[-1][-40:]
-    norm = [_normalise(l) for l in lines]
-    for i, line in enumerate(norm):
-        if first and first in line:
+    norm, line = [_normalise(l) for l in lines], _normalise(line)
+    for i in sorted(range(len(norm)), key=lambda i: (norm[i] != line, line not in norm[i])):
+        if first and first in norm[i]:
             for j in range(i, len(norm)):
                 if last in norm[j]:
                     return i, j
@@ -389,9 +393,29 @@ class ReviewContext:
             raise Http404("Not a master file of this preview")
 
     def files(self) -> dict[str, dict]:
+        """What the pull request changes, up to the commit the preview shows, as GitHub's API lists it: {path: file}.
+
+        (Not what it changes by now: a review goes on the commit the preview shows, and GitHub checks the lines of its
+        comments against that commit's diff.)"""
         if self._files is None:
-            files = _github_get(f"/repos/{repo()}/pulls/{self.pr}/files?per_page=100", paginate=True)
+            pull = f"/repos/{repo()}/pulls/{self.pr}"
+            base = quote(_github_get(pull)["base"]["ref"], safe="")
+            change = f"/repos/{repo()}/compare/{base}...{self.head_sha}"
+            files = _github_get(f"{change}?per_page=1", keep=600)["files"]  # (one of its commits, and all its files...)
+            if len(files) == 300:  # (...or the first 300 of them: then the latest commit's have to do)
+                change, files = pull, _github_get(f"{pull}/files?per_page=100", paginate=True)
             self._files = {f["filename"]: f for f in files}
+            long = [f for f in files if f["filename"] in self.masters and f["status"] != "added" and "patch" not in f]
+            if long:
+                # GitHub leaves out the lines of a long change, but takes comments on them all the same. The .diff has them
+                from . import audit  # (audit.py builds on this module)
+
+                try:
+                    diff = audit._files_of(_github_get(change, accept="application/vnd.github.diff", keep=0))
+                    for f in long:
+                        f["patch"] = diff.get(f["filename"], {}).get("patch", "")
+                except requests.RequestException:
+                    logger.warning("No .diff of PR #%s: comments on its long changes go on the whole file", self.pr)
         return self._files
 
     def sources(self, path: str) -> tuple[list[str], list[str], _LineMap]:
@@ -429,24 +453,26 @@ class ReviewContext:
         comment, or worse the edit, on the wrong lines. So an item carries what its block was (the hash from the
         page's marker, and for an edit the text itself) and is placed by that: where it says if the block is still
         there, wherever the block has moved to if it is found once elsewhere, and otherwise not at all (Moved).
-        An item with neither (from an older draft) is taken at its word.
+        An item with neither (from an older draft) is taken at its word. One on a block with copies in the file also
+        says which heading its block was `under`: a copy under another heading won't do.
         """
         merged = self.sources(item["path"])[0]
         start, end = item["start"], min(item["end"], len(merged))
         digest, original = item.get("hash"), item.get("original")
+        its = lambda i: not item.get("under") or previews.heading_above(merged, i + 1) == item["under"]
         if digest:
-            if block_hash(merged[start - 1 : end]) == digest:
+            if block_hash(merged[start - 1 : end]) == digest and its(start - 1):
                 return start, end
             size = item["end"] - item["start"] + 1
-            found = [i for i in range(len(merged) - size + 1) if block_hash(merged[i : i + size]) == digest]
+            found = [i for i in range(len(merged) - size + 1) if block_hash(merged[i : i + size]) == digest and its(i)]
             if len(found) == 1:
                 return found[0] + 1, found[0] + size
         if original is not None:
             text = original.split("\n")
             content = cell_content_range(merged, start, end)
-            if content and merged[content[0] - 1 : content[1]] == text:
+            if content and merged[content[0] - 1 : content[1]] == text and its(content[0] - 1):
                 return start, end
-            found = _find(merged, text)
+            found = [i for i in _find(merged, text) if its(i)]
             if len(found) == 1:
                 return found[0] + 1, found[0] + len(text)
         if digest or original is not None:
@@ -540,8 +566,9 @@ def existing_comments(context: ReviewContext) -> dict:
         if path not in context.masters:
             continue
         head_line = c.get("line")
-        if head_line is None and (tag := LINES_TAG_RE.search(c.get("body") or "")):
-            head_line = int(tag.group(2))  # a file-level comment this tool posted
+        if c.get("subject_type") == "file":  # GitHub says line 1. One this tool posted names its lines, in its own commit
+            tag = LINES_TAG_RE.search(c.get("body") or "")
+            head_line = int(tag.group(2)) if tag and c.get("original_commit_id") == context.head_sha else None
         if head_line is None:
             outdated += 1
             continue
@@ -590,7 +617,8 @@ def build_comment(item: dict, where: dict) -> dict:
     hunks = where.get("hunks") or []
     parts = []
     if item.get("quote"):
-        parts.append(_quote(item["quote"]))
+        # (code as code: as text, __init__ is bold on GitHub, and @t.no_grad() calls the person named t)
+        parts.append(_quote(_fence(item["quote"], "python") if where.get("cell_type") == "code" else item["quote"]))
     if item.get("body"):
         parts.append(item["body"].strip())
 
@@ -599,7 +627,7 @@ def build_comment(item: dict, where: dict) -> dict:
     if is_suggestion:
         a, b, c, d = changed_span(lines, new)
         span = (a, b - 1)
-    elif item.get("quote") and (found := quote_lines(lines, item["quote"])):
+    elif item.get("quote") and (found := quote_lines(lines, item["quote"], item.get("line", ""))):
         span = found
     elif hunks and where["anchored"]:
         span = (hunks[0][0] - where["head_start"], hunks[0][1] - where["head_start"])
@@ -619,14 +647,13 @@ def build_comment(item: dict, where: dict) -> dict:
 
     header = f"**Lines {first}–{last}**" if first != last else f"**Line {first}**"
     if is_suggestion:
-        diff = "".join(difflib.unified_diff(
-            [l + "\n" for l in lines], [l + "\n" for l in new], n=2, lineterm="\n"
-        ))
-        diff = "\n".join(l for l in diff.splitlines() if not l.startswith(("---", "+++")))
+        diff = "\n".join(list(difflib.unified_diff(lines, new, n=2, lineterm=""))[2:])  # (without its two header lines)
         parts.append("Suggested change (outside this PR's diff, so it can't be a one-click suggestion):\n\n"
                      + _fence(diff, "diff"))
     note = "" if where["anchored"] else " (main has changed these lines since; numbers are from the preview)"
-    body = f"{header}{note}\n\n" + "\n\n".join(parts) + f"\n\n<!-- arena-preview: L{first}-L{last} -->"
+    # (for existing_comments, which takes the numbers for the PR head's)
+    tag = f"\n\n<!-- arena-preview: L{first}-L{last} -->" if where["anchored"] else ""
+    body = f"{header}{note}\n\n" + "\n\n".join(parts) + tag
     return {
         "mode": "file",
         "comment": {"path": where["path"], "subject_type": "file", "body": body},
@@ -684,11 +711,15 @@ def report_of(raw: str) -> str:
     return text
 
 
+GONE = ("This preview is gone, or no longer has a file you wrote about: its pull request was merged or closed, or "
+        "conflicts with main now.")
+
+
 def _refused(request, pr: int, error: str, status: int = 400):
     """The page that says nothing was posted (or committed) and why, with the way back to the preview, and what the
     preview sent in a box to copy."""
     return render(request, "previews/review_result.html", {
-        "error": error, "pr": pr, "back_url": _safe_back_url(request, request.POST.get("back", "")),
+        "error": error, "pr": pr, "back_url": "" if error == GONE else _safe_back_url(request, request.POST.get("back", "")),
         "report": report_of(request.POST.get("draft", "")),
     }, status=status)
 
@@ -805,7 +836,7 @@ def parse_draft(raw: str) -> dict:
         clean = {"kind": item["kind"], "path": path, "start": start, "end": end}
         if isinstance(item.get("id"), str) and re.fullmatch(r"[a-z0-9]{1,24}", item["id"]):
             clean["id"] = item["id"]  # the preview's own id for it, handed back once it's committed
-        for key in ("body", "quote", "replacement", "original"):
+        for key in ("body", "quote", "line", "under", "replacement", "original"):
             if item.get(key) is not None:
                 clean[key] = _text(item[key], MAX_EDIT if key in ("replacement", "original") else MAX_TEXT, key)
         if isinstance(item.get("hash"), str) and re.fullmatch(r"[0-9a-f]{8,40}", item["hash"]):
@@ -846,19 +877,23 @@ def structure_problem(old: list[str], new: list[str]) -> str | None:
 CONTEXT_MOST = 200  # lines an edit is found by, at most: its own and the unchanged ones around them
 
 
-def plan_edit(item: dict, where: dict, head: list[str] | None = None) -> dict:
+def plan_edit(item: dict, where: dict, sources: tuple | None = None) -> dict:
     """A suggested edit as a text replacement that can be found again in a later version of the file: the lines it
     changes, with up to two unchanged lines either side to tell it apart from other copies of the same text. Given
-    the file (`head`, the PR's lines), it takes as many more as that needs: two exercises' difficulty boxes are the
-    same six lines, and an edit to one is told from the other by the heading above."""
+    the file's `sources` (ReviewContext.sources), it takes as many more as that needs: two exercises' difficulty
+    boxes are the same six lines, and an edit to one is told from the other by the heading above. The lines are the
+    pull request's; for an edit of lines that main wrote they are the page's, so it is found nowhere in the pull
+    request's file, rather than on a copy there."""
     old = where["lines"]
     new = new_lines(item)
     a, b, c, d = changed_span(old, new)
     base = where["head_start"] if where["anchored"] else where["merged_start"]
     before, after = old[max(0, a - 2) : a], old[b : b + 2]
-    if head is not None and where["anchored"]:
-        first = where["head_start"] - 1 + a
-        before, after = _told_apart(head, first, first + b - a, len(before), len(after))
+    if sources is not None:
+        merged, head, line_map = sources
+        there = line_map.head_range(where["merged_start"] + a, where["merged_start"] + b - 1)
+        lines, first = (head, there[0] - 1) if there else (merged, where["merged_start"] - 1 + a)
+        before, after = _told_apart(lines, first, first + b - a, len(before), len(after))
     return {
         "id": item.get("id"),
         "path": where["path"],
@@ -901,12 +936,11 @@ def apply_edits(text: str, edits: list[dict]) -> tuple[str, list[str]]:
     spans, problems = [], []
     for edit in edits:
         hits = [i + len(edit["before"]) for i in _find(lines, edit["before"] + edit["old"] + edit["after"])]
-        if len(hits) != 1:
-            hits = _find(lines, edit["old"])
         if len(hits) == 1:
             spans.append((hits[0], hits[0] + len(edit["old"]), edit))
         elif not hits:
-            problems.append(f"{edit['path']} line {edit['hint']}: the text you edited has changed since")
+            problems.append(f"{edit['path']} line {edit['hint']}: the text you edited isn't in the pull request's file "
+                            "here (main wrote it, or it has changed since)")
         else:
             problems.append(f"{edit['path']} line {edit['hint']}: the text you edited appears more than once")
     spans.sort(key=lambda s: s[0])
@@ -923,9 +957,7 @@ def apply_edits(text: str, edits: list[dict]) -> tuple[str, list[str]]:
 def file_diff(path: str, old: str, new: str) -> list[tuple[str, str]]:
     """A unified diff of one file, as (sign, line) rows for the confirm page."""
     rows = []
-    for line in difflib.unified_diff(old.split("\n"), new.split("\n"), lineterm="", n=2):
-        if line.startswith(("---", "+++")):
-            continue
+    for line in list(difflib.unified_diff(old.split("\n"), new.split("\n"), lineterm="", n=2))[2:]:  # (no header lines)
         rows.append(("@", line) if line.startswith("@@") else (line[:1] or " ", line[1:]))
     return rows
 
@@ -1059,7 +1091,7 @@ def master_api(request, pr: int):
 @require_http_methods(["GET", "POST"])
 @_json_api
 def where_api(request, pr: int):
-    """POST .../api/review/where/ {"path", "start", "hash", "original"} : the page and the block of this preview that
+    """POST .../api/review/where/ {"path", "start", "hash", "original", "under"} : the page and the block of this preview that
     an edit or comment of the review belongs to (see preview.page_of), which the page in the browser can't tell by
     itself when it isn't one of its own. Also GET ?path=&start= , by the line alone."""
     context = _context_for(pr)
@@ -1068,13 +1100,14 @@ def where_api(request, pr: int):
         line = int(asked.get("start", ""))
     except (ValueError, TypeError):
         return JsonResponse({"error": "start must be a line number"}, status=400)
-    path, digest, original = asked.get("path", ""), asked.get("hash") or None, asked.get("original")
-    if not (isinstance(path, str) and isinstance(digest, str | None) and isinstance(original, str | None)
+    path, digest = asked.get("path", ""), asked.get("hash") or None
+    original, under = asked.get("original"), asked.get("under")
+    if not (isinstance(path, str) and isinstance(digest, str | None) and isinstance(original, str | None) and isinstance(under, str | None)
             and len(original or "") <= MAX_EDIT):
         return JsonResponse({"error": "expected a path, and the block's hash and text"}, status=400)
     context.check_path(path)
     try:
-        found = previews.page_of(context.preview, path, line, digest, original)
+        found = previews.page_of(context.preview, path, line, digest, original, under)
     except (Http404, requests.RequestException) as e:
         logger.warning("review where for PR #%s: %s", pr, e)
         return JsonResponse({"error": "Couldn't read the preview from GitHub"}, status=502)
@@ -1106,7 +1139,6 @@ def _converter_modules() -> list[str]:
 
 
 @require_GET
-@cache_control(public=True, max_age=300)
 @_json_api
 def converter_api(request, pr: int):
     """GET .../api/review/converter/ : the content repo's converter and what it reads, {"files": {path: text}}.
@@ -1123,7 +1155,7 @@ def converter_api(request, pr: int):
     except requests.RequestException as e:
         logger.warning("converter for PR #%s: %s", pr, e)
         return JsonResponse({"error": "Couldn't read the converter from GitHub"}, status=502)
-    return JsonResponse({"files": files})
+    return JsonResponse({"files": files}, headers={"Cache-Control": "public, max-age=300"})  # (a failure isn't kept)
 
 
 @csrf_exempt  # the preview origin holds no cookies or sign-in; this only renders the text it is sent
@@ -1174,9 +1206,10 @@ def comments_api(request, pr: int):
 # --------------------------------------------------------------------------- the main site: confirm, sign in, post
 
 
-def _cookie_name(request) -> str:
-    # __Host- cookies must be Secure; plain http (development) gets the bare name
-    return "__Host-arena-review" if request.is_secure() else "arena-review"
+def _cookie_name(request, review_id: str) -> str:
+    # One for each review, so that starting a second doesn't lock the first out. __Host- cookies must be Secure;
+    # plain http (development) gets the bare name
+    return ("__Host-" if request.is_secure() else "") + f"arena-review-{review_id}"
 
 
 def _pending_key(review_id: str) -> str:
@@ -1227,13 +1260,16 @@ def start(request, pr: int):
         draft = parse_draft(request.POST.get("draft", ""))
     except (ValueError, json.JSONDecodeError) as e:
         return _refused(request, pr, f"That review couldn't be read: {e}")
-    context = _context_for(pr)
     try:
+        context = _context_for(pr)
         if (moved := _moved(context, draft["items"])):
             return _moved_page(request, pr, moved)
         planned = [build_comment(item, context.locate(item["path"], item["start"], item["end"])) for item in draft["items"]]
+        if (others := {i["path"].rsplit("/", 1)[-1] for i in draft["items"] if i["path"] not in context.files()}):
+            return _refused(request, pr, f"The pull request doesn't change {', '.join(sorted(others))}, and GitHub takes review "
+                            "comments only on files a pull request changes. Put those in a comment on the pull request itself.")
     except Http404:
-        return _refused(request, pr, "A comment is on a file this preview doesn't have.")
+        return _refused(request, pr, GONE)
     except requests.RequestException as e:
         logger.warning("review start for PR #%s: %s", pr, e)
         return _refused(request, pr, "Couldn't read the pull request from GitHub. Try again in a minute.", status=502)
@@ -1261,6 +1297,7 @@ def start(request, pr: int):
     cache.set(_pending_key(review_id), {
         "pr": pr, "head_sha": context.head_sha, "summary": draft["summary"],
         "comments": [{"mode": p["mode"], "comment": p["comment"]} for p in planned], "nonce": nonce,
+        "ids": [i["id"] for i in draft["items"] if i.get("id")],
         "back": _safe_back_url(request, request.POST.get("back", "")), "report": report_of(request.POST.get("draft", "")),
     }, REVIEW_TTL)
     response = render(request, "previews/review_confirm.html", {
@@ -1282,8 +1319,8 @@ def start(request, pr: int):
         "back_url": _safe_back_url(request, request.POST.get("back", "")),
         "report": report_of(request.POST.get("draft", "")),  # for "Copy my edits"
     })
-    response.set_cookie(_cookie_name(request), nonce, max_age=REVIEW_TTL, secure=request.is_secure(), httponly=True,
-                        samesite="Lax", path="/")
+    response.set_cookie(_cookie_name(request, review_id), nonce, max_age=REVIEW_TTL, secure=request.is_secure(),
+                        httponly=True, samesite="Lax", path="/")
     return response
 
 
@@ -1302,12 +1339,12 @@ def patch(request, pr: int):
     items = [i for i in draft["items"] if i["kind"] == "suggestion" and i.get("replacement") is not None]
     if not items:
         return _refused(request, pr, "There are no edits to put in a patch (a comment isn't a change to a file).")
-    context = _context_for(pr)
     parts, problems = [], []
     try:
+        context = _context_for(pr)
         if (moved := _moved(context, items)):
             return _moved_page(request, pr, moved)
-        edits = [plan_edit(i, context.locate(i["path"], i["start"], i["end"]), context.sources(i["path"])[1]) for i in items]
+        edits = [plan_edit(i, context.locate(i["path"], i["start"], i["end"]), context.sources(i["path"])) for i in items]
         for path in sorted({e["path"] for e in edits}):
             old = "\n".join(context.sources(path)[1])
             new, bad = apply_edits(old, [e for e in edits if e["path"] == path])
@@ -1315,7 +1352,7 @@ def patch(request, pr: int):
             if new != old:
                 parts.append(git_patch(path, old, new))
     except Http404:
-        return _refused(request, pr, "An edit is on a file this preview doesn't have.")
+        return _refused(request, pr, GONE)
     except requests.RequestException as e:
         logger.warning("review patch for PR #%s: %s", pr, e)
         return _refused(request, pr, "Couldn't read the pull request from GitHub. Try again in a minute.", status=502)
@@ -1354,13 +1391,13 @@ def commit_start(request, pr: int):
     items = [i for i in draft["items"] if i["kind"] == "suggestion" and i.get("replacement") is not None]
     if not items:
         return _refused(request, pr, "There are no edits to commit.")
-    context = _context_for(pr)
     try:
+        context = _context_for(pr)
         if (moved := _moved(context, items)):
             return _moved_page(request, pr, moved)
         head = _github_get(f"/repos/{repo()}/pulls/{pr}")["head"]
         located = [(i, context.locate(i["path"], i["start"], i["end"])) for i in items]
-        edits = [plan_edit(i, w, context.sources(w["path"])[1]) for i, w in located]
+        edits = [plan_edit(i, w, context.sources(w["path"])) for i, w in located]
         broken = [f"{w['path'].rsplit('/', 1)[-1]} line {w['head_start'] or w['merged_start']}: {why} (redo or delete it)"
                   for i, w in located if (why := structure_problem(w["lines"], new_lines(i)))]
         files = []
@@ -1370,7 +1407,7 @@ def commit_start(request, pr: int):
             files.append({"path": path, "file": path.rsplit("/", 1)[-1], "problems": problems,
                           "diff": [(sign, reveal(line)) for sign, line in file_diff(path, old, new)]})
     except Http404:
-        return _refused(request, pr, "An edit is on a file this preview doesn't have.")
+        return _refused(request, pr, GONE)
     except (requests.RequestException, KeyError, TypeError) as e:
         logger.warning("commit start for PR #%s: %s", pr, e)
         return _refused(request, pr, "Couldn't read the pull request from GitHub. Try again in a minute.", status=502)
@@ -1393,8 +1430,8 @@ def commit_start(request, pr: int):
         "posting_enabled": posting_enabled(), "back_url": back,
         "report": report_of(request.POST.get("draft", "")),
     })
-    response.set_cookie(_cookie_name(request), nonce, max_age=REVIEW_TTL, secure=request.is_secure(), httponly=True,
-                        samesite="Lax", path="/")
+    response.set_cookie(_cookie_name(request, review_id), nonce, max_age=REVIEW_TTL, secure=request.is_secure(),
+                        httponly=True, samesite="Lax", path="/")
     return response
 
 
@@ -1410,9 +1447,9 @@ def _safe_back_url(request, url: str) -> str:
 
 def _pending(request, review_id: str) -> dict | None:
     pending = cache.get(_pending_key(review_id))
-    if not pending or not secrets.compare_digest(pending["nonce"], request.COOKIES.get(_cookie_name(request), "")):
+    if not pending or not secrets.compare_digest(pending["nonce"], request.COOKIES.get(_cookie_name(request, review_id), "")):
         return None
-    return pending
+    return {**pending, "id": review_id}
 
 
 @require_POST
@@ -1423,9 +1460,8 @@ def authorize(request, review_id: str):
         return HttpResponseForbidden("Posting isn't set up on this site (no GitHub App credentials).")
     pending = _pending(request, review_id)
     if pending is None:
-        return render(request, "previews/review_result.html",
-                      {"error": "This review has expired, or was started in another browser. Submit it again from the preview."},
-                      status=400)
+        return _refused(request, 0, "This review has expired, or was started in another browser. Your comments and "
+                        "edits are still in the browser you made them in: submit them again from the preview.")
     if pending.get("kind") == "commit":
         message = request.POST.get("message", "").strip()
         if message:
@@ -1450,6 +1486,7 @@ def authorize(request, review_id: str):
 def _post_review(token: str, pending: dict) -> dict:
     """Post the review with the reviewer's token. Returns {"url", "posted", "errors"}, and
       "already"     how many of its comments the pull request had already, and so were not posted again
+      "summary"     the overall comment was posted
       "unsure"      GitHub gave no answer or a server error, and not all of the review is on the pull request
       "unfinished"  the reviewer has a review on GitHub that they haven't submitted (see _has_one_unfinished)
     """
@@ -1460,7 +1497,7 @@ def _post_review(token: str, pending: dict) -> dict:
     file_comments = [c["comment"] for c in pending["comments"] if c["mode"] == "file"]
     head_sha, summary = pending["head_sha"], pending["summary"] or ""
     started, give_up = time.time(), time.monotonic() + POSTING_FOR
-    result = {"url": None, "posted": 0, "errors": [], "unfinished": False, "already": 0, "unsure": False}
+    result = {"url": None, "posted": 0, "errors": [], "unfinished": False, "already": 0, "unsure": False, "summary": False}
 
     # What the pull request already has of this review is not posted again: a second submit (after an error that
     # wasn't one, or a click too many) adds nothing
@@ -1475,14 +1512,19 @@ def _post_review(token: str, pending: dict) -> dict:
     if (earlier := next((there[key] for c in line_comments + file_comments if there.get(key := _sent_key(c))), None)):
         result["url"] = f"{web_url()}/{repo()}/pull/{pending['pr']}#pullrequestreview-{earlier}"
 
-    # (a review whose line comments are all there was posted, its summary with them)
-    if new_lines or (summary and not line_comments):
+    if summary and result["already"]:  # was it posted with them?
+        resp = _answer(lambda: requests.get(f"{base}/reviews", headers=headers, timeout=5, params={"per_page": 100}))
+        if resp is not None and resp.ok and any(
+                r["commit_id"] == head_sha and (r["body"] or "").replace("\r\n", "\n").strip() == summary for r in resp.json()):
+            summary = ""
+    if new_lines or summary:
         resp = _answer(lambda: requests.post(f"{base}/reviews", headers=headers, timeout=GITHUB_GIVES, json={
             "commit_id": head_sha, "event": "COMMENT", "body": summary, "comments": new_lines,
         }))
         if resp is not None and resp.ok:
             result["url"] = resp.json().get("html_url")
             result["posted"] += len(new_lines)
+            result["summary"] = bool(summary)
         elif resp is None or resp.status_code >= 500:
             _see_what_was_posted(result, resp, "the review", headers, base, head_sha, new_lines, started, give_up)
         else:
@@ -1513,7 +1555,7 @@ def _post_review(token: str, pending: dict) -> dict:
 POSTING_FOR = 22  # seconds a review may take to post and to check: Heroku gives the whole request 30
 GITHUB_GIVES = 15  # seconds to wait for GitHub's answer to one write (it ends its own work on a request after 10)
 CHECKED_EVERY = 2.5  # seconds between two looks at the pull request for what GitHub didn't confirm
-LOOKED_BACK = 24 * 3600  # seconds back within which the same comment on the same lines is this review, posted before
+LOOKED_BACK = 30 * 24 * 3600  # seconds back within which the same comment on the same lines is this review, posted before
 LOOK_PAGES = 5  # pages of a hundred comments read for that, newest first
 LOOK_FOR = 5  # seconds given to reading them before a review is posted
 
@@ -1540,9 +1582,9 @@ def _comment_key(path, first, last, body) -> tuple:
 
 
 def _on_the_pr(headers: dict, base: str, head_sha: str, since: float, until: float) -> dict:
-    """The review comments made on this commit of the pull request since that time: {key: the id of its review},
-    where the key is the comment's file, lines and text (GitHub keeps a comment's text as it was sent). Reads the
-    newest first, and stops at `until` (on time.monotonic's clock) with what it has."""
+    """The review comments that are on this commit of the pull request, made since that time: {key: the id of its
+    review}, where the key is the comment's file, lines and text (GitHub keeps a comment's text as it was sent). Reads
+    the newest first, and stops at `until` (on time.monotonic's clock) with what it has."""
     found = {}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
     for page in range(1, LOOK_PAGES + 1):
@@ -1553,12 +1595,13 @@ def _on_the_pr(headers: dict, base: str, head_sha: str, since: float, until: flo
         resp.raise_for_status()
         rows = resp.json()
         for c in rows:
-            if c.get("original_commit_id") != head_sha:
-                continue
-            whole_file = c.get("subject_type") == "file"
-            key = _comment_key(c.get("path"), None if whole_file else c.get("original_start_line"),
-                               None if whole_file else c.get("original_line"), c.get("body"))
-            found.setdefault(key, c.get("pull_request_review_id"))
+            if c.get("subject_type") == "file":  # (stays on the commit it was made on; its text says its lines)
+                lines = [(None, None)]
+            else:  # where it was made, and where a push has moved it
+                lines = [(c.get(f"{was}start_line"), c.get(f"{was}line")) for was in ("original_", "")
+                         if c.get(f"{was}commit_id") == head_sha and c.get(f"{was}line")]
+            for first, last in lines:
+                found.setdefault(_comment_key(c.get("path"), first, last, c.get("body")), c.get("pull_request_review_id"))
         if len(rows) < 100:
             break
     return found
@@ -1737,7 +1780,8 @@ def github_callback(request):
     pending = _pending(request, review_id) if review_id else None
     if pending is None or not secrets.compare_digest(pending.get("state", ""), state):
         return render(request, "previews/review_result.html",
-                      {"error": "This sign-in doesn't match a review in progress here. Submit it again from the preview."},
+                      {"check": True, "error": "This sign-in was used already, or has expired. If your review isn't on the "
+                       "pull request, submit it again from the preview."},
                       status=400)
     # One use only, whatever happens next
     cache.delete(f"arena-review-state:{state}")
@@ -1789,21 +1833,24 @@ def github_callback(request):
         _revoke(token)
         del token
     _forget_comments(pending["pr"])
+    back = pending.get("back", "")
+    if back and not result["errors"]:
+        # The preview drops what was posted from its draft when it sees this
+        back = back.split("#", 1)[0] + "#rv-posted=" + ".".join(pending.get("ids", []))
     return _show_result(pending, {
         "pr": pending["pr"], "pr_url": pr_url, "review_url": result["url"], "posted": result["posted"],
         "errors": result["errors"], "total": len(pending["comments"]), "done": True,
         "unfinished": result.get("unfinished", False), "already": result.get("already", 0),
-        "unsure": result.get("unsure", False),
-        "back_url": pending.get("back", ""), "report": pending.get("report", "") if result["errors"] else "",
+        "unsure": result.get("unsure", False), "summary": result.get("summary", False),
+        "back_url": back, "report": pending.get("report", "") if result["errors"] else "",
     })
 
 
 def _show_result(pending: dict, context: dict):
     """Send the browser on to a page that says how it went. GitHub's redirect has its one-time code in the address;
     this page's doesn't, and reloading it shows the same thing rather than "this sign-in doesn't match"."""
-    result_id = secrets.token_urlsafe(16)
-    cache.set(f"arena-review-result:{result_id}", {"nonce": pending["nonce"], "context": context}, REVIEW_TTL)
-    return redirect(f"/review/done/{result_id}/")
+    cache.set(f"arena-review-result:{pending['id']}", {"nonce": pending["nonce"], "context": context}, REVIEW_TTL)
+    return redirect(f"/review/done/{pending['id']}/")
 
 
 @require_GET
@@ -1811,8 +1858,8 @@ def _show_result(pending: dict, context: dict):
 def result(request, result_id: str):
     """How a review or a commit went, for the browser that made it."""
     stored = cache.get(f"arena-review-result:{result_id}")
-    if not stored or not secrets.compare_digest(stored["nonce"], request.COOKIES.get(_cookie_name(request), "")):
+    if not stored or not secrets.compare_digest(stored["nonce"], request.COOKIES.get(_cookie_name(request, result_id), "")):
         return render(request, "previews/review_result.html",
-                      {"error": "This page has expired. Your review is on the pull request if it was posted."},
+                      {"check": True, "error": "This page has expired. Your review is on the pull request if it was posted."},
                       status=404)
     return render(request, "previews/review_result.html", stored["context"])

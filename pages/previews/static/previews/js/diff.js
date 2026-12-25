@@ -20,7 +20,8 @@
  *      paragraphs, headings, list items, display equations, code blocks,
  *      tables — by descending through containers (div, details, ul...) until
  *      an element has no block children. A display equation is keyed by its
- *      TeX source, everything else by its normalised text.
+ *      TeX source, everything else by its normalised text and where its links,
+ *      pictures and embedded plots point.
  *   3. Sequence-diff the two block lists (common prefix/suffix stripped, then
  *      LCS). Unmatched blocks are removed (red, left) or added (green, right);
  *      a removed+added pair that share enough words is a MODIFIED pair, and
@@ -181,7 +182,17 @@
   }
   function blockKey(el) {
     if (el.classList.contains("katex-display")) return "M" + tex(el);
-    return el.tagName + ":" + (el.textContent || "").replace(/\s+/g, " ").trim();
+    return el.tagName + ":" + (el.textContent || "").replace(/\s+/g, " ").trim() + targets(el);
+  }
+  // Where its links, pictures and embedded plots point: elsewhere is a change, though the text is the same. (Not
+  // Colab links, which the preview rewrites, nor #links, which build() renames in main's copy; and a link to a page
+  // of the course is the same link in the preview and on the site.)
+  function targets(el) {
+    return [el].concat(Array.prototype.slice.call(el.querySelectorAll("[src], [href]"))).map(function (e) {
+      var to = (e.getAttribute("src") || e.getAttribute("href") || "")
+        .replace(/^(https:\/\/learn\.arena\.education|\/pr-preview\/pr-\d+)(?=\/chapter)/, "");
+      return /^(#|https:\/\/colab\.)/.test(to) ? "" : " " + to;
+    }).join("");
   }
 
   // ------------------------------------------------------------ sequence diff
@@ -270,17 +281,18 @@
   // ------------------------------------------------------------ word diff
   function tokens(el) {
     var out = [];
-    (function walk(n) {
+    (function walk(n, to) {
       if (n.nodeType === 3) {
         var re = /\s+|\S+/g, m, t = n.nodeValue;
         while ((m = re.exec(t))) {
-          out.push({ node: n, start: m.index, end: m.index + m[0].length, key: /^\s+$/.test(m[0]) ? " " : m[0] });
+          out.push({ node: n, start: m.index, end: m.index + m[0].length, key: /^\s+$/.test(m[0]) ? " " : m[0] + to });
         }
       } else if (n.nodeType === 1) {
         if (n.classList.contains("katex")) { out.push({ el: n, key: "M" + tex(n) }); return; }
-        for (var c = n.firstChild; c; c = c.nextSibling) walk(c);
+        if (n.tagName === "A") to = targets(n);  // (a link that goes elsewhere is another word)
+        for (var c = n.firstChild; c; c = c.nextSibling) walk(c, to);
       }
-    })(el);
+    })(el, "");
     return out;
   }
   function applyMarks(toks, idxs, cls) {
@@ -666,6 +678,8 @@
     fill(article, prHtml);
 
     var prOnly = !toggle.checked;
+    // (until you choose: one column where two would be a few words wide each, as on a phone)
+    if (oneBox && load(ONE_KEY) === null) oneBox.checked = contentArea.clientWidth < 600;
     var oneColumn = !prOnly && !!(oneBox && oneBox.checked);
     view = document.createElement("div");
     view.className = "diff-view";
@@ -776,6 +790,15 @@
 
   // Client-side navigation rendered a new subsection.
   document.addEventListener("arena:content-rendered", refresh);
+
+  // A link of the table of contents to a heading that is folded away: open its fold, and go there at once
+  // (levelling the columns again stops a smooth scroll in Safari)
+  document.addEventListener("click", function (ev) {
+    var link = ev.target.closest(".toc-link"), to = link && document.getElementById(link.getAttribute("href").slice(1));
+    var at = to && to.closest(".diff-hidden");
+    while (at && !at.classList.contains("diff-fold")) at = at.previousElementSibling;
+    if (at) { at.click(); to.scrollIntoView({ behavior: "instant" }); }
+  }, true);
 
   if (syncBox) {
     var applySync = function () {

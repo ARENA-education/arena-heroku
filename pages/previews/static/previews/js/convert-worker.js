@@ -68,7 +68,7 @@ var DRIVER = [
   "    return {'ok': True, 'marked': pages[0].read_text(encoding='utf-8')}",
 ].join("\n");
 
-var ready = null;
+var ready = null, sent = null;
 function start(files) {
   importScripts(PYODIDE + "pyodide.js");
   return loadPyodide({ indexURL: PYODIDE }).then(function (py) {
@@ -88,9 +88,9 @@ function start(files) {
 
 self.onmessage = function (ev) {
   var ask = ev.data;
+  sent = ask.files || sent;
   if (!ready) {
-    if (!ask.files) { self.postMessage({ n: ask.n, ok: false, error: "the converter wasn't sent" }); return; }
-    try { ready = start(ask.files); } catch (e) { ready = Promise.reject(e); }
+    try { ready = start(sent); } catch (e) { ready = Promise.reject(e); }
   }
   ready.then(function (py) {
     var result = py.globals.get("convert")(ask.day, ask.master, ask.text);
@@ -98,6 +98,7 @@ self.onmessage = function (ev) {
     result.destroy();
     self.postMessage({ n: ask.n, ok: !!said.ok, marked: said.marked, error: said.error });
   }).catch(function (e) {
+    ready = null;  // (started afresh next time)
     self.postMessage({ n: ask.n, ok: false, error: "couldn't run the converter here (" + String(e && e.message || e).slice(0, 300) + ")" });
   });
 };

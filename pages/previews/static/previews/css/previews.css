@@ -1222,7 +1222,8 @@ html.diff-unsync .diff-col-head {
 .rv-composer-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 8px 10px; }
 .rv-composer-row textarea.rv-body { flex: 1 1 260px; min-width: 0; min-height: 0; }
 .rv-composer-row .rv-actions { flex: none; margin-top: 0; }
-.markdown-content .rv-composer.rv-inplace { scroll-margin-top: calc(var(--header-height) + 8px); }
+/* (the bars' height is the page's scroll-padding-top already) */
+.markdown-content .rv-composer.rv-inplace { scroll-margin-top: 8px; }
 /* (the "Review this PR" button sits where the editor's own buttons are) */
 .rv-editing-open .rv-bar { display: none; }
 .rv-ed-loading { padding: 10px 2px; color: var(--color-text-muted); font-size: 0.8125rem; }
@@ -1412,6 +1413,9 @@ html.diff-unsync .diff-col-head {
 .markdown-content .rv-card.rv-edited.rv-edited-code { padding: 0; margin: 0 0 8px; background: transparent; }
 .rv-edited-code .rv-ed { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .rv-ed-view .rv-ed-line { margin: 0 -12px; padding: 0 12px 0 0; white-space: pre; }
+/* (prose wraps, clear of the line numbers) */
+.rv-ed-view.rv-ed-wrap .rv-ed-line { white-space: pre-wrap; padding-left: calc(3.4em + 12px); text-indent: calc(-3.4em - 12px); }
+.rv-ed-view.rv-ed-wrap .rv-ed-view-num { text-indent: 0; }
 .rv-ed-view .rv-ed-view-num {
     display: inline-block;
     width: 3.4em;

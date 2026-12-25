@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -50,11 +52,11 @@ TWINS = ["# ! CELL TYPE: markdown", "# ! FILTERS: []", "# ! TAGS: []", "", "r'''
          *BOX, "", "Use `silu`.", "'''"]
 
 
-def twins():
+def twins(lines=TWINS):
     preview = {"pr": 7, "head_sha": HEAD_SHA, "masters": [MASTER]}
-    ctx = review.ReviewContext(preview, lambda path: "\n".join(TWINS))
+    ctx = review.ReviewContext(preview, lambda path: "\n".join(lines))
     ctx._files = {MASTER: {"filename": MASTER, "status": "added"}}
-    ctx._maps[MASTER] = (TWINS, TWINS, review._LineMap(TWINS, TWINS))
+    ctx._maps[MASTER] = (lines, lines, review._LineMap(lines, lines))
     return ctx
 
 
@@ -215,11 +217,55 @@ class LocateAndBuildTests(SimpleTestCase):
         planned = review.build_comment({"kind": "comment", "body": "Hm"}, where)
         self.assertEqual((planned["mode"], planned["comment"]["start_line"], planned["comment"]["line"]), ("line", 5, 6))
 
+    def github(self, asked=None, others=0, **master):
+        """GitHub's answers about PR 7: what its commit HEAD_SHA changes, and what it changes by now (line 6)."""
+        def answer(path, accept=None, **kwargs):
+            if asked is not None:
+                asked.append((path.split("/7", 1)[-1] if "/pulls/" in path else path.rsplit("/", 1)[-1], accept))
+            if accept:
+                return (f"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/{MASTER} b/{MASTER}\n"
+                        f"index 1..2 100644\n--- a/{MASTER}\n+++ b/{MASTER}\n{PATCH}")
+            if "/compare/" in path:
+                more = [{"filename": f"{n}.png", "status": "added"} for n in range(others)]
+                return {"files": [{"filename": MASTER, "status": "modified", **master}, *more]}
+            if "/files" in path:
+                return [{"filename": MASTER, "status": "modified", "patch": "@@ -6,1 +6,1 @@"}]
+            return {"head": {"sha": "b" * 40}, "base": {"ref": "main"}}
+
+        return mock.patch.object(review, "_github_get", side_effect=answer)
+
+    def test_a_comment_is_on_the_diff_of_the_commit_the_preview_shows(self):
+        """The PR may have been pushed since: until the preview is rebuilt its lines are the older commit's."""
+        for others, line in ((0, 4), (299, 6)):  # (GitHub lists at most 300 files of one commit: then the latest's)
+            ctx = context()
+            ctx._files = None
+            with self.github(others=others, patch="@@ -4,1 +4,1 @@"):
+                planned = review.build_comment({"kind": "comment", "body": "Hm"}, ctx.locate(MASTER, 5, 9))
+            self.assertEqual((planned["mode"], planned["comment"]["line"]), ("line", line))
+
+    def test_a_long_change_that_github_lists_without_its_lines_is_read_from_the_diff(self):
+        """(It takes comments and suggestions on such a file all the same.)"""
+        asked, ctx = [], context()
+        ctx._files = None
+        with self.github(asked):
+            self.assertEqual(ctx.locate(MASTER, 5, 9), context().locate(MASTER, 5, 9))
+        change = f"main...{HEAD_SHA}"
+        self.assertEqual(asked, [("", None), (f"{change}?per_page=1", None), (change, "application/vnd.github.diff")])
+
     def test_comment_with_a_quote_goes_on_the_quoted_line(self):
         where = context(patch="@@ -1,9 +1,9 @@\n").locate(MASTER, 5, 9)
         planned = review.build_comment({"kind": "comment", "body": "Why?", "quote": "straight lines"}, where)
         self.assertEqual(planned["comment"]["line"], 6)
         self.assertTrue(planned["comment"]["body"].startswith("> straight lines\n\nWhy?"))
+
+    def test_selected_code_is_quoted_as_code_on_the_line_it_was_selected_on(self):
+        """(A name is on many lines. As text, __init__ is bold on GitHub, and @t.no_grad() calls the person named t.)"""
+        where = context(patch="@@ -1,14 +1,14 @@\n").locate(MASTER, 14, 16)
+        item = {"kind": "comment", "path": MASTER, "start": 14, "end": 16, "body": "Why?", "quote": "x"}
+        for line, on in (({"line": "    return x"}, 14), ({}, 13)):  # (without it, from an older draft: the first line)
+            draft = review.parse_draft(json.dumps({"items": [{**item, **line}]}))
+            planned = review.build_comment(draft["items"][0], where)["comment"]
+            self.assertEqual((planned["line"], planned["body"]), (on, "> ```python\n> x\n> ```\n\nWhy?"))
 
     def test_lines_main_changed_since_are_not_anchored(self):
         head = MERGED[2:5] + ["Light travels in curves."] + MERGED[8:]
@@ -228,6 +274,40 @@ class LocateAndBuildTests(SimpleTestCase):
         planned = review.build_comment({"kind": "comment", "body": "x"}, where)
         self.assertEqual(planned["mode"], "file")
         self.assertIn("main has changed these lines since", planned["comment"]["body"])
+        self.assertNotIn("arena-preview", planned["comment"]["body"], "the lines it names aren't the pull request's")
+
+    def test_a_comment_on_the_whole_file_is_shown_at_the_lines_it_names(self):
+        """GitHub says line 1 of each of them."""
+        posted = {"id": 1, "path": MASTER, "subject_type": "file", "line": 1, "original_commit_id": HEAD_SHA, "user": {"login": "x"},
+                  "body": "**Line 6**\n\nWhy?\n\n<!-- arena-preview: L6-L6 -->", "html_url": "", "created_at": "2026-12-24T00:00:00Z"}
+        for row, lines, outdated in ((posted, [8], 0), ({**posted, "original_commit_id": "b" * 40}, [], 1),
+                                     ({**posted, "body": "Written on GitHub"}, [], 1)):
+            with mock.patch.object(review, "_github_get", return_value=[row]):
+                shown = review.existing_comments(context())
+            self.assertEqual(([t["merged_line"] for t in shown["threads"]], shown["outdated"]), (lines, outdated))
+
+    def test_comments_from_github_are_threads_on_their_lines_with_their_answers(self):
+        def said(number, **more):
+            return {"id": number, "path": MASTER, "line": None, "created_at": f"2026-01-0{number}", "body": "<script>",
+                    "body_html": "<p>clean</p>", **more}
+
+        first = mock.Mock(links={"next": {"url": "https://api.example/page2"}})  # (GitHub gives them a page at a time)
+        first.json.return_value = [said(1, line=6), said(3, in_reply_to_id=1), said(4, path="README.md", line=6)]
+        second = mock.Mock(links={})
+        second.json.return_value = [said(2, in_reply_to_id=1), said(5), said(6, in_reply_to_id=4)]
+        with mock.patch.dict(review._api_cache, clear=True), \
+                mock.patch.object(review.requests, "get", side_effect=[first, second]):
+            got = review.existing_comments(context())
+        # (line 6 of the pull request's file is line 8 of the preview's: main has added two lines above it)
+        self.assertEqual([(t["id"], t["merged_line"], t["html"], [r["id"] for r in t["replies"]]) for t in got["threads"]],
+                         [(1, 8, "<p>clean</p>", [2, 3])])
+        self.assertEqual(got["outdated"], 1, "number 5: its line has changed since, so GitHub gives none")
+
+    def test_changed_lines_that_start_with_dashes_or_pluses_are_shown(self):
+        where = {"path": MASTER, "lines": ["<!-- a", "-->", "b"], "anchored": True, "head_start": 5, "merged_start": 5}
+        body = review.build_comment({"kind": "suggestion", "replacement": "b\n++ c"}, where)["comment"]["body"]
+        self.assertIn("-<!-- a\n--->\n b\n+++ c\n", body)
+        self.assertEqual(review.file_diff(MASTER, "-->\nb", "b\n++ c"), [("@", "@@ -1,2 +1,2 @@"), ("-", "-->"), (" ", "b"), ("+", "++ c")])
 
     def test_only_the_previews_master_files(self):
         with self.assertRaises(views.Http404):
@@ -431,7 +511,7 @@ class PostingFlowTests(SimpleTestCase):
         self.assertContains(resp, "Suggestion · one-click commit")
         self.assertContains(resp, "Light travels in straight lines.")
         self.assertContains(resp, 'href="/pr-preview/pr-7/x/"')
-        self.assertIn("arena-review", resp.cookies)
+        self.assertIn(f"arena-review-{resp.context['review_id']}", resp.cookies)
 
     def test_back_link_must_be_the_preview(self):
         draft = {"items": [{"kind": "comment", "path": MASTER, "start": 5, "end": 9, "body": "x"}]}
@@ -456,6 +536,20 @@ class PostingFlowTests(SimpleTestCase):
         self.client.cookies.clear()
         resp = self.client.post(f"/review/{resp.context['review_id']}/authorize/")
         self.assertEqual(resp.status_code, 400)
+
+    def test_two_reviews_at_once(self):
+        """(two pull requests' previews in two tabs: the second Submit doesn't lock the first review out)"""
+        first, second = self.start(), self.start()
+        for resp in (first, second):
+            resp = self.client.post(f"/review/{resp.context['review_id']}/authorize/")
+            self.assertEqual(resp.status_code, 302)
+
+    def test_a_review_kept_open_too_long_leads_back_to_the_preview(self):
+        page = self.start().content.decode()
+        cache.clear()
+        action, form = re.search(r'action="(/review/[^"]+/authorize/)"(.*?)</form>', page, re.S).groups()
+        resp = self.client.post(action, dict(re.findall(r'name="(back)" value="([^"]*)"', form)))
+        self.assertContains(resp, 'href="/pr-preview/pr-7/x/"', status_code=400)
 
     def github(self, review_status=200):
         calls = []
@@ -487,6 +581,7 @@ class PostingFlowTests(SimpleTestCase):
             mocks["post"].side_effect, mocks["delete"].side_effect = post, delete
             resp = self.client.get("/review/github/callback/", {"code": "c0de", "state": state}, follow=True)
         self.assertContains(resp, "Posted 1 comment to pull request #7")
+        self.assertContains(resp, "It&#x27;s on GitHub now, under your name, and it&#x27;ll show")
         exchange = calls[0][2]["data"]
         self.assertEqual((exchange["code"], exchange["client_secret"]), ("c0de", "s3cret"))
         self.assertTrue(exchange["code_verifier"])
@@ -574,8 +669,11 @@ class PostingFlowTests(SimpleTestCase):
             self.assertEqual(self.client.get("/review/github/callback/", {"code": "c", "state": "wrong"}).status_code, 400)
             self.client.get("/review/github/callback/", {"code": "c", "state": state})
             again = self.client.get("/review/github/callback/", {"code": "c", "state": state})
-        self.assertEqual(again.status_code, 400)
         self.assertEqual(sum(1 for c in calls if c[1].endswith("/reviews")), 1)
+        # (the review may be posted all the same: by the first answer, before the result's page expired)
+        for page, status in ((again, 400), (self.client.get(f"/review/done/{'x' * 22}/"), 404)):
+            self.assertContains(page, "Check the pull request", status_code=status)
+            self.assertNotContains(page, "Nothing was posted", status_code=status)
 
     def test_posting_is_off_without_app_credentials(self):
         with mock.patch.dict(os.environ, {"GITHUB_APP_CLIENT_SECRET": ""}):
@@ -591,7 +689,7 @@ class SplitOriginTests(SimpleTestCase):
     def test_preview_pages_move_to_the_preview_origin(self):
         with mock.patch.dict(os.environ, self.ENV):
             resp = self.client.get("/pr-preview/pr-7/", HTTP_HOST="learn.example")
-        self.assertEqual(resp.status_code, 301)
+        self.assertEqual(resp.status_code, 302, "not a permanent one, which browsers keep")
         self.assertEqual(resp["Location"], "https://previews.example/pr-preview/pr-7/")
 
     def test_the_preview_origin_serves_nothing_else(self):
@@ -646,8 +744,8 @@ class CommitPlanningTests(SimpleTestCase):
         self.assertEqual(problems, [])
         self.assertEqual(new.count("**straight**"), 1, "the copy without the heading above it stays")
 
-    def plan(self, start, head=TWINS):
-        return review.plan_edit(harder(start), twins().locate(MASTER, start, start + 5), head)
+    def plan(self, start, known=True):
+        return review.plan_edit(harder(start), twins().locate(MASTER, start, start + 5), twins().sources(MASTER) if known else None)
 
     def test_the_same_lines_in_two_places_are_told_apart_by_what_is_around_them(self):
         """(two exercises' difficulty boxes: the two lines either side of "Difficulty: 1" are the same in both)"""
@@ -664,7 +762,7 @@ class CommitPlanningTests(SimpleTestCase):
         self.assertEqual((problems, both.count("> Difficulty: 2"), both.count("> Difficulty: 1")), ([], 2, 0))
 
     def test_without_the_file_it_cant_tell_them_apart_and_says_so(self):
-        _, problems = review.apply_edits("\n".join(TWINS), [self.plan(25, head=None)])
+        _, problems = review.apply_edits("\n".join(TWINS), [self.plan(25, known=False)])
         self.assertEqual(problems, [f"{MASTER} line 26: the text you edited appears more than once"])
 
     def test_told_apart_in_a_later_version_of_the_file_too_and_never_by_guessing(self):
@@ -676,7 +774,7 @@ class CommitPlanningTests(SimpleTestCase):
         renamed = "\n".join(TWINS).replace("implement `GatedMLP`", "implement `silu`")  # the heading it was told by
         new, problems = review.apply_edits(renamed, [edit])
         self.assertEqual((new, len(problems)), (renamed, 1), "which of the two it was can't be known now: not placed")
-        self.assertIn("appears more than once", problems[0])
+        self.assertIn("has changed since", problems[0])
 
     def test_lines_to_tell_an_edit_apart(self):
         told = review._told_apart
@@ -731,6 +829,8 @@ class CommitFlowTests(SimpleTestCase):
             resp = self.start()
         self.assertEqual(resp.status_code, 403)
         self.assertContains(resp, "submit your edits as a review", status_code=403)
+
+    test_a_commit_kept_open_too_long_leads_back_too = PostingFlowTests.test_a_review_kept_open_too_long_leads_back_to_the_preview
 
     def test_confirm_page_shows_the_diff(self):
         resp = self.start()
@@ -855,3 +955,81 @@ class ReviewConfigTests(SimpleTestCase):
 
     def test_commit_button_when_turned_on(self):
         self.assertTrue(self.config({"REVIEW_COMMITS": "1"})["commitUrl"].endswith("/review/pr-7/commit/"))
+
+
+class ReviewScriptTests(SimpleTestCase):
+    """What only a browser can run: that the lines it hangs on are there."""
+
+    STATIC = Path(review.__file__).parent / "static" / "previews"
+
+    def test_what_is_written_is_kept_and_says_what_it_is_on(self):
+        script = (self.STATIC / "js" / "review.js").read_text()
+        for line in (
+            'window.addEventListener("pagehide", keepBox);',  # text in an open box, when the page is left
+            "keepalive: text.length < 2e4,",  # ...and in a local audit, where it goes to the file
+            "if (openBox && !openBox.card.isConnected) {",  # ...and when the page is redrawn around it
+            "draft.items.findIndex(function (i) { return i.id === item.id; })",  # another tab has changed the draft
+            "c.els.every(function (e) { return e.isConnected; })",  # a diagram has taken its block's place
+            "c.hash === item.hash && isUnder(item, c.start)",  # a copy of its block, under another heading
+            "if (k === part.length && isUnder(item, j + 1)) at.push(j + 1);",
+            "if (item.under) ask.under = item.under;",
+        ):
+            self.assertIn(line, script)
+        self.assertEqual(script.count('"quote", "line", "under", '), 2)  # what a draft can have, and what is submitted
+        self.assertIn('["under", "hash", "original"].forEach(', script)  # ...or committed
+
+    def test_the_page_shows_what_the_draft_has(self):
+        script = (self.STATIC / "js" / "review.js").read_text()
+        for line in (
+            "if (boxHasText()) return;\n    if (openBox) openBox.close();\n    if (existing) article",  # a card goes when its box opens
+            "return i !== item; });\n      saveDraft();\n      renderCards();",  # Delete: the block is as it was
+            'openComposer(cell, "suggestion", "", draft.items.find(',  # Edit on a block you have edited: that edit, not a second
+            "rendered[item.replacement] !== false",  # an edit that can't be drawn is a card...
+            "{ rendered[text] = false; renderCards(); return null; }",  # ...as soon as the site refuses it
+            "rendered[text] = false;\n          renderCards();\n          setTimeout(function () { delete rendered[text]; renderCards(); }",
+            'if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })\n      .catch(function () { return { threads: []',
+            "if (data.error) toast(data.error",  # the pull request's comments couldn't be read
+            "if (!cantKeep) toast(",  # the browser doesn't keep the draft
+            'var SKIP = ".katex, svg, .rv-copy, button, .diff-gone";',  # only the reviewer's own changes are marked...
+            "cell.els.forEach(function (e) { window.renderMath(e); });",  # ...not the page's formulas, still to be drawn
+            "submit.disabled = !n && !summary.value.trim();",  # an overall comment alone can be submitted
+            "if (typing != null) { summary.focus(",  # the panel is drawn again while the comment is being typed
+        ):
+            self.assertIn(line, script)
+        self.assertNotRegex(script, r"card\.remove\(\);\s*openComposer\(")  # (the box may not open)
+
+    def test_a_card_gone_to_from_another_page_is_kept_in_view_while_the_page_grows(self):
+        script = (self.STATIC / "js" / "review.js").read_text()
+        self.assertIn("setInterval(function () { if (arriving) arrive();", script)
+        self.assertIn('card.scrollIntoView({ block: "center", behavior: "instant" });', script)
+        self.assertIn('card.classList.remove("rv-flash"); }, 1600);', script)  # (left on, the panel couldn't light it up again)
+
+    def test_as_on_the_website_works_after_a_reload_and_after_a_failure(self):
+        script, worker = ((self.STATIC / "js" / name).read_text() for name in ("review.js", "convert-worker.js"))
+        self.assertIn("fetchMaster(item.path).then(function () {", script)  # the file isn't there yet after a reload
+        self.assertIn("if (siteViews[k].error) delete siteViews[k];", script)
+        self.assertIn("converter = null;  // (started afresh next time)", script)
+        self.assertIn("function (err) { converter = null;", script)
+        self.assertIn("ready = null;  // (started afresh next time)", worker)
+
+    def test_restore_brings_the_overall_comment(self):
+        script = (self.STATIC / "js" / "review.js").read_text()
+        self.assertIn('draft.summary += (draft.summary && "\\n\\n") + d.summary;', script)
+        self.assertIn("if (!d.items.length && !d.summary) throw", script)
+
+    def test_a_formula_is_quoted_as_its_tex(self):
+        script = (self.STATIC / "js" / "review.js").read_text()
+        self.assertIn('querySelectorAll(".katex annotation")', script)
+        self.assertIn("? selectedText(sel) :", script)
+        self.assertIn("Math.max(rect.top - 40, 8)", script)  # (and Comment is in sight when the selection starts above the window)
+
+    def test_prose_wraps_in_a_change_shown_read_only(self):
+        editor = (self.STATIC / "js" / "editor.js").read_text()
+        self.assertIn('"rv-ed rv-ed-view" + (opts.mode === "markdown" ? " rv-ed-wrap" : "")', editor)
+        self.assertIn("root.scrollTop = at.offsetTop", editor)  # ...and a box shorter than the text opens at the change
+        self.assertIn(".rv-ed-view.rv-ed-wrap .rv-ed-line { white-space: pre-wrap;", (self.STATIC / "css" / "previews.css").read_text())
+
+    def test_the_editor_opens_right_under_the_bars(self):
+        css = (self.STATIC / "css" / "previews.css").read_text()
+        self.assertRegex(css, r"html\.arena-preview \{\s*scroll-padding-top: var\(--header-height\);")
+        self.assertIn(".rv-composer.rv-inplace { scroll-margin-top: 8px; }", css)
