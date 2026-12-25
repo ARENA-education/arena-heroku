@@ -66,10 +66,10 @@ Solutions appear in dropdowns below exercises. **Use hints liberally** - they're
 
 ### System requirements
 
-- **GPU**: we recommend 16GB of VRAM, e.g. an **RTX A4000** - see pricing on [VastAI](https://vast.ai/pricing). The days that load bigger models check how much memory your GPU has, and switch to smaller or quantized models if it isn't enough, so every day runs on 16GB (only the activation capping section of [4.4] needs 24GB). A 12GB card such as the **RTX 3060** is enough for most days, but not for [1.3.1]-[1.3.4], [1.4.2] and [4.1].
+- **GPU**: we recommend 16GB of VRAM, e.g. an **RTX A4000** - see pricing on [VastAI](https://vast.ai/pricing). The days that load bigger models check how much memory your GPU has, and switch to smaller or quantized models if it isn't enough, so every day runs on 16GB (only the activation capping section of [4.4] needs 24GB). A 12GB card such as the **RTX 3060** (about 11.5 GiB usable) is enough for most days: the [system requirements](/system-requirements/) page shows which ones need more.
 - **NVIDIA driver**: version 580 or newer, because the PyTorch version that we install is built for CUDA 13. `nvidia-smi` shows the version.
 - **RAM**: 16GB is plenty (rule of thumb: 2x VRAM).
-- **Storage**: 50GB is enough for chapters 0, 2 and 3. Some days in chapters 1 and 4 download 30GB or more of model weights, and [1.3.1] downloads 86GB: take 150GB for those chapters, and delete the models of earlier days (in `~/.cache/huggingface`) if you run out.
+- **Storage**: 50GB is enough for chapters 0, 2 and 3. Some days in chapters 1 and 4 download 30GB or more of model weights, and [1.3.1] downloads about 90GB: take 150GB for those chapters, and delete the models of earlier days (in `~/.cache/huggingface`) if you run out.
 - **Bandwidth**: 100Mbps+ recommended for downloading models/datasets.
 
 The [system requirements](/system-requirements/) page lists, for each day, whether it needs a GPU, how much memory, how much it downloads, and which API keys.
@@ -381,7 +381,7 @@ Filter by
 * at least 50GB of disk space, or 150GB for chapters 1 and 4. This slider also sets the size of your disk, which you can't change later
 * at least 100Mbps of bandwidth
 * One of the GPUs in the above table (RTX 3000-series, A4000, A5000).
-* a "Max CUDA" of at least 13.0: this means that the machine's NVIDIA driver is new enough for our PyTorch version
+* a "Min Cuda Version" (under "Machine Options") of 13.0: this means that the machine's NVIDIA driver is new enough for our PyTorch version
 
 Click "Rent" to spin up your machine.
 
