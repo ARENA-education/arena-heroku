@@ -2270,6 +2270,10 @@ html[data-code-wrap="scroll"] .markdown-content pre code {
     color: var(--color-text-muted);
 }
 
+.site-footer p a {
+    text-decoration: underline;
+}
+
 /* --------------------------------------------------------------------------
    Subsection Navigation
    -------------------------------------------------------------------------- */
