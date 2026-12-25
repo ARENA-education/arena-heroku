@@ -340,19 +340,36 @@ class NestedListIndentTests(SimpleTestCase):
             ("- a\n\n```\n  - not nested\n```\n", "  - not nested"),  # fenced code after a list
             ("Text\n\n    - code\n      - more\n", "  - more"),  # an indented code block
             ("Text\n\n    >>> x = 1\n", "&gt;&gt;&gt; x = 1"),  # Python prompts in one
+            ("```\n- a\n  ```py\n  - b\n  ```\n```\n", "  ```py\n  - b\n  ```"),  # a fence inside fenced code
         ]:
             out = self.render(text)
             self.assertIn(literal, out)
             self.assertIsNone(self.NESTED.search(out))
 
     def test_text_after_list_end_is_not_code(self):
+        out = self.render("* * *\n\n  Then run it.\n")  # after a thematic break
+        self.assertIn("<p>Then run it.</p>", out)
+        self.assertNotIn("<pre>", out)
+
+    def test_code_block_inside_an_item(self):
+        """It is code, in its item, with its own indents and blank lines, and the list goes on after it."""
         for text in [
-            "- Install:\n\n  ```bash\n  pip install x\n  ```\n\n  Then run it.\n",  # after an indented fence
-            "* * *\n\n  Then run it.\n",  # after a thematic break
+            "- Install:\n  ```bash\n  if x\n\n    pip\n  ```\n- Run\n",
+            "1. Install:\n\n   ```bash\n   if x\n\n     pip\n   ```\n\n   More.\n2. Run\n",
+            "- a\n    - Install:\n        ~~~bash\n        if x\n\n          pip\n        ~~~\n        More.\n    - Run\n",
         ]:
-            out = self.render(text)
-            self.assertIn("<p>Then run it.</p>", out)
-            self.assertNotIn("<pre>", out)
+            with self.subTest(text=text):
+                out = self.render(text)
+                item = re.search(r"<li>\s*(?:<p>)?Install:(.*?)</li>\s*<li>\s*(?:<p>)?Run", out, re.DOTALL)[1]
+                code = re.search(r'<div class="codehilite"><pre>(.*?)</pre>', item, re.DOTALL)[1]
+                self.assertEqual(re.sub(r"<[^>]+>", "", code), "if x\n\n  pip\n")
+                self.assertEqual("More." in text, "More." in item)
+
+    def test_code_block_in_a_dropdown_inside_an_item(self):
+        out = self.render("1. a\n    - b\n    <details><summary>Example</summary>\n    \n    ```json\n    {\n        \"k\": 1\n    }\n    ```\n    </details>\n2. c\n")
+        inside = re.search(r"<details>(.*?)</details>", out, re.DOTALL)[1]
+        self.assertIn('{\n    "k": 1\n}\n', re.sub(r"<[^>]+>", "", inside).replace("&quot;", '"'))
+        self.assertRegex(out, r"</details>\s*</li>\s*</ul>\s*</li>\s*<li>c</li>")
 
     def test_nested_list_inside_dropdown(self):
         out = self.render("<details>\n<summary>Hint</summary>\n\n- a\n  - b\n</details>\n")
