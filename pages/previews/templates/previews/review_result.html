@@ -30,7 +30,7 @@
     {% elif done and not errors %}
     <p class="review-eyebrow">Done</p>
     <h1>Posted {{ posted }} comment{{ posted|pluralize }} to pull request #{{ pr }}</h1>
-    <p class="review-lede">They're on GitHub now, under your name, and they'll show on the preview too.{% if already %} {{ already }} more {{ already|pluralize:"was,were" }} there already, from an earlier submit, and {{ already|pluralize:"wasn't,weren't" }} posted again.{% endif %}</p>
+    <p class="review-lede">{{ posted|pluralize:"It's,They're" }} on GitHub now, under your name, and {{ posted|pluralize:"it'll,they'll" }} show on the preview too.{% if already %} {{ already }} more {{ already|pluralize:"was,were" }} there already, from an earlier submit, and {{ already|pluralize:"wasn't,weren't" }} posted again.{% endif %}</p>
     {% elif done and unfinished %}
     <p class="review-eyebrow">Nothing was posted</p>
     <h1>You have an unfinished review on pull request #{{ pr }}</h1>

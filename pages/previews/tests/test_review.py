@@ -581,6 +581,7 @@ class PostingFlowTests(SimpleTestCase):
             mocks["post"].side_effect, mocks["delete"].side_effect = post, delete
             resp = self.client.get("/review/github/callback/", {"code": "c0de", "state": state}, follow=True)
         self.assertContains(resp, "Posted 1 comment to pull request #7")
+        self.assertContains(resp, "It&#x27;s on GitHub now, under your name, and it&#x27;ll show")
         exchange = calls[0][2]["data"]
         self.assertEqual((exchange["code"], exchange["client_secret"]), ("c0de", "s3cret"))
         self.assertTrue(exchange["code_verifier"])

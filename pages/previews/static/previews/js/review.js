@@ -1918,8 +1918,8 @@
       var commit = el("button", "rv-btn rv-btn-primary", "Commit " + nEdits + " edit" + (nEdits === 1 ? "" : "s") + "…");
       commit.type = "button";
       commit.disabled = nConflicts > 0;
-      if (nConflicts) commit.title = "Resolve the conflicts (in red) first";
-      commit.title = "Commit your edits to the pull request's branch, as you. You see the diff first; needs push access.";
+      commit.title = nConflicts ? "Resolve the conflicts (in red) first"
+        : "Commit your edits to the pull request's branch, as you. You see the diff first; needs push access.";
       commit.addEventListener("click", commitEdits);
       actions.appendChild(commit);
     }
