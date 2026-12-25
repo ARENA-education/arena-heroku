@@ -430,7 +430,7 @@ class JsonApiInputTests(SimpleTestCase):
         return self.client.post(url, data=body, content_type="application/json")
 
     def test_non_object_bodies(self):
-        for url in ("/api/chat/", "/api/token-count/", "/api/download-papers/"):
+        for url in ("/api/chat/", "/api/download-papers/"):
             for body in ("[]", '"x"', "1", "null", "{"):
                 with self.subTest(url=url, body=body):
                     self.assertEqual(self.post(url, body).status_code, 400)
@@ -492,10 +492,6 @@ class JsonApiInputTests(SimpleTestCase):
         self.assertEqual(resp.status_code, 500)
         self.assertEqual(resp.json(), {"error": "You exceeded your current quota"})
         self.assertIn("RuntimeError: You exceeded", logs.output[0])
-
-    def test_token_count_non_string_text(self):
-        self.assertEqual(self.post("/api/token-count/", json.dumps({"text": ["a"]})).status_code, 400)
-        self.assertEqual(self.post("/api/token-count/", json.dumps({"text": "hello world"})).json(), {"tokens": 2})
 
     def test_download_papers_bad_section_ids(self):
         for ids in ("01_transformers", [["x"]], [{"a": 1}]):

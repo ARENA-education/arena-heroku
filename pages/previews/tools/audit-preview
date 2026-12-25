@@ -44,7 +44,7 @@ from pathlib import Path
 
 SITE = Path(__file__).resolve().parents[3]  # this site's folder: .../pages/previews/tools/audit-preview
 HOME = Path(os.environ.get("ARENA_AUDIT_HOME") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "arena-audit")
-NEEDS = ("django", "whitenoise", "markdown", "pygments", "tiktoken", "requests", "yaml", "tabulate", "markdown_it")
+NEEDS = ("django", "whitenoise", "markdown", "pygments", "requests", "yaml", "tabulate", "markdown_it")
 EXTRA = ("tabulate", "markdown-it-py")  # the converter's, beyond this site's requirements.txt
 MASTER_RE = re.compile(r"infrastructure/chapters/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*master_(\d[0-9_]*)\.py\Z")
 MARKER_RE = re.compile(r"<!-- arena-src: (infrastructure/chapters/[A-Za-z0-9_./-]+\.py)#L\d+-L\d+")

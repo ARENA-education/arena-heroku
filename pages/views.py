@@ -14,7 +14,6 @@ from urllib.parse import unquote
 
 import markdown as md
 import requests
-import tiktoken
 from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import cache_control
@@ -44,9 +43,6 @@ LOCAL_ARENA_PATHS = [
     Path(__file__).parent.parent.parent.parent / "ARENA_materials",
     Path(__file__).parent.parent.parent / "ARENA_materials",
 ]
-
-# Initialize tiktoken encoder (cl100k_base is used by GPT-4, Claude, etc.)
-_tiktoken_encoder = tiktoken.get_encoding("cl100k_base")
 
 # Delimiter for sub-sections within a markdown file
 SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
@@ -1001,34 +997,6 @@ def _json_object(body: bytes) -> dict:
     if not isinstance(data, dict):
         raise json.JSONDecodeError("Expected a JSON object", "", 0)
     return data
-
-
-@csrf_exempt
-@require_POST
-def token_count_api(request):
-    """
-    API endpoint to count tokens in text using tiktoken.
-    Accepts JSON body with 'text' field.
-    Returns token count.
-    """
-    try:
-        data = _json_object(request.body)
-        text = data.get("text", "")
-
-        if not text:
-            return JsonResponse({"tokens": 0})
-        if not isinstance(text, str):
-            return JsonResponse({"error": "'text' must be a string"}, status=400)
-
-        # Use allowed_special="all" to handle markdown content that may contain
-        # sequences resembling special tokens (e.g., <|endoftext|>)
-        tokens = _tiktoken_encoder.encode(text, allowed_special="all")
-        return JsonResponse({"tokens": len(tokens)})
-
-    except json.JSONDecodeError:
-        return JsonResponse({"error": "Invalid JSON"}, status=400)
-    except Exception as e:
-        return JsonResponse({"error": str(e)}, status=500)
 
 
 # System prompt for the chat assistant

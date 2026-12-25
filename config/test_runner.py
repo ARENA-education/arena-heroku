@@ -92,6 +92,5 @@ class Runner(DiscoverRunner):
         os.environ.update(self._site_config)
 
     def run_suite(self, suite, **kwargs):
-        # (from here on: the test modules are imported by now, and importing the site loads its tokeniser's data)
         with no_network():
             return super().run_suite(suite, **kwargs)
