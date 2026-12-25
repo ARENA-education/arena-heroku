@@ -1284,7 +1284,7 @@
         converter.asked = {};
       };
     }
-    var day = (/master_(\d[0-9_]*)\.py$/.exec(path) || [])[1];
+    var day = (/master_([0-9A-Z][0-9a-z_]*)\.py$/.exec(path) || [])[1];
     return converter.files.then(function (files) {
       return new Promise(function (resolve) {
         var n = ++converter.n;
