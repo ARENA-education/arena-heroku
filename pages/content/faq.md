@@ -10,9 +10,9 @@ For this and related questions, see our [informational site](https://www.arena.e
 
 ## Does this page replace the Streamlit page?
 
-You can use either this website or the Streamlit page - both will still exist & be supported going forwards (they both pull material from the same [GitHub repo](https://github.com/ARENA-education/ARENA_materials), which is also the repo that hosts the exercises).
+Yes. The Streamlit pages are no longer maintained, and some of what they say is out of date (for example, their setup instructions), so please use this website. Both take their material from the same [GitHub repo](https://github.com/ARENA-education/ARENA_materials), which is also the repo that hosts the exercises.
 
-Going forward, we recommend people use this website rather than the Streamlit page, because it provides an improved user experience (e.g. better chatbot, ability to download exercise context, etc). We created it because the course was getting too large & complex for Streamlit to give us the flexibility we wanted.
+We created this website because the course was getting too large & complex for Streamlit to give us the flexibility we wanted. It also provides an improved user experience (e.g. better chatbot, ability to download exercise context, etc).
 
 ---
 
@@ -30,7 +30,7 @@ For detailed setup instructions (including how to set up a virtual machine), see
 
 ## How can I contribute to this website?
 
-This website is open source! If you find bugs, want to suggest improvements, or would like to contribute code, visit the [arena-heroku GitHub repository](https://github.com/callummcdougall/arena-heroku).
+This website is open source! If you find bugs, want to suggest improvements, or would like to contribute code, visit the [arena-heroku GitHub repository](https://github.com/ARENA-education/arena-heroku).
 
 - **Report issues** - open an issue on GitHub describing the bug or suggestion.
 - **Submit a pull request** - fork the repo, make your changes, and open a PR. We welcome contributions of all kinds: bug fixes, UI improvements, new features, and documentation.
