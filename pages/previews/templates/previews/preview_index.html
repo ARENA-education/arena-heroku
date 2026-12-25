@@ -20,8 +20,12 @@
         </li>
         {% endfor %}
     </ul>
-    {% else %}
+    {% elif not unplaced %}
     <p>This pull request does not change any page of the website.</p>
+    {% endif %}
+    {% if unplaced %}
+    <p>Built, but not in this preview's list of days (<code>chapters</code> in <code>config.yaml</code>), so nothing leads there:
+    {% for page in unplaced %}<code>{{ page }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}</p>
     {% endif %}
 </div>
 {% endblock %}

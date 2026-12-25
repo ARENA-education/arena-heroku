@@ -12,7 +12,7 @@ from django.test import Client, RequestFactory, SimpleTestCase, override_setting
 
 from pages.previews import review
 
-from .test_review import HEAD, HEAD_SHA, MASTER, MERGED, PLAIN_STATIC, context
+from .test_review import BOX, HEAD, HEAD_SHA, MASTER, MERGED, PLAIN_STATIC, TWINS, context, harder, twins
 
 LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 ENV = {"GITHUB_APP_CLIENT_ID": "Iv1.test", "GITHUB_APP_CLIENT_SECRET": "s3cret", "MAIN_SITE_URL": "",
@@ -150,8 +150,6 @@ class PatchTests(Flow):
 
     def test_edits_to_two_copies_of_the_same_lines(self):
         """Two exercises with the same difficulty box, both made harder: each edit is put on its own box."""
-        from .test_review import harder, twins
-
         with mock.patch.object(review, "_context_for", side_effect=lambda pr: twins()):
             resp = self.start([harder(25), harder(8)], url=self.URL)
             one = self.start([harder(25)], url=self.URL)
@@ -161,6 +159,18 @@ class PatchTests(Flow):
         self.assertEqual([l for l in diff if l[:1] in ("+", "-") and l[:3] not in ("+++", "---")],
                          ["-> Difficulty: 1", "+> Difficulty: 2"] * 2)
         self.assertEqual([l for l in one.content.decode().split("\n") if l.startswith("@@")], ["@@ -23,7 +23,7 @@"], "the second box alone")
+
+    def test_an_edit_of_lines_main_wrote_never_lands_on_a_copy(self):
+        """The second exercise's box, which the pull request's file has with another line in it, or not at all."""
+        def patch(head):
+            ctx = twins()
+            ctx._maps[MASTER] = (TWINS, head, review._LineMap(TWINS, head))
+            with mock.patch.object(review, "_context_for", return_value=ctx):
+                return self.start([harder(25)], url=self.URL)
+
+        older = patch(TWINS[:26] + ["> Importance: 2"] + TWINS[27:])
+        self.assertEqual([l for l in older.content.decode().split("\n") if l.startswith("@@")], ["@@ -23,7 +23,7 @@"], "the second box")
+        self.assertContains(patch(TWINS[:17]), "isn&#x27;t in the pull request&#x27;s file here", status_code=400)
 
     def test_no_patch_without_edits_or_without_a_change(self):
         only_comments = self.start([COMMENT], url=self.URL)
@@ -415,6 +425,17 @@ class ReportTests(Flow):
         self.assertIn("Is &lt;b&gt;this&lt;/b&gt; right? τ", html, "as text: its markup escaped, its letters as they are")
         self.assertNotIn("<b>this</b>", html)
 
+    def test_a_preview_that_is_gone_gives_the_work_back(self):
+        """Its pull request was merged since the page was opened, say: then the preview, with the draft, is a 404 too."""
+        for url in ("/review/pr-7/start/", "/review/pr-7/patch/", "/review/pr-7/commit/"):
+            with mock.patch.object(review, "_context_for", side_effect=review.Http404("gone")):
+                resp = self.start([EDIT], url=url)
+            self.assertContains(resp, "This preview is gone", status_code=400)
+            self.assertContains(resp, "Copy this before you leave the page", status_code=400)
+            self.assertEqual(json.loads(resp.context["report"]), {"items": [EDIT]})
+            for wrong in ("still in your browser", "Back to the preview"):
+                self.assertNotContains(resp, wrong, status_code=400)
+
     def test_what_was_sent_is_shown_with_nothing_hidden_in_it(self):
         """Characters that don't show (here one that reverses the text after it, and an invisible tag letter) are
         written as escapes: the box reads as what it is, and is still the same JSON."""
@@ -564,6 +585,19 @@ class MovedBlockTests(Flow):
         with self.assertRaises(review.Moved):
             ctx.anchor({"path": MASTER, "start": 3, "end": 3, "hash": self.HASH})
 
+    def test_two_copies_are_told_apart_by_the_heading_above(self):
+        """Two exercises' difficulty boxes: an edit of one never goes to the other."""
+        first, second = [i + 1 for i in review._find(TWINS, BOX)]
+        item = {**harder(2), "hash": review.block_hash(BOX), "original": "\n".join(BOX)}
+        for by in (item, {**item, "hash": None}):
+            for name, start in (("MLP", first), ("GatedMLP", second)):
+                draft = review.parse_draft(json.dumps({"items": [{**by, "under": f"### Exercise - implement `{name}`"}]}))
+                self.assertEqual(twins().anchor(draft["items"][0]), (start, start + 5))
+            with self.assertRaises(review.Moved):  # (its own has changed: not on the one that is on its old lines now)
+                twins().anchor({**by, "start": first, "end": first + 5, "under": "### Exercise - implement `ReLU`"})
+            with self.assertRaises(review.Moved):  # (nor on the only one left)
+                twins(TWINS[:17]).anchor({**by, "under": "### Exercise - implement `GatedMLP`"})
+
 
 class NewFileTests(SimpleTestCase):
     """A new day's master is a file the PR adds. GitHub's API sends no patch for one as long as that (checked on a
@@ -699,13 +733,13 @@ class SignInTests(Flow):
 
         with self.settings(SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https")):
             confirm, resp = sign_in()
-            cookie = confirm.cookies["__Host-arena-review"]
+            cookie = confirm.cookies[f"__Host-arena-review-{confirm.context['review_id']}"]
             self.assertTrue(cookie["secure"] and cookie["httponly"])
             self.assertEqual((cookie["samesite"], cookie["path"], cookie["domain"]), ("Lax", "/", ""))
             self.assertEqual(resp.status_code, 302, "the sign-in form passes the same-origin check")
         with self.settings(SECURE_PROXY_SSL_HEADER=None):
             confirm, resp = sign_in()
-            self.assertNotIn("__Host-arena-review", confirm.cookies)
+            self.assertNotIn("__Host-", confirm.cookies.output())
             self.assertEqual(resp.status_code, 403, "without the setting Django takes the visitor's https page for another origin")
 
     def test_settings_trust_the_routers_header_on_heroku_only(self):
@@ -853,6 +887,7 @@ class ConverterApiTests(Flow):
              mock.patch.object(review, "_github_get", side_effect=review.requests.ConnectionError("down")):
             resp = self.client.get(self.URL)
         self.assertEqual((resp.status_code, resp["Content-Type"]), (502, "application/json"))
+        self.assertNotIn("max-age", resp.get("Cache-Control", ""), "or browsers keep the failure too")
         self.assertEqual(self.client.post(self.URL).status_code, 405)
 
     def test_the_page_is_told_where_the_converter_and_its_worker_are(self):

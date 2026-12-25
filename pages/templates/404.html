@@ -22,6 +22,23 @@
             Open the Course Planner
         </a>
     </div>
+    <div id="kept-review" hidden style="text-align: left; margin-top: 3rem;">
+        <p><strong>This browser still has comments or edits you made on this pull request.</strong> If its preview is gone (the pull request was merged or closed, or conflicts with main), this is their text:</p>
+        <pre style="white-space: pre-wrap; overflow-wrap: anywhere;"></pre>
+    </div>
 </div>
 
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  // (the draft of pages/previews/static/previews/js/review.js: no other page can show it once the preview is gone)
+  (function () {
+    var pr = /^\/pr-preview\/(pr-\d+)\//.exec(location.pathname), kept = null, box = document.getElementById("kept-review");
+    try { kept = pr && JSON.parse(localStorage.getItem("arena-review-draft:" + pr[1])); } catch (e) { /* none */ }
+    if (!kept || !((kept.items || []).length || kept.summary)) return;
+    box.querySelector("pre").textContent = JSON.stringify(kept, null, 1);
+    box.hidden = false;
+  })();
+</script>
 {% endblock %}

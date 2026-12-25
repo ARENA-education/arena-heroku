@@ -230,21 +230,32 @@ def fetch_content(md_path: str, preview: dict) -> str:
 def mark_changed_subsections(subsections: list[dict], section: dict, preview: dict | None) -> list[dict]:
     """
     In a PR preview, flag each subsection whose rendered HTML differs from
-    main's (`changed`), so the sidebar can tint it. Main's text gets the same
-    Colab-link rewrite first, so only the PR's own edits count. A section the
-    PR did not regenerate is unchanged throughout; a subsection main lacks is
-    changed. Returns copies: `subsections` may be the render cache's own list.
+    main's (`changed`), so the sidebar can tint it, and keep the links to the
+    course's other pages in the preview. Main's text gets the same Colab-link
+    rewrite and requirements card first, so only the PR's own edits count. A
+    section the PR did not regenerate is unchanged throughout; a subsection
+    main lacks is changed. Returns copies: `subsections` may be the render
+    cache's own list.
     """
-    if preview is None or section.get("path") not in preview["pages"]:
+    if preview is None:
         return subsections
+
+    def shown(s: dict, **more) -> dict:
+        # (in the HTML: with other Markdown than main's, a page the PR leaves alone would be rendered again for each preview)
+        live, here = 'href="https://learn.arena.education/chapter', f'href="{preview["base_path"]}/chapter'
+        return {**s, **more, "html": s["html"].replace(live, here)}
+
+    if section.get("path") not in preview["pages"]:
+        return [shown(s) for s in subsections]
     site = _site()
     try:
-        main = site._parse_subsections(colab_links(site._fetch_content(section["path"]), preview))
+        text = colab_links(site._fetch_content(section["path"]), preview)
+        main = site._parse_subsections(site._inject_requirements(text, section.get("number")))
     except (Http404, requests.RequestException) as e:
         logger.warning("Preview: could not load main's '%s' to compare: %s", section["path"], e)
         main = []
     main_html = {s["id"]: comparable(s["html"]) for s in main}
-    return [{**s, "changed": main_html.get(s["id"]) != comparable(s["html"])} for s in subsections]
+    return [shown(s, changed=main_html.get(s["id"]) != comparable(s["html"])) for s in subsections]
 
 
 def strip_source_markers(html_text: str) -> str:
@@ -309,7 +320,13 @@ def _words(text: str) -> set[str]:
 ALIKE = 0.3  # the share of words two blocks must have in common for one to be taken for what the other became
 
 
-def page_of(preview: dict, master: str, line: int, digest: str | None = None, original: str | None = None) -> dict | None:
+def heading_above(lines: list[str], start: int) -> str:
+    """The heading that line `start` is under. Two exercises' difficulty boxes are the same text: it tells them apart."""
+    return next((l for l in reversed(lines[: start - 1]) if l.startswith("##")), "")
+
+
+def page_of(preview: dict, master: str, line: int, digest: str | None = None, original: str | None = None,
+            under: str | None = None) -> dict | None:
     """
     Where in a preview an edit or comment of a review belongs: {"url", "title", "exact", "start", "end", "by",
     "score"}, or None if no page of the preview is built from that master file. A page of a day is one of its
@@ -318,7 +335,8 @@ def page_of(preview: dict, master: str, line: int, digest: str | None = None, or
 
     `line` is where its block started when it was made, `digest` that block's hash and `original` its text (what
     review.js keeps in a draft). The pull request can have been pushed to since, so the block is looked for by what
-    it was, and by its line only when that fails. `by` says how it was found:
+    it was, and by its line only when that fails; if it is one of several copies, under the heading it was `under`,
+    unless that is gone. `by` says how it was found:
       same  the block is there, unchanged: on that line, or once elsewhere ("exact" is then true)
       like  it was changed, or there are several copies of it: the block that shares most words with it ("score"),
             the nearest one if several do equally
@@ -362,6 +380,9 @@ def page_of(preview: dict, master: str, line: int, digest: str | None = None, or
         exact = by == "same" or (by == "near" and distance(block) == 0)
         return {**block[3], "exact": exact, "start": block[0], "end": block[1], "by": by, "score": round(score, 3)}
 
+    lines = fetch_text(preview["pr"], master).splitlines() if under else []
+    if under in lines:
+        blocks = [b for b in blocks if heading_above(lines, b[0]) == under]
     same = [b for b in blocks if digest and b[2] == digest]
     here = next((b for b in same if b[0] == line), None)
     if here or len(same) == 1:
@@ -405,4 +426,6 @@ def preview_index(request, pr: int):
                 changed.append({"chapter": chapter, "section": section})
     context = site._get_context_base(preview, request)
     context["changed_sections"] = changed
+    placed = {c["section"]["path"] for c in changed}
+    context["unplaced"] = [page.rsplit("/", 1)[-1] for page in preview["pages"] if page not in placed]
     return render(request, "previews/preview_index.html", context)

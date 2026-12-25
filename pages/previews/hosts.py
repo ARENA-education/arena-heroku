@@ -8,14 +8,14 @@ preview could act with that sign-in. So, when both URLs are set:
     redirects everything else to the main site;
   - the main site redirects /pr-preview/... to the preview origin.
 Pick a preview origin that is a different *site*, not a subdomain of the main one (a subdomain can still set
-cookies for the parent domain): another registrable domain, or the app's <name>.herokuapp.com address, which is
+cookies for the parent domain): another registrable domain, or the app's own herokuapp.com address, which is
 on the public suffix list. With either URL unset, one origin serves everything (development).
 """
 
 import os
 from urllib.parse import urlsplit
 
-from django.http import HttpResponsePermanentRedirect, HttpResponseRedirect
+from django.http import HttpResponseRedirect
 
 PREVIEW_PREFIXES = ("/pr-preview/", "/static/", "/api/")
 
@@ -38,5 +38,5 @@ class SplitPreviewOriginMiddleware:
             if on_preview and not request.path.startswith(PREVIEW_PREFIXES):
                 return HttpResponseRedirect(main_url + path)
             if not on_preview and request.path.startswith("/pr-preview/"):
-                return HttpResponsePermanentRedirect(preview_url + path)
+                return HttpResponseRedirect(preview_url + path)  # (browsers keep a permanent one, even a wrong one)
         return self.get_response(request)
