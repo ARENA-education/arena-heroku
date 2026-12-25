@@ -10,6 +10,7 @@ import time
 import uuid
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 
 import markdown as md
 import requests
@@ -18,9 +19,10 @@ from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpRespon
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import cache_control
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST, require_safe
 from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
+from markdown.extensions.fenced_code import FencedBlockPreprocessor
 from openai import OpenAI
 
 from .build_info import get_build_info
@@ -51,7 +53,7 @@ SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
 
 # Bump this string whenever _render_markdown logic changes so that cached
 # entries from a previous code version are automatically invalidated.
-_RENDER_VERSION = "2026-12-23-v8-output-that-wraps"
+_RENDER_VERSION = "2026-12-25-v12-what-is-code"
 
 # Render cache: sha256(version + raw_text) -> parsed subsections list. Bounded:
 # every edit to a page (and every PR preview) adds a new key, and nothing else
@@ -91,6 +93,8 @@ def _try_read_local_arena(md_path: str) -> str | None:
 
 def _fetch_text(url: str) -> str:
     """Fetch text content from a GitHub raw URL (with ETag caching)."""
+    if ".." in unquote(url):  # none of our files has such a path
+        raise Http404(f"Content not found: {url}")
     headers = {}
     token = os.environ.get("GH_TOKEN")
     if token:
@@ -165,7 +169,7 @@ def _preprocess_exercise_blocks(text: str) -> str:
             elif line:
                 description_lines.append(line)
 
-        description = " ".join(description_lines)
+        description = re.sub(r"`([^`]+)`", r"<code>\1</code>", " ".join(description_lines))
 
         # Return HTML that will pass through markdown
         html = f"""<div class="exercise-info">
@@ -291,6 +295,7 @@ def _top_level_details_spans(text: str) -> list[tuple[int, int]]:
     that is never closed runs to the end of `text`, as it would in the browser.
     A stray </details> is ignored.
     """
+    text = FencedBlockPreprocessor.FENCED_BLOCK_RE.sub(lambda m: " " * len(m.group(0)), text)  # a tag inside a code block is code
     pairs, open_starts = [], []
     for m in _DETAILS_TAG.finditer(text):
         if not m.group(1):  # <details ...>
@@ -459,7 +464,7 @@ def _extract_title_from_markdown(text: str) -> str:
     """Extract the first h1 title from markdown text."""
     match = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
     if match:
-        return match.group(1).strip()
+        return match.group(1).replace("`", "").strip()
     return "Untitled"
 
 
@@ -628,14 +633,14 @@ def custom_404(request, exception):
     return render(request, "404.html", context, status=404)
 
 
-@require_GET
+@require_safe
 @cache_control(no_store=True)
 def version_view(request):
     """Debug endpoint: returns current render version with no caching."""
     return JsonResponse({"render_version": _RENDER_VERSION})
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def home(request):
     """Homepage view - displays chapter cards."""
@@ -644,7 +649,7 @@ def home(request):
     return render(request, "home.html", context)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def faq(request):
     """FAQ page."""
@@ -656,7 +661,7 @@ def faq(request):
     return render(request, "faq.html", context)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def dev_page(request):
     """/dev/: how to contribute, and how to review a PR on its preview. Markdown in pages/content/, like the FAQ."""
@@ -667,7 +672,7 @@ def dev_page(request):
 
 SYSTEM_REQUIREMENTS_PATH = "infrastructure/core/system_requirements.json"
 _SYSREQ_TTL = 600  # seconds; the table changes only when ARENA_materials' build regenerates it
-_sysreq_cache: dict = {"at": 0.0, "days": {}}
+_sysreq_cache: dict = {"at": float("-inf"), "days": {}}
 PAID_KEYS = {"OpenRouter", "OpenAI", "Anthropic"}
 
 
@@ -681,9 +686,10 @@ def _system_requirements() -> dict[str, dict]:
             raw = _fetch_text(_raw_url(SYSTEM_REQUIREMENTS_PATH))
         except (Http404, requests.RequestException) as e:
             logger.warning("System requirements unavailable: %s", e)
-            raw = None
+            _sysreq_cache["at"] = time.monotonic() - _SYSREQ_TTL + 60  # ask again in a minute
+            return _sysreq_cache["days"]
     try:
-        days = json.loads(raw)["days"] if raw is not None else {}
+        days = json.loads(raw)["days"]
     except (ValueError, KeyError) as e:
         logger.warning("System requirements JSON unreadable: %s", e)
         days = {}
@@ -721,7 +727,7 @@ def _inject_requirements(text: str, number: str | None) -> str:
     return re.sub(r"^# Introduction[ \t]*$", lambda m: card + m.group(0), text, count=1, flags=re.M)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def system_requirements(request):
     """One table with every day's GPU, runtime, Colab, download, RAM, API-key and API-cost requirements, grouped by chapter.
@@ -758,10 +764,13 @@ def system_requirements(request):
     context["intro"] = _render_markdown(_read_local_content("system_requirements.md"))
     context["groups"] = groups
     context["day_count"] = sum(len(g["rows"]) for g in groups)
-    return render(request, "system_requirements.html", context)
+    response = render(request, "system_requirements.html", context)
+    if not groups:  # GitHub didn't give the table: not a page to keep for an hour
+        response["Cache-Control"] = "no-store"
+    return response
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def setup(request):
     """Setup instructions page."""
@@ -773,7 +782,7 @@ def setup(request):
     return render(request, "setup.html", context)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def planner_view(request):
     """Planner page - interactive week-by-week course schedule builder."""
@@ -782,7 +791,7 @@ def planner_view(request):
     return render(request, "planner.html", context)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=300)
 def chapter_view(
     request,
@@ -861,7 +870,7 @@ def chapter_view(
                 "index": 0,
                 "id": "error",
                 "title": "Error",
-                "html": f"<p>Error loading content: {e}</p>",
+                "html": '<div class="error-message"><p>This page can\'t be loaded right now. Please try again in a minute.</p></div>',
                 "headers": [],
             }
         ]
@@ -874,6 +883,7 @@ def chapter_view(
         (s for s in subsections if s["id"] == current_subsection), subsections[0] if subsections else None
     )
 
+    failed = bool(subsections) and subsections[0]["id"] == "error"  # then neither the browser nor chapter-nav.js may keep the page
     context = _get_context_base(preview, request)
     context.update(
         {
@@ -886,13 +896,16 @@ def chapter_view(
             "current_subsection_data": current_subsection_data,
             # Pass data to JavaScript for client-side navigation
             "chapter_json": _json_for_script({"id": chapter_id, **chapter}),
-            "subsections_json": _json_for_script(subsections),
+            "subsections_json": "" if failed else _json_for_script(subsections),
         }
     )
-    return render(request, "chapter.html", context)
+    response = render(request, "chapter.html", context, status=502 if failed else 200)
+    if failed:
+        response["Cache-Control"] = "no-store"
+    return response
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=300)
 def section_api(request, chapter_id: str, section_id: str, pr: int | None = None):
     """
@@ -944,15 +957,8 @@ def section_api(request, chapter_id: str, section_id: str, pr: int | None = None
         ]
     except requests.RequestException as e:
         logger.warning("RequestException caught: %s", e)
-        subsections = [
-            {
-                "index": 0,
-                "id": "error",
-                "title": "Error",
-                "html": f"<p>Error loading content: {e}</p>",
-                "headers": [],
-            }
-        ]
+        # chapter-nav.js then says so, and asks again at the next click. Without no-store Chrome keeps even a 502 for its max-age.
+        return JsonResponse({"error": "Couldn't read the page from GitHub"}, status=502, headers={"Cache-Control": "no-store"})
 
     return JsonResponse(
         {
@@ -962,7 +968,7 @@ def section_api(request, chapter_id: str, section_id: str, pr: int | None = None
     )
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=300)
 def raw_content_api(request, file_path: str):
     """
@@ -990,7 +996,7 @@ def raw_content_api(request, file_path: str):
     except Http404:
         return HttpResponse("Not found", status=404, content_type="text/plain")
     except requests.RequestException as e:
-        return HttpResponse(f"Error: {e}", status=502, content_type="text/plain")
+        return HttpResponse(f"Error: {e}", status=502, content_type="text/plain", headers={"Cache-Control": "no-store"})
 
 
 def _json_object(body: bytes) -> dict:
@@ -1051,30 +1057,13 @@ DEFAULT_CHAT_MODEL = "gpt-4.1-mini"
 
 
 def _stream_chat_response(messages: list, model: str):
-    """Generator that streams chat responses from OpenAI."""
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        yield "Error: OPENAI_API_KEY environment variable not set"
-        return
-
-    try:
-        client = OpenAI(api_key=api_key)
-
-        stream = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            stream=True,
-        )
-
-        for chunk in stream:
-            if chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
-
-    except Exception as e:
-        yield f"Error: {str(e)}"
+    """Ask OpenAI and return its answer piece by piece. If it refuses (no credit, too long), this raises, before any answer starts."""
+    client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+    stream = client.chat.completions.create(model=model, messages=messages, stream=True)
+    return (chunk.choices[0].delta.content for chunk in stream if chunk.choices[0].delta.content)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=300)
 def static_context_api(request):
     """
@@ -1188,6 +1177,7 @@ def chat_api(request):
     except json.JSONDecodeError:
         return JsonResponse({"error": "Invalid JSON"}, status=400)
     except Exception as e:
+        logger.exception("Chat failed")
         return JsonResponse({"error": str(e)}, status=500)
 
 
@@ -1209,7 +1199,6 @@ SECTION_PAPERS = {
         {"arxiv": "2203.02155", "title": "Training language models to follow instructions (InstructGPT)"},
     ],
     "02_intro_mech_interp": [  # 1.2 Intro to Mech Interp
-        {"arxiv": "2309.15046", "title": "A Mathematical Framework for Transformer Circuits"},
         {"arxiv": "2209.11895", "title": "In-context Learning and Induction Heads"},
     ],
     "11_probing": [  # 1.3.1 Probing for Deception
@@ -1241,7 +1230,7 @@ SECTION_PAPERS = {
     ],
     "31_brackets": [  # 1.5.1 Balanced Bracket Classifier
         {"arxiv": "2209.10652", "title": "Toy Models of Superposition"},
-        {"arxiv": "2312.06550", "title": "Towards Monosemanticity (arXiv version)"},
+        {"local": "monosemanticity_2023.txt", "title": "Towards Monosemanticity (2023)"},
     ],
     "32_grokking": [  # 1.5.2 Grokking & Modular Arithmetic
         {"local": "grokking_analysis.txt", "title": "A Mechanistic Interpretability Analysis of Grokking"},
@@ -1362,7 +1351,7 @@ def download_papers_api(request):
                 except Exception as e:
                     # Log error but continue with other papers
                     logger.warning("Error fetching paper %s: %s", key, e)
-                    continue
+                    zip_file.writestr(f"NOT INCLUDED - {safe_title}.txt", f"This paper could not be fetched just now: https://arxiv.org/abs/{paper.get('arxiv', '')}\n")
 
         zip_buffer.seek(0)
 

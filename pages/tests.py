@@ -1,8 +1,10 @@
 import gzip
+import io
 import json
 import os
 import re
 import tempfile
+import zipfile
 import zlib
 from pathlib import Path
 from unittest import mock
@@ -90,6 +92,12 @@ class RawContentApiTests(SimpleTestCase):
                 self.assertEqual(resp.status_code, 404)
                 self.assertEqual(resp.content, b"Not found")
 
+    @mock.patch.object(views, "fetch_github_text", side_effect=AssertionError("must not reach GitHub"))
+    def test_a_path_that_climbs_is_not_fetched(self, *_):
+        for path in ("../../../x.md", "%2e%2e/%2E%2E/x.md", "..%2F..%2Fx.md"):
+            with self.subTest(path=path), self.assertRaises(Http404):
+                views._fetch_text(views._raw_url(path))
+
 
 class LocalContentTests(SimpleTestCase):
     """`local_path` comes from ARENA_materials' config.yaml: it may only name a file in pages/content/."""
@@ -171,6 +179,7 @@ class GithubCacheTests(SimpleTestCase):
         self.gc = github_cache
         github_cache.invalidate_cache()
         self.addCleanup(github_cache.invalidate_cache)
+        self.addCleanup(setattr, github_cache, "_last_failure", 0.0)
 
     def _resp(self, status, text="", etag=""):
         import requests
@@ -194,6 +203,11 @@ class GithubCacheTests(SimpleTestCase):
                 self.gc.fetch_github_text(self.URL)
         self.assertNotIn(self.URL, self.gc._cache)
 
+    def test_an_unchanged_file_comes_from_the_copy(self):
+        self.gc._cache[self.URL] = self.gc.CacheEntry(content="é".encode(), etag='"e1"', last_validated=0)
+        with mock.patch.object(self.gc.requests, "get", return_value=self._resp(304)):
+            self.assertEqual(self.gc.fetch_github_text(self.URL), "é")
+
     def test_outage_serves_stale_and_backs_off(self):
         import requests
 
@@ -201,12 +215,22 @@ class GithubCacheTests(SimpleTestCase):
             self.gc.fetch_github_text(self.URL)
         for failure in (requests.ConnectionError("down"), self._resp(503), self._resp(429)):
             with self.subTest(failure=failure):
-                self.gc._cache[self.URL].last_validated = 0
+                self.gc._cache[self.URL].last_validated = self.gc._last_failure = 0
                 kwargs = {"side_effect": failure} if isinstance(failure, Exception) else {"return_value": failure}
                 with mock.patch.object(self.gc.requests, "get", **kwargs) as get:
                     self.assertEqual(self.gc.fetch_github_text(self.URL), "v1")
                     self.assertEqual(self.gc.fetch_github_text(self.URL), "v1")  # within the grace period now
                 self.assertEqual(get.call_count, 1)
+
+    def test_one_file_finds_out_that_github_is_down(self):
+        import requests
+
+        for url in "abc":
+            self.gc._cache[url] = self.gc.CacheEntry(content=url.encode(), etag="", last_validated=0)
+        with mock.patch.object(self.gc.requests, "get", side_effect=requests.Timeout("hangs")) as get:
+            self.assertEqual([self.gc.fetch_github_text(url) for url in "abc"], ["a", "b", "c"])
+        self.assertEqual(get.call_count, 1)
+        self.assertLess(get.call_args.kwargs["timeout"], 5)  # (there is a copy: no reason to wait long for a newer one)
 
     def test_outage_with_nothing_cached_raises(self):
         import requests
@@ -214,6 +238,27 @@ class GithubCacheTests(SimpleTestCase):
         with mock.patch.object(self.gc.requests, "get", side_effect=requests.ConnectionError("down")):
             with self.assertRaises(requests.ConnectionError):
                 self.gc.fetch_github_text(self.URL)
+
+
+@override_settings(STORAGES=PLAIN_STATIC)
+@mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch0", "section_count": 2, **CHAPTER}])
+@mock.patch.object(views, "get_section", return_value=CHAPTER["sections"][1])
+@mock.patch.object(views, "get_chapter", return_value=CHAPTER)
+class GithubDownTests(SimpleTestCase):
+    """GitHub can't be reached and there is no older copy: the browser must neither show the error as the page nor keep it."""
+
+    def test_failed_answers_are_errors_and_are_not_stored(self, *_):
+        import requests
+
+        with mock.patch.object(views, "_fetch_content", side_effect=requests.ConnectionError("HTTPSConnectionPool(...)")):
+            for url in ("/ch0/02_cnns/", "/api/ch0/02_cnns/", "/api/raw/ch0/instructions/pages/02.md"):
+                with self.subTest(url=url):
+                    resp = self.client.get(url)
+                    self.assertEqual(resp.status_code, 502)
+                    self.assertIn("no-store", resp["Cache-Control"])  # Chrome keeps even a 502 for its max-age
+            page = self.client.get("/ch0/02_cnns/")
+        self.assertNotContains(page, "HTTPSConnectionPool", status_code=502)
+        self.assertNotContains(page, 'id="subsections-data"', status_code=502)  # chapter-nav.js would show the error again at every later click
 
 
 class RenderCacheTests(SimpleTestCase):
@@ -308,6 +353,13 @@ class GzipTests(SimpleTestCase):
         self.assertLess(len(resp.content), len(fetch.return_value) // 10)
         self.assertNotIn("Content-Encoding", self.client.get("/api/raw/ch0/instructions/pages/01.md"))
 
+    @mock.patch.object(views, "_fetch_content", return_value="# Rays\n" * 1000)
+    def test_an_unchanged_page_is_not_sent_again(self, *_):
+        headers = {"Accept-Encoding": "gzip"}
+        headers["If-None-Match"] = self.client.get("/api/raw/ch0/instructions/pages/01.md", headers=headers)["ETag"]
+        again = self.client.get("/api/raw/ch0/instructions/pages/01.md", headers=headers)
+        self.assertEqual((again.status_code, again.content), (304, b""))
+
     @mock.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
     def test_chat_stream_is_not_buffered(self, _):
         chunks = []
@@ -382,6 +434,25 @@ class JsonApiInputTests(SimpleTestCase):
         self.assertEqual(sent["messages"][0]["role"], "system")
         self.assertIn("ctx", sent["messages"][0]["content"])
         self.assertEqual(sent["messages"][1:], body["messages"])
+
+    def test_a_server_error_is_in_the_log(self):
+        import logging
+
+        self.client.raise_request_exception = False
+        [console] = logging.getLogger("django.request").handlers
+        with mock.patch.object(views, "get_all_chapters", side_effect=RuntimeError("boom")), \
+             mock.patch.object(console, "stream", io.StringIO()) as log:
+            self.client.get("/")
+        self.assertIn("RuntimeError: boom", log.getvalue())
+
+    @mock.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
+    def test_chat_refusal_is_an_error_not_an_answer(self):
+        with mock.patch.object(views, "OpenAI") as client, self.assertLogs("pages.views", "ERROR") as logs:
+            client.return_value.chat.completions.create.side_effect = RuntimeError("You exceeded your current quota")
+            resp = self.post("/api/chat/", json.dumps({"messages": [{"role": "user", "content": "hi"}]}))
+        self.assertEqual(resp.status_code, 500)
+        self.assertEqual(resp.json(), {"error": "You exceeded your current quota"})
+        self.assertIn("RuntimeError: You exceeded", logs.output[0])
 
     def test_token_count_non_string_text(self):
         self.assertEqual(self.post("/api/token-count/", json.dumps({"text": ["a"]})).status_code, 400)
@@ -517,6 +588,10 @@ class DetailsBlockTests(SimpleTestCase):
         self.assertIn("Use <strong>this</strong>.", html)
         self.assertEqual(html.count("</details>"), 1)
 
+    def test_a_details_tag_inside_a_code_block_stays_code(self):
+        html = views._render_markdown('```python\nx = "<details><summary>a</summary>b</details>"\n```\n')
+        self.assertIn("&lt;details&gt;", html)
+
     def test_unclosed_dropdown_runs_to_the_end(self):
         html = views._render_markdown("<details>\n<summary>Oops</summary>\n\nNo **closing** tag.\n")
         self.assertIn("No <strong>closing</strong> tag.", html)
@@ -599,6 +674,18 @@ class LatexEscapingTests(SimpleTestCase):
     def test_alignment_ampersands_are_escaped(self):
         html = views._render_markdown("$$\n\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}\n$$\n")
         self.assertIn("a &amp;= b", html)
+
+
+class MermaidDetectionTests(SimpleTestCase):
+    """base.html draws a code block as a diagram if it starts like one; Python that starts with `graph = ` stays code."""
+
+    def test_only_diagrams_are_drawn(self):
+        page = (Path(views.__file__).parent / "templates" / "base.html").read_text(encoding="utf-8")
+        pattern = re.search(r"MERMAID_RE = /(.+)/;", page).group(1)
+        for diagram in ("flowchart TD\n  A --> B", "graph LR\n  A --> B", "pie title Pets", "stateDiagram\n    [*] --> A"):
+            self.assertRegex(diagram, pattern)
+        for code in ("graph = build_graph_nodes(\n", "graph.nodes", "timeline[0]", "pie(x)"):
+            self.assertNotRegex(code, pattern)
 
 
 class SplitSectionRedirectTests(SimpleTestCase):
@@ -709,6 +796,18 @@ class SystemRequirementsPageTests(SimpleTestCase):
         self.assertIn('href="https://slop.sus.cat/infrastructure/gpu-availability/#"', html)
         self.assertIn("<strong>We recommend", html)
         self.assertNotIn("[here](", html)
+        self.assertIn("no-store", resp["Cache-Control"])  # the page without its table isn't kept for an hour
+
+    def test_the_table_is_asked_for_again_a_minute_after_a_failure(self):
+        import requests
+
+        with mock.patch.object(views, "_sysreq_cache", {"at": float("-inf"), "days": {}}), \
+             mock.patch.object(views, "_try_read_local_arena", return_value=None), \
+             mock.patch.object(views, "_fetch_text", side_effect=[requests.ConnectionError("down"), '{"days": {"0.1": {}}}']):
+            now = views.time.monotonic()
+            for later, days in ((0, {}), (50, {}), (70, {"0.1": {}})):
+                with mock.patch.object(views.time, "monotonic", return_value=now + later):
+                    self.assertEqual(views._system_requirements(), days)
 
     def _table(self, days):
         chapter = {"id": "ch0", "section_count": 2, **CHAPTER}
@@ -729,10 +828,7 @@ class SystemRequirementsPageTests(SimpleTestCase):
             "details_md": "<details>\n<summary>System Requirements</summary>\n\n- x\n\n</details>",
             "requirements": {"gpu": "mandatory", "colab": {"status": "free"}, "keys": []},
         }
-        numbers = self._numbers()
-        if not numbers:
-            self.skipTest("the test chapter has no numbered sections")
-        html = self._table({numbers[0]: day})
+        html = self._table({self._numbers()[0]: day})
         self.assertIn("<th>⏱️ API</th>", html)
         for cell in ('class="sysreq-l3">16 GiB<', 'sysreq-l1" title="">Free (T4)<', 'class="sysreq-l4">125.7 GiB<', ">HF<", ">~10 min<"):
             self.assertIn(cell, html)
@@ -744,10 +840,7 @@ class SystemRequirementsPageTests(SimpleTestCase):
                          "runtime_gpu_text": "?", "runtime_cpu_text": "?", "api_cost": "", "runtime_api": "",
                          "levels": {"gpu": "lq", "colab": "lq", "download": "lq", "api_cost": ""}},
                "requirements": None}
-        numbers = self._numbers()
-        if not numbers:
-            self.skipTest("the test chapter has no numbered sections")
-        html = self._table({numbers[0]: day})
+        html = self._table({self._numbers()[0]: day})
         self.assertIn('class="sysreq-lq">?<', html)
         self.assertIn("Not measured yet.", html)
 
@@ -756,10 +849,7 @@ class SystemRequirementsPageTests(SimpleTestCase):
                          "download": "⬜ Under 10 MB", "ram": "~3.7 GB", "keys": "None", "api_cost": ""},
                "details_md": "<details>\n<summary>System Requirements</summary>\n\n- x\n\n</details>",
                "requirements": {"gpu": "optional", "colab": {"status": "free"}, "keys": []}}
-        numbers = self._numbers()
-        if not numbers:
-            self.skipTest("the test chapter has no numbered sections")
-        html = self._table({numbers[0]: day})
+        html = self._table({self._numbers()[0]: day})
         self.assertIn("🟩 3.6 GiB", html)
 
 
@@ -899,3 +989,80 @@ class OutputThatWrapsTests(SimpleTestCase):
         for choice in ("auto", "wrap", "scroll"):
             self.assertContains(home, f'data-code-wrap-choice="{choice}"')
         self.assertContains(home, 'localStorage.getItem("arena-code-wrap")')
+
+
+@override_settings(STORAGES=PLAIN_STATIC)
+class WholeSiteTests(SimpleTestCase):
+    """Every kind of page, from config.yaml to the reader, with nothing faked but GitHub."""
+
+    FILES = {
+        "infrastructure/core/config.yaml": """
+chapters:
+  chapter4_alignment_science:
+    title: Alignment
+    sections:
+    - {id: group, title: Group, is_group: true, local_path: faq.md}
+    - {id: 1_emergent_misalignment, number: 4.1, title: Emergent, page_file: 01.md, exercise_dir: part1}
+    - {id: 2_new, number: 4.2, title: New, page_file: 02.md}
+""",
+        "chapter4_alignment_science/instructions/pages/01.md": "# Day one\n\n=== NEW CHAPTER ===\n\n# 1 First\n\nPart one.",
+        "chapter4_alignment_science/exercises/part1/solutions.py": "answer = 42",
+    }
+
+    def github(self, url, headers, timeout):
+        import requests
+
+        text, response = self.FILES.get(url.split("/main/")[1]), requests.Response()
+        response.status_code, response._content = 200 if text else 404, (text or "").encode()
+        return response
+
+    def test_every_kind_of_page(self):
+        from . import chapters, github_cache
+
+        day = "/chapter4_alignment_science/1_emergent_misalignment/"
+        with mock.patch.multiple(chapters, LOCAL_CONFIG_PATHS=[], _config_cache=None, _chapters_cache=None), \
+             mock.patch.object(views, "LOCAL_ARENA_PATHS", []), mock.patch.dict(github_cache._cache, clear=True), \
+             mock.patch.object(github_cache.requests, "get", self.github):
+            for url, text in {
+                "/": f'<a href="{day}"',
+                "/planner/": "1_emergent_misalignment",
+                "/setup/": "<h2",
+                "/faq/": "<h2",
+                "/system-requirements/": "<h1",
+                "/chapter4_alignment_science/": f'<a href="{day}"',
+                "/chapter4_alignment_science/group/": "<h2",
+                "/chapter4_alignment_science/2_new/": "not yet available",
+                day: "Day one</h1>",
+                day + "1-first/": "<p>Part one.</p>",
+                "/api" + day: "Part one.",
+                "/api/raw/chapter4_alignment_science/exercises/part1/solutions.py": "answer = 42",
+            }.items():
+                with self.subTest(url):
+                    self.assertContains(self.client.get(url), text)
+                    self.assertEqual(self.client.head(url).status_code, 200)  # (as link checkers ask)
+            self.assertIn("### Alignment", self.client.get("/api/static-context/").json()["content"])
+            self.assertEqual(self.client.get("/chapter4_alignment_science/nope/").status_code, 404)
+            old = self.client.get("/chapter1_transformer_interp/41_emergent_misalignment/1-first/")
+            self.assertRedirects(old, day + "1-first/", 301)
+
+
+class CoursePageTests(SimpleTestCase):
+    def test_code_in_the_time_line_of_an_exercise(self):
+        out = views._render_markdown("> ```yaml\n> Difficulty: 1\n> Importance: 1\n>\n> Spend 10 minutes on `f`.\n> ```\n")
+        self.assertIn("on <code>f</code>.", out)
+
+    def test_titles_have_no_backticks(self):
+        self.assertEqual(views._extract_title_from_markdown("# About `nnsight`"), "About nnsight")
+
+    @override_settings(STORAGES=PLAIN_STATIC)
+    def test_a_chapter_of_one_section(self):
+        with mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch5", "section_count": 1, **CHAPTER}]):
+            self.assertContains(self.client.get("/"), ">1 section</span>")
+
+
+class PapersLeftOutTests(SimpleTestCase):
+    def test_a_paper_that_cant_be_fetched_is_named_in_the_zip(self):
+        with mock.patch.object(views, "_fetch_arxiv_pdf", side_effect=OSError("arXiv is down")):
+            resp = self.client.post("/api/download-papers/", json.dumps({"section_ids": ["12_function_vectors"]}), content_type="application/json")
+        names = zipfile.ZipFile(io.BytesIO(resp.getvalue())).namelist()
+        self.assertEqual(names, ["NOT INCLUDED - Function Vectors in Large Language Models.txt"])

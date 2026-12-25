@@ -15,6 +15,7 @@ import os
 import socket
 from unittest import mock
 
+from django.conf import settings
 from django.test.runner import DiscoverRunner
 
 # Everything the site reads from the environment while it handles a request (not what settings.py reads at start-up)
@@ -84,6 +85,7 @@ class Runner(DiscoverRunner):
     def setup_test_environment(self, **kwargs):
         self._site_config = {name: os.environ.pop(name) for name in SITE_CONFIG if name in os.environ}
         super().setup_test_environment(**kwargs)
+        settings.SECURE_SSL_REDIRECT = False  # (the tests ask over http)
 
     def teardown_test_environment(self, **kwargs):
         super().teardown_test_environment(**kwargs)

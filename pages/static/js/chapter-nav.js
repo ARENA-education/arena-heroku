@@ -28,6 +28,7 @@
     let currentChapterId = null;
     let currentSectionId = null;
     let currentSubsectionId = null;
+    let loadingSectionId = null; // the section clicked last, until it is shown: an older, slower request must not replace it
     let chapter = null;
 
     // DOM elements (set during init)
@@ -279,7 +280,7 @@
 
                 event.preventDefault();
                 const sectionId = link.dataset.sectionId;
-                if (sectionId && sectionId !== currentSectionId) {
+                if (sectionId) {
                     navigateToSection(sectionId);
                 }
             });
@@ -313,6 +314,8 @@
                 const subsectionId = link.dataset.subsectionId;
                 if (subsectionId) {
                     navigateToSubsection(subsectionId);
+                    // The pressed link is rebuilt: go on from the new text, not from the foot of the page
+                    contentArea.focus({ preventScroll: true });
                 }
             });
         }
@@ -372,7 +375,7 @@
      * Navigate to a different section
      */
     async function navigateToSection(sectionId) {
-        if (sectionId === currentSectionId) return;
+        loadingSectionId = sectionId;
 
         // Show loading state
         showLoading();
@@ -380,6 +383,7 @@
         try {
             // Get section data (from cache or fetch)
             const data = await getSectionData(sectionId);
+            if (loadingSectionId !== sectionId) return;
             const subsection = data.subsections[0];
 
             // Update current state
@@ -388,18 +392,17 @@
 
             // Update URL
             const newUrl = `${BASE_PATH}/${currentChapterId}/${currentSectionId}/${currentSubsectionId ? currentSubsectionId + '/' : ''}`;
-            history.pushState(null, '', newUrl);
+            if (newUrl !== window.location.pathname) history.pushState(null, '', newUrl);
 
             // Render content
             renderSection(data, subsection);
             updateActiveStates();
 
-            // Update right sidebar context selection
-            if (window.rightSidebarSelectSection) {
-                window.rightSidebarSelectSection(sectionId);
-            }
+            window.scrollTo({ top: 0, behavior: 'instant' });
+            loadingSectionId = null;
 
         } catch (error) {
+            if (loadingSectionId !== sectionId) return;
             console.error('Failed to load section:', error);
             showError('Failed to load section. Please try again.');
         }
@@ -417,6 +420,7 @@
         const subsection = data.subsections.find(s => s.id === subsectionId);
         if (!subsection) return;
 
+        loadingSectionId = null;
         currentSubsectionId = subsectionId;
 
         // Update URL
@@ -438,7 +442,7 @@
         }
 
         // Scroll to top
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo({ top: 0, behavior: 'instant' });
     }
 
     /**
@@ -501,6 +505,11 @@
     function renderSection(data, subsection) {
         // Update status banner
         updateStatusBanner(data.section);
+
+        // Update right sidebar context selection
+        if (window.rightSidebarSelectSection) {
+            window.rightSidebarSelectSection(currentSectionId);
+        }
 
         // Update subsection list
         renderSubsectionList(data.subsections);
@@ -651,7 +660,7 @@
             const a = document.createElement('a');
             a.href = `${BASE_PATH}/${currentChapterId}/${currentSectionId}/`;
             a.className = 'breadcrumb-link';
-            a.textContent = `${section.number} ${section.title}`;
+            a.textContent = section.number ? `${section.number} ${section.title}` : section.title;
             li.appendChild(a);
             breadcrumbList.appendChild(li);
         }
@@ -791,9 +800,10 @@
 
         const subsection = resolveSubsection(data.subsections, subsectionId);
         const resolvedId = subsection?.id ?? null;
-        const sectionChanged = sectionId !== currentSectionId;
+        const sectionChanged = sectionId !== currentSectionId || loadingSectionId !== null;
         if (!sectionChanged && resolvedId === currentSubsectionId) return;
 
+        loadingSectionId = null;
         currentSectionId = sectionId;
         currentSubsectionId = resolvedId;
         if (sectionChanged) {
