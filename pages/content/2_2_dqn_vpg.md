@@ -16,5 +16,5 @@ where the policy is parameterized by a neural network, and learned directly.
 ## Prerequisites
 
 - DQN depends on Section 2.1 (Intro to RL), Part 1 (Planning) and Part 2 (Learning).
-- VPG depends only on Section 2.1 (Intro to RL), Part 1 (Planning).
-- Neither DQN nor VPG have dependencies on each other, so you can complete them in any order.
+- VPG depends on Section 2.1 (Intro to RL), Part 1 (Planning), and on [Intro to OpenAI Gymnasium](/chapter2_rl/01_intro_rl/2-learning/#intro-to-openai-gymnasium) from Part 2.
+- Neither algorithm depends on the other, so you can complete them in any order. If you start with VPG, first read three short parts of the DQN page: [CartPole](/chapter2_rl/21_dqn/1-q-network-replay-buffer/#cartpole), [Termination vs Truncation](/chapter2_rl/21_dqn/1-q-network-replay-buffer/#termination-vs-truncation) and [Probe Environments](/chapter2_rl/21_dqn/2-exploration-probes/#probe-environments).
