@@ -168,7 +168,7 @@
   }
   function leaves(el, out) {
     for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
-      if (c.classList.contains("diff-spacer")) continue;
+      if (c.matches(".diff-spacer, .code-copy-button")) continue;  // chrome, not content
       if (isAtomic(c) || !hasBlockChildren(c)) out.push(c);
       else { wrapInlineRuns(c); leaves(c, out); }
     }
@@ -334,17 +334,18 @@
     // only true-up margins around a spacer stay invisible.
     s.classList.toggle("diff-gap", h >= 20);
   }
-  function visible(r) { return r.width > 0 || r.height > 0; }
   // One pass: measure every matched pair (no DOM writes), then pad whichever
   // side of each pair sits higher. Column shifts accumulate downwards, so the
   // predicted position of a pair is its measured top plus the padding already
   // added above it in its column.
   function settle(pairs, rootL, rootR) {
-    var rects = pairs.map(function (p) { return [p[0].getBoundingClientRect(), p[1].getBoundingClientRect()]; });
-    var accL = 0, accR = 0, moved = 0;
+    // (not what is folded, or in a closed <details>, which has a size all the same)
+    var rects = pairs.map(function (p) { return p[0].checkVisibility() && p[1].checkVisibility() && [p[0].getBoundingClientRect(), p[1].getBoundingClientRect()]; });
+    // (from the top of each column: with "sync scroll" off they are scrolled apart)
+    var accL = -rootL.getBoundingClientRect().top, accR = -rootR.getBoundingClientRect().top, moved = 0;
     pairs.forEach(function (p, k) {
+      if (!rects[k]) return;
       var ra = rects[k][0], rb = rects[k][1];
-      if (!visible(ra) || !visible(rb)) return;
       var d = (ra.top + accL) - (rb.top + accR);
       if (Math.abs(d) < 0.5) return;
       if (d > 0) { pad(p[1], rootR, d); accR += d; } else { pad(p[0], rootL, -d); accL += -d; }
@@ -698,28 +699,28 @@
     });
     if (oneColumn) unify(ops, A, B, base, article, olds);
     var built = view;
-    var align = function (reset) {
+    var align = function () {
       if (view !== built || prOnly || oneColumn) return;
-      // Spacers only ever grow, so after a fold is toggled they are re-derived
-      // from a clean slate rather than left over-padded around it.
-      if (reset) Array.prototype.forEach.call(view.querySelectorAll(".diff-spacer"), function (s) { s.remove(); });
+      // Spacers only ever grow, so they are re-derived from a clean slate each time.
+      Array.prototype.forEach.call(view.querySelectorAll(".diff-spacer"), function (s) { s.remove(); });
       // settle() accumulates shifts down the column, so the pairs must be in
       // column order — the folds were appended after the matched pairs.
       pairs.sort(function (x, y) { return x[0].getBoundingClientRect().top - y[0].getBoundingClientRect().top; });
-      settle(pairs, base, article);
-      settle(pairs, base, article); // margins that stopped collapsing around new spacers
+      // (again while margins stop collapsing around new spacers)
+      for (var n = 0; n < 6 && settle(pairs, base, article); n++);
     };
     var hidden = hideBox && hideBox.checked
-      ? foldUnchanged(ops, A, B, pairs, function () { align(true); }, base, article)
+      ? foldUnchanged(ops, A, B, pairs, align, base, article)
       : 0;
     say((removed + added + modified
       ? "−" + removed + " +" + added + " ~" + modified + " blocks"
       : "no differences in this subsection") + (hidden ? " · " + hidden + " unchanged hidden" : ""));
 
-    var alignGrow = function () { align(false); };
-    (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(alignGrow);
-    // Images and lazy layout can land later; one more pass a moment on.
-    setTimeout(alignGrow, 1500);
+    // Now, and again whenever a column's height changes: fonts, images, diagrams, a dropdown, the window's width.
+    align();
+    var soon, watch = new ResizeObserver(function () { clearTimeout(soon); soon = setTimeout(align, 100); });
+    watch.observe(base);
+    watch.observe(article);
   }
 
   // Put the article back where it was, rendered afresh. If chapter-nav has
