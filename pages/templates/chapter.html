@@ -1,7 +1,9 @@
 {% extends 'base.html' %}
 {% load static %}
 
-{% block title %}{{ chapter.title }} - ARENA{% endblock %}
+{% block title %}{% if section %}{% if current_subsection_data and current_subsection_data.id != 'intro' %}{{ current_subsection_data.title }} - {% endif %}{{ section.number }} {{ section.title }}{% else %}{{ chapter.title }}{% endif %} - ARENA{% endblock %}
+
+{% block meta_description %}<meta name="description" content="{{ section.streamlit_description_short|default:chapter.short_description }}" />{% endblock %}
 
 {% block content %}
 <div class="chapter-layout" style="--chapter-color: {{ chapter.color }}">

@@ -754,6 +754,94 @@ class ExerciseRatingTests(SimpleTestCase):
         self.assertNotIn("aria-label", html)
 
 
+TITLED_CHAPTER = {
+    **CHAPTER,
+    "short_description": "Deep learning from the ground up.",
+    "sections": [
+        CHAPTER["sections"][0],
+        {**CHAPTER["sections"][1], "streamlit_description_short": "Build CNNs & ResNets."},
+    ],
+}
+
+
+@override_settings(STORAGES=PLAIN_STATIC)
+@mock.patch.object(
+    views, "_fetch_content", return_value="# CNNs\n\nIntro.\n\n=== NEW CHAPTER ===\n\n# Convolutions\n\nText."
+)
+@mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch0", "section_count": 2, **TITLED_CHAPTER}])
+@mock.patch.object(
+    views, "get_section", side_effect=lambda c, s: next((x for x in TITLED_CHAPTER["sections"] if x["id"] == s), None)
+)
+@mock.patch.object(views, "get_chapter", side_effect=lambda c: TITLED_CHAPTER if c == "ch0" else None)
+class PageTitleTests(SimpleTestCase):
+    """Each lesson page has its own tab title and description."""
+
+    def head(self, url):
+        html = self.client.get(url).content.decode()
+        title = re.search(r"<title>(.*?)</title>", html, re.DOTALL).group(1)
+        description = re.search(r'<meta name="description" content="([^"]*)"', html)
+        return title, description and description.group(1)
+
+    def test_subsection_title_names_the_subsection_and_lesson(self, *_):
+        self.assertEqual(
+            self.head("/ch0/02_cnns/convolutions/"), ("Convolutions - 0.2 CNNs - ARENA", "Build CNNs &amp; ResNets.")
+        )
+
+    def test_lesson_introduction_is_titled_by_the_lesson(self, *_):
+        self.assertEqual(self.head("/ch0/02_cnns/")[0], "0.2 CNNs - ARENA")
+        self.assertEqual(self.head("/ch0/02_cnns/intro/")[0], "0.2 CNNs - ARENA")
+
+    def test_chapter_overview_and_lesson_without_description(self, *_):
+        self.assertEqual(self.head("/ch0/"), ("Fundamentals - ARENA", "Deep learning from the ground up."))
+        self.assertEqual(self.head("/ch0/01_ray_tracing/")[1], "Deep learning from the ground up.")
+
+
+class LazyMediaTests(SimpleTestCase):
+    """Images and iframes load lazily, except an image on the first screen, and iframes have a title."""
+
+    LONG_TEXT = "Some words about the lesson. " * 30
+
+    def test_header_image_near_the_top_loads_eagerly(self):
+        html = views._render_markdown(
+            f'# Title\n\nShort intro.\n\n<img src="h.png" width="350">\n\n{self.LONG_TEXT}\n\n![fig](f.png)\n'
+        )
+        self.assertIn('<img src="h.png" width="350" decoding="async">', html)
+        self.assertIn('<img alt="fig" src="f.png" loading="lazy" decoding="async" />', html)
+
+    def test_first_image_far_down_loads_lazily(self):
+        html = views._render_markdown(f'# Title\n\n{self.LONG_TEXT}\n\n<img src="a.png">\n')
+        self.assertIn('<img src="a.png" loading="lazy" decoding="async">', html)
+
+    def test_iframe_gets_lazy_loading_and_a_title(self):
+        html = views._render_markdown('<iframe src="https://www.youtube.com/embed/x" width="540"></iframe>\n')
+        self.assertIn('width="540" loading="lazy" title="Embedded page from youtube.com">', html)
+
+    def test_attributes_the_material_sets_are_kept(self):
+        html = views._render_markdown(
+            f'{self.LONG_TEXT}\n\n<img src="a.png" loading="eager">\n\n<iframe src="b.html" title="Plot"></iframe>\n'
+        )
+        self.assertIn('<img src="a.png" loading="eager" decoding="async">', html)
+        self.assertIn('<iframe src="b.html" title="Plot" loading="lazy">', html)
+
+    def test_tags_with_awkward_attributes_stay_intact(self):
+        html = views._render_markdown(
+            f'{self.LONG_TEXT}\n\n<img alt="a > b" src="x.png">\n\n<img src=http://x.com/a/>\n\n'
+            '<iframe data-src="https://b.org/" src="https://a.com/"></iframe>\n'
+        )
+        self.assertIn('<img alt="a > b" src="x.png" loading="lazy" decoding="async">', html)
+        self.assertIn('<img src=http://x.com/a/ loading="lazy" decoding="async">', html)
+        self.assertIn('title="Embedded page from a.com"', html)
+
+    def test_images_inside_dropdowns_and_code(self):
+        html = views._render_markdown(
+            f"{self.LONG_TEXT}\n\n<details><summary>Hint</summary>\n\n![d](d.png)\n\n</details>\n\n"
+            '```html\n<img src="c.png">\n```\n'
+        )
+        self.assertIn('<img alt="d" src="d.png" loading="lazy" decoding="async" />', html)
+        self.assertIn('<span class="nt">img</span>', html)
+        self.assertNotIn('src="c.png" loading', html)
+
+
 class SplitSectionRedirectTests(SimpleTestCase):
     def test_old_subsection_urls_go_to_the_child_section(self):
         response = self.client.get("/chapter0_fundamentals/05_vaes_gans/2-gans/")

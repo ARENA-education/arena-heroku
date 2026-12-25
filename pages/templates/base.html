@@ -19,6 +19,7 @@
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{% block title %}ARENA{% endblock %}</title>
+    {% block meta_description %}{% endblock %}
     {% if preview %}{% include "previews/head.html" %}{% endif %}
     {% load static %}
     <link
