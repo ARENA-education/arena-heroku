@@ -232,6 +232,27 @@ class GithubCacheTests(SimpleTestCase):
         self.assertEqual(get.call_count, 1)
         self.assertLess(get.call_args.kwargs["timeout"], 5)  # (there is a copy: no reason to wait long for a newer one)
 
+    @mock.patch.dict("os.environ", {"GH_TOKEN": "expired"})
+    def test_a_token_github_no_longer_accepts(self):
+        """For a public file, raw.githubusercontent.com answers 404 (not 401) to a token it doesn't accept."""
+
+        def get(url, headers, timeout):
+            return self._resp(404) if "Authorization" in headers else self._resp(200, "v1")
+
+        with mock.patch.object(self.gc.requests, "get", get), self.assertLogs("pages.github_cache", "ERROR"):
+            self.assertEqual(self.gc.fetch_github_text(self.URL), "v1")
+
+    @mock.patch.dict("os.environ", {"GH_TOKEN": "x"})
+    def test_the_list_of_days_is_asked_for_with_the_token(self):
+        from . import chapters
+
+        self.addCleanup(chapters.invalidate_cache)
+        chapters.invalidate_cache()
+        with mock.patch.object(chapters, "LOCAL_CONFIG_PATHS", []), \
+             mock.patch.object(self.gc.requests, "get", return_value=self._resp(200, "chapters: {}")) as get:
+            self.assertEqual(chapters.get_all_chapters(), [])
+        self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "token x")
+
     def test_outage_with_nothing_cached_raises(self):
         import requests
 

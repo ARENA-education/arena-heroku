@@ -95,12 +95,8 @@ def _fetch_text(url: str) -> str:
     """Fetch text content from a GitHub raw URL (with ETag caching)."""
     if ".." in unquote(url):  # none of our files has such a path
         raise Http404(f"Content not found: {url}")
-    headers = {}
-    token = os.environ.get("GH_TOKEN")
-    if token:
-        headers["Authorization"] = f"token {token}"
     try:
-        return fetch_github_text(url, extra_headers=headers)
+        return fetch_github_text(url)
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code == 404:
             raise Http404(f"Content not found: {url}") from exc

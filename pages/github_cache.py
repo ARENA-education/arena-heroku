@@ -7,6 +7,7 @@ period skips validation entirely for recently-validated entries.
 """
 
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ _lock = threading.Lock()
 _last_failure = 0.0  # when GitHub last failed to answer: for a grace period after it, what is cached is served unasked
 
 
-def fetch_github_text(url: str, extra_headers: dict[str, str] | None = None) -> str:
+def fetch_github_text(url: str) -> str:
     """
     Fetch text from a GitHub raw URL with ETag-based caching.
 
@@ -42,7 +43,8 @@ def fetch_github_text(url: str, extra_headers: dict[str, str] | None = None) -> 
 
     Raises requests.HTTPError for non-OK responses (caller handles 404 etc.).
     """
-    headers = dict(extra_headers) if extra_headers else {}
+    token = os.environ.get("GH_TOKEN")
+    headers = {"Authorization": f"token {token}"} if token else {}
     now = time.time()
 
     with _lock:
@@ -59,6 +61,10 @@ def fetch_github_text(url: str, extra_headers: dict[str, str] | None = None) -> 
 
     try:
         resp = requests.get(url, headers=headers, timeout=3 if entry else 10)
+        if resp.status_code == 404 and headers.pop("Authorization", None):  # GitHub's answer to an expired token, too
+            resp = requests.get(url, headers=headers, timeout=3 if entry else 10)
+            if resp.ok:
+                logger.error("GitHub no longer accepts GH_TOKEN: %s is there without it, 404 with it", url)
 
         if resp.status_code == 304 and entry:
             logger.debug("Cache REVALIDATED (304) for %s", url)
