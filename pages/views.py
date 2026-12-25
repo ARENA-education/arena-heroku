@@ -12,6 +12,7 @@ from urllib.parse import unquote
 
 import markdown as md
 import requests
+from django.core.exceptions import RequestDataTooBig
 from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
 from django.templatetags.static import static
@@ -1146,6 +1147,8 @@ def chat_api(request):
 
     except json.JSONDecodeError:
         return JsonResponse({"error": "Invalid JSON"}, status=400)
+    except RequestDataTooBig:
+        return JsonResponse({"error": "That's too much text for one question. Tick fewer days, then send it again."}, status=413)
     except Exception as e:
         logger.exception("Chat failed")
         return JsonResponse({"error": str(e)}, status=500)
