@@ -181,6 +181,22 @@ class AfterAPushTests(SimpleTestCase):
         moved = build([["# Rays"], ["New."], ["Welcome."], BOX], self.SECOND, self.THIRD)
         self.assertEqual(self.look(moved, first, BOX), ("intro", "like", BOX))
 
+    def test_of_two_copies_the_one_under_its_heading(self):
+        """(line 3 is where the second box was, when it was commented on)"""
+        one, two = ["## Exercise - one"], ["## Exercise - two"]
+        def found(files, under):
+            with mock.patch.object(previews, "all_chapters", return_value=CHAPTERS), \
+                 mock.patch.object(previews, "fetch_text", side_effect=lambda pr, path: files[path]):
+                at = previews.page_of({**PREVIEW, "source_maps": [PAGE]}, RAYS, 3, block_hash(BOX), "\n".join(BOX), under)
+            return at["url"].rsplit("/", 2)[1], at["by"]
+        both_moved = build([one, BOX], [["# 1 Later"], two, BOX])
+        self.assertEqual(found(both_moved, None), ("intro", "same"), "the first box is on that line now")
+        self.assertEqual(found(both_moved, two[0]), ("1-later", "same"))
+        rewritten = build([one, BOX], [["# 1 Later"], two, ["> Difficulty: 2", "> Importance: 3"]])
+        self.assertEqual(found(rewritten, two[0]), ("1-later", "like"), "not the copy that is still as it was")
+        renamed = build([one, BOX], [["# 1 Later"], ["## Exercise - 2"], BOX])
+        self.assertEqual(found(renamed, two[0])[0], "intro", "its heading is gone: the nearest, to be confirmed")
+
     def test_a_block_that_is_gone_goes_by_its_line_and_says_so(self):
         after = build(self.FIRST, self.SECOND, [["# 2 Triangles"]])
         page, by, _ = self.look(after, 999, CORNERS)

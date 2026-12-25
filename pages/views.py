@@ -878,7 +878,9 @@ def _inject_requirements(text: str, number: str | None) -> str:
         '<p class="sysreq-card-foot">GPU times measured on a 16 GB RTX A4000. '
         '<a href="/system-requirements/">Compare every day &rarr;</a></p>\n</details>\n\n'
     )
-    return re.sub(r"^# Introduction[ \t]*$", lambda m: card + m.group(0), text, count=1, flags=re.M)
+    # (in a preview, the marker in front of the heading says which lines the heading is: the card isn't one of them)
+    return re.sub(r"^(<!-- arena-src: .* -->\n+)?# Introduction[ \t]*$",
+                  lambda m: ("<!-- arena-src: generated -->\n\n" if m[1] else "") + card + m[0], text, count=1, flags=re.M)
 
 
 @require_GET

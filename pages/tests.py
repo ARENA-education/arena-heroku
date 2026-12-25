@@ -564,6 +564,32 @@ class PrPreviewTests(SimpleTestCase):
             html = self.client.get("/pr-preview/pr-7/ch0/01_ray_tracing/").content.decode()
         self.assertIn(f"{COLAB}/main/{RAYS_NOTEBOOK}?t=20260928", html)
 
+    def with_pages(self, main: str, pr: str):
+        """The day's parts, from the preview's API, for these two versions of its page."""
+        def fetch(url):
+            if url.endswith("/instructions/pages/01.md"):
+                return pr if "/pr-7/" in url else main
+            return fake_fetch_text(url)
+
+        with mock.patch.object(views, "_fetch_text", side_effect=fetch):
+            return self.client.get("/pr-preview/pr-7/api/ch0/01_ray_tracing/").json()["subsections"]
+
+    def test_only_the_parts_that_differ_are_marked(self, *_):
+        page = "# Introduction\n\nHello.\n\n=== NEW CHAPTER ===\n\n# Rays\n\nText from main."
+        with mock.patch.object(views, "_system_requirements", return_value={"0.1": SystemRequirementsCardTests.DAY}):
+            parts = self.with_pages(page, page.replace("from main", "from the PR"))
+        self.assertIn("sysreq-card", parts[0]["html"])
+        self.assertEqual([(p["id"], p["changed"]) for p in parts], [("intro", False), ("rays", True)])
+
+    def test_links_to_the_courses_pages_stay_in_the_preview(self, *_):
+        site = "https://learn.arena.education"
+        page = f"# Introduction\n\n[[0.2]]({site}/ch0/02_cnns/#x) [other]({site}/setup/) `{site}/ch0/`".replace("ch0", "chapter0_x")
+        (part,) = self.with_pages(page, page)
+        self.assertIn('href="/pr-preview/pr-7/chapter0_x/02_cnns/#x"', part["html"])
+        self.assertIn(f'href="{site}/setup/"', part["html"])
+        self.assertIn(f"<code>{site}/chapter0_x/</code>", part["html"])
+        self.assertFalse(part["changed"])
+
     def test_unknown_pr_is_a_404(self, *_):
         self.assertEqual(self.client.get("/pr-preview/pr-8/").status_code, 404)
         self.assertEqual(self.client.get("/pr-preview/pr-8/ch0/01_ray_tracing/").status_code, 404)
@@ -910,6 +936,14 @@ class SystemRequirementsCardTests(SimpleTestCase):
         self.assertLess(out.index("sysreq-card"), out.index("# Introduction"))
         self.assertIn("🟧 16 GiB", out)
         self.assertEqual(out.count('class="sysreq-card"'), 1)
+
+    def test_in_a_preview_the_card_is_a_block_of_its_own(self):
+        """(behind the heading's marker it was part of the heading's block, and a comment on it went there)"""
+        marker = "<!-- arena-src: infrastructure/chapters/x/master_0_1.py#L5-L5 h=0123abcd -->\n\n"
+        with mock.patch.object(views, "_system_requirements", return_value={"0.1": self.DAY}):
+            out = views._inject_requirements("text\n\n" + marker + "# Introduction\n", "0.1")
+        self.assertTrue(out.startswith("text\n\n<!-- arena-src: generated -->\n\n<details"))
+        self.assertTrue(out.endswith("</details>\n\n" + marker + "# Introduction\n"))
 
     def test_nested_dropdown_is_kept_and_prices_are_not_maths(self):
         day = {

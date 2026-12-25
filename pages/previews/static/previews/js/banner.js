@@ -1,7 +1,7 @@
 /* The preview banner: folding it away, and saying whether the page is of the pull request's latest commit.
  *
  * window.arenaPreviewBanner.show(status) puts a status in the banner:
- *   {state: "current" | "building" | "ready" | "failed" | "behind" | "conflict" | "unknown",
+ *   {state: "current" | "building" | "ready" | "failed" | "behind" | "conflict" | "removed" | "unknown",
  *    shown: the commit this page was built from, head: the pull request's latest commit,
  *    when: "40 s ago" (when that happened), url: where to read why a build failed}
  */
@@ -63,8 +63,14 @@
     },
     behind: function (s, full) {
       parts(full, ["Behind the PR: showing ", sha(s.shown), ", PR is at ", sha(s.head)]);
-      return ["behind the PR", "The pull request has a newer commit and no build ran for it (it changes nothing a page is " +
+      return ["behind the PR", s.audit ? "The pull request was pushed to, and an audit is of one commit: git audit-done, then " +
+        "git audit-pr again." : "The pull request has a newer commit and no build ran for it (it changes nothing a page is " +
         "built from, or the build hasn't started)."];
+    },
+    removed: function (s, full) {
+      parts(full, ["This preview has been taken down"]);
+      return ["taken down", "The pull request was merged or closed, conflicts with main, or changes no page any more. If you " +
+        "have pending comments or edits here, take them with \"Copy my edits\" before you close this tab."];
     },
     conflict: function (s, full) {
       parts(full, ["Conflicts with main: can't rebuild · showing ", sha(s.shown)]);
@@ -188,7 +194,8 @@
     if (said.shown && said.shown !== pageHead) {
       show({ state: "ready", shown: pageHead, head: said.shown });
     } else {
-      show({ state: said.state, shown: pageHead, head: said.head, when: said.since ? ago(said.since) : "", url: said.url });
+      show({ state: said.state, shown: pageHead, head: said.head, when: said.since ? ago(said.since) : "", url: said.url,
+        audit: said.audit });
     }
   }
   function ask() {

@@ -585,7 +585,8 @@
       if (all || r.kind === "same") return;
       for (var c = Math.max(0, k - context); c <= Math.min(rows.length - 1, k + context); c++) keep[c] = true;
     });
-    var root = el("div", "rv-ed rv-ed-view");
+    // (prose wraps, as in the editor; code scrolls sideways)
+    var root = el("div", "rv-ed rv-ed-view" + (opts.mode === "markdown" ? " rv-ed-wrap" : ""));
     var back = el("pre", "rv-ed-back codehilite");
     var html = "", k = 0;
     while (k < rows.length) {
@@ -601,6 +602,12 @@
     }
     back.innerHTML = html;
     root.appendChild(back);
+    // In a box shorter than the text, the first change can be below its edge: it opens there (once it is on the page)
+    setTimeout(function () {
+      var row = back.querySelector(".rv-ed-mine") || back.querySelector(".rv-ed-gone");
+      var at = row && (row.querySelector(".rv-ed-chars") || row);
+      if (at && at.offsetTop + at.offsetHeight > root.clientHeight) root.scrollTop = at.offsetTop - root.clientHeight / 3;
+    }, 0);
     return root;
   }
 

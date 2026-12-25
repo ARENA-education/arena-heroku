@@ -43,6 +43,21 @@ class DiffControlsTests(SimpleTestCase):
         # main's column is built for the diff and not shown, as with "hide unchanged" alone
         self.assertRegex(css, r"html\.diff-one-column \.diff-col-base,\s*html\.diff-one-column \.diff-col-head \{\s*display: none;")
 
+    def test_a_link_or_a_picture_that_changed_is_a_change(self):
+        diff = (STATIC / "js" / "diff.js").read_text()
+        self.assertIn('.trim() + targets(el);', diff, "a block is compared by its text and where its links and pictures point")
+        self.assertIn('querySelectorAll("[src], [href]")', diff, "embedded plots (<embed>, <iframe>) too")
+        self.assertIn(r"learn\.arena\.education|\/pr-preview\/pr-\d+)(?=\/chapter)", diff, "a preview's links to other days stay in it")
+
+    def test_a_contents_link_opens_the_fold_its_heading_is_in(self):
+        diff = (STATIC / "js" / "diff.js").read_text()
+        self.assertIn('ev.target.closest(".toc-link")', diff)
+        self.assertIn('if (at) { at.click(); to.scrollIntoView({ behavior: "instant" }); }', diff)
+
+    def test_the_copy_button_leaves_out_what_one_column_struck_out(self):
+        sidebar = (Path(views.__file__).parent / "static" / "js" / "right-sidebar.js").read_text()
+        self.assertIn("querySelectorAll('.diff-gone').forEach(e => e.remove());", sidebar)
+
     def test_the_script_and_the_review_tools_know_it(self):
         diff = (STATIC / "js" / "diff.js").read_text()
         for name in ('getElementById("diff-one")', '"arena.diffOne"', 'classList.toggle("diff-one-column", oneColumn)',

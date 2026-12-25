@@ -9,6 +9,8 @@ whatever build it was loaded from. So the banner says which of these holds:
   behind     there is a newer commit and nothing is building: no check ran for it (it changes nothing a page is
              built from), or the build finished without a preview appearing
   conflict   the pull request doesn't merge into main, so GitHub runs no check for it
+  removed    there is no preview any more: the pull request was merged or closed, conflicts with main, or changes no
+             page now
   unknown    GitHub didn't answer
 The page adds one of its own, "ready": the site's preview is newer than the page it is showing.
 
@@ -38,6 +40,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
 from ..build_info import REPO_URL, get_build_info
+from . import audit
 from . import preview as previews
 from . import review
 
@@ -80,6 +83,8 @@ def status(preview: dict, now: datetime.datetime | None = None) -> dict:
         head = said["head"] = pull["head"]["sha"]
         if head == shown:
             return {**said, "state": "current"}
+        if audit.audit_for(preview["pr"]):  # (built once, from a checkout: a push doesn't renew it)
+            return {**said, "state": "behind", "audit": True}
         runs = review._github_get(f"/repos/{review.repo()}/actions/runs?head_sha={head}&per_page=30", keep=_keep())
     except (requests.RequestException, KeyError, TypeError, ValueError) as e:
         logger.warning("preview status for PR #%s: %s", preview["pr"], e)
@@ -230,6 +235,8 @@ def status_api(request, pr: int):
     script reads it.)"""
     try:
         preview = previews.get_preview(pr)
-    except Http404:
-        return JsonResponse({"error": f"No preview for PR #{pr}"}, status=404)
+    except Http404 as e:
+        # (get_preview says the same when GitHub doesn't answer: the preview may well be there then)
+        gone = e.__cause__ is None or _code(e.__cause__) == 404
+        return JsonResponse({"error": f"No preview for PR #{pr}", "state": "removed" if gone else "unknown"}, status=404)
     return JsonResponse({**status(preview), "site": site_status()})

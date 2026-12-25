@@ -1127,8 +1127,10 @@ ${file.content}
                 const pre = block.querySelector('pre');
                 if (!pre) return;
 
-                // Get text content (strips HTML tags from syntax highlighting)
-                const code = pre.textContent;
+                // Get text content (strips HTML tags from syntax highlighting, and what a preview's one-column diff struck out)
+                const shown = pre.cloneNode(true);
+                shown.querySelectorAll('.diff-gone').forEach(e => e.remove());
+                const code = shown.textContent;
 
                 try {
                     await navigator.clipboard.writeText(code);

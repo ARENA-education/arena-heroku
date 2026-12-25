@@ -77,7 +77,7 @@
       if (!i || typeof i !== "object" || (i.kind !== "comment" && i.kind !== "suggestion")) return;
       if (typeof i.path !== "string" || !MASTER_PATH.test(i.path)) return;
       if (!(Number.isInteger(i.start) && Number.isInteger(i.end) && 1 <= i.start && i.start <= i.end)) return;
-      var ok = ["body", "quote", "replacement", "original", "hash", "cellType"].every(function (k) {
+      var ok = ["body", "quote", "line", "under", "replacement", "original", "hash", "cellType"].every(function (k) {
         return i[k] == null || typeof i[k] === "string";
       });
       if (!ok) return;
@@ -111,11 +111,19 @@
   var lastSaved = null;  // the draft as this tab last wrote (or read) it
   var draft = loadDraft();
   try { lastSaved = localStorage.getItem(DRAFT_KEY); } catch (e) { /* storage off */ }
+  var cantKeep = false;  // storage is full or off, and that has been said
   function persist() {
     var text = stored();
     if (text === lastSaved) return;
     lastSaved = text;
-    try { localStorage.setItem(DRAFT_KEY, text); } catch (e) { /* storage full or off */ }
+    try {
+      localStorage.setItem(DRAFT_KEY, text);
+      if (localStorage.getItem(DRAFT_KEY) !== text) throw new Error("not kept");  // (base.html's stand-in keeps nothing, silently)
+    } catch (e) {
+      if (!cantKeep) toast("This browser can't keep your review (its storage is full or off): it is gone when you leave this page. " +
+        "Use \u201cCopy my edits\u201d, in the Review panel, to keep it.");
+      cantKeep = true;
+    }
   }
   function saveDraft() {
     persist();
@@ -146,11 +154,12 @@
   // Ask the site to change a file of the checkout. Its answer is the checkout's edits as they are afterwards;
   // a refusal (the file isn't as this page took it to be) comes with them too, and says why.
   function auditPost(body) {
-    var asked = ++auditAsked;
+    var asked = ++auditAsked, text = JSON.stringify(body);
     return fetch(audit.url, {
       method: "POST", cache: "no-store",
+      keepalive: text.length < 2e4,  // (it is sent even if the page is being left; browsers refuse this for long ones)
       headers: { "Content-Type": "application/json", "X-Audit-Token": audit.token },
-      body: JSON.stringify(body),
+      body: text,
     }).then(function (r) {
       return r.text().then(function (text) {
         var said = null;
@@ -281,6 +290,21 @@
     return null;
   }
 
+  // Two exercises' difficulty boxes are the same text. An item on a block with a copy is known by the heading above
+  // the block too (item.under): it never goes to a copy under another one.
+  function headingAbove(lines, start) {
+    for (var i = start - 2; i >= 0; i--) if (lines[i].slice(0, 2) === "##") return lines[i];
+    return "";
+  }
+  function hasCopies(cell) {
+    var lines = masters[cell.path] || [], text = "\n" + lines.slice(cell.start - 1, cell.end).join("\n") + "\n";
+    return ("\n" + lines.join("\n") + "\n").split(text).length > 2;
+  }
+  function isUnder(item, start) {
+    var lines = masters[item.path];
+    return !item.under || (lines ? headingAbove(lines, start) === item.under : start === item.start);
+  }
+
   // ------------------------------------------------------------------ hover toolbar
   var toolbar = el("div", "rv-toolbar");
   toolbar.setAttribute("role", "toolbar");
@@ -342,7 +366,15 @@
     }
   });
   btnComment.addEventListener("click", function () { if (hovered) openComposer(hovered, "comment", ""); });
-  btnEdit.addEventListener("click", function () { if (hovered) openComposer(hovered, "suggestion", ""); });
+  btnEdit.addEventListener("click", function () {
+    var cell = hovered;
+    if (!cell) return;
+    // (a block shown as it was, with an edit of yours: that edit opens, not a second one of the same lines)
+    openComposer(cell, "suggestion", "", draft.items.find(function (i) {
+      return i.kind === "suggestion" && !i.raw && (i.file ? fileCell(i) : placeItem(i)) === cell && !i.applied && !i.partial &&
+        (!i.conflict || i.merge);
+    }));
+  });
 
   // ------------------------------------------------------------------ comment on a selection
   var selBubble = el("button", "rv-selection-bubble");
@@ -352,11 +384,26 @@
   var selection = null;
   document.body.appendChild(selBubble);
 
+  // The selection as text. A formula's own text is its symbols one by one, twice over: its TeX is quoted instead.
+  function selectedText(sel) {
+    var range = sel.getRangeAt(0).cloneRange();
+    var formulaAt = function (n) { return (n.nodeType === 1 ? n : n.parentElement).closest(".katex"); };
+    var first = formulaAt(range.startContainer), last = formulaAt(range.endContainer);
+    if (first) range.setStartBefore(first);  // (a formula is quoted whole)
+    if (last) range.setEndAfter(last);
+    var part = range.cloneContents();
+    if (!part.querySelector(".katex")) return sel.toString().trim();
+    // (what the browser leaves out of a selection's text by itself: main's side of the diff, hidden blocks, buttons)
+    part.querySelectorAll(".diff-gone, .diff-from-main, .diff-hidden, .rv-replaced, .rv-card, .rv-toolbar, button, svg")
+      .forEach(function (e) { e.remove(); });
+    part.querySelectorAll(".katex annotation").forEach(function (tex) { tex.closest(".katex").replaceWith("$" + tex.textContent.trim() + "$"); });
+    return part.textContent.replace(/[^\S\n]+/g, " ").trim();
+  }
   document.addEventListener("mouseup", function (ev) {
     if (selBubble.contains(ev.target)) return;
     setTimeout(function () {
       var sel = window.getSelection();
-      var text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+      var text = sel && !sel.isCollapsed ? selectedText(sel) : "";
       var block = text && sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
       block = block && block.closest("[data-rv-cell]");
       if (!text || !block || !article || !article.contains(block) || (ev.target.closest && ev.target.closest(".rv-card"))) {
@@ -365,8 +412,14 @@
         return;
       }
       selection = { cell: cells[+block.getAttribute("data-rv-cell")], text: text.slice(0, 2000) };
+      // ...and the whole line it begins on: a name can be on many lines of a code block
+      var range = sel.getRangeAt(0), before = document.createRange(), all = block.textContent;
+      before.selectNodeContents(block);
+      before.setEnd(range.startContainer, range.startOffset);
+      var at = before.toString().length + range.toString().search(/\S/);
+      selection.line = all.slice(all.lastIndexOf("\n", at) + 1).split("\n")[0].slice(0, 2000);
       var rect = sel.getRangeAt(0).getBoundingClientRect();
-      selBubble.style.top = (window.scrollY + rect.top - 40) + "px";
+      selBubble.style.top = (window.scrollY + Math.max(rect.top - 40, 8)) + "px";  // (in sight, wherever the selection starts)
       selBubble.style.left = (window.scrollX + rect.left + rect.width / 2) + "px";
       selBubble.classList.add("rv-visible");
       setHover(null);
@@ -375,8 +428,8 @@
   selBubble.addEventListener("click", function () {
     if (!selection || !selection.cell) return;
     selBubble.classList.remove("rv-visible");
-    openComposer(selection.cell, "comment", selection.text);
-    window.getSelection().removeAllRanges();
+    window.getSelection().removeAllRanges();  // (first: in Safari it takes the caret out of the box)
+    openComposer(selection.cell, "comment", selection.text, null, selection.line);
   });
 
   // ------------------------------------------------------------------ the composer
@@ -490,7 +543,7 @@
 
   // An edit's composer takes the place of the block it edits (editor.js). While it is open the block is hidden,
   // and so are the cards that show an earlier version of the same edit.
-  var editing = null;  // {cell, card, item, unsaved()}
+  var editing = null;  // {cell, card, item}
   function hideEdited() {
     root.classList.toggle("rv-editing-open", !!editing && !!article && article.contains(editing.card));
     if (!editing) return;
@@ -507,18 +560,26 @@
   function stopEditing() {
     document.querySelectorAll(".rv-editing").forEach(function (e) { e.classList.remove("rv-editing"); });
     root.classList.remove("rv-editing-open");
-    editing = null;
+    editing = openBox = null;
   }
 
-  function openComposer(cell, kind, quote, existing) {
+  // What is typed in the open box is in no draft yet. Another box, Escape and Submit wait until it is added or
+  // cancelled; if the page goes from under it (another page, the diff's boxes, Back, a reload), it is added as it is.
+  var openBox = null;  // {card, unsaved(), submit(), close()}
+  function boxHasText() {
+    if (!openBox || !openBox.unsaved()) return false;
+    openBox.card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    toast("You have a box open with text in it. Add it to your review, or cancel it, first.");
+    return true;
+  }
+  function keepBox() { if (openBox && openBox.unsaved()) openBox.submit(); }
+  window.addEventListener("pagehide", keepBox);  // (Safari on an iPhone has no beforeunload)
+
+  function openComposer(cell, kind, quote, existing, line) {
     setHover(null);
-    if (editing && editing.unsaved() && document.contains(editing.card)) {
-      // Opening another would throw away what is typed in this one
-      editing.card.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      toast("You have an edit open with changes in it. Add it to your review, or cancel it, first.");
-      return;
-    }
-    closeComposers();
+    if (boxHasText()) return;
+    if (openBox) openBox.close();
+    if (existing) article.querySelectorAll('[data-rv-item="' + existing.id + '"]').forEach(function (c) { c.remove(); });
     var inPlace = kind === "suggestion";
     var card = el("div", "rv-card rv-composer" + (inPlace ? " rv-inplace" : ""));
     var head = el("div", "rv-card-head");
@@ -610,15 +671,15 @@
     }
     card.appendChild(foot);
 
-    if (existing) {
-      body.value = existing.body || "";
-    }
+    var before = existing && existing.body || "";
+    body.value = before;
+    openBox = {
+      card: card, submit: submit, close: close,
+      unsaved: function () { return body.value.trim() !== before.trim() || !!ed && ed.getValue() !== opened; },
+    };
     if (inPlace) {
       cell.els[0].parentNode.insertBefore(card, cell.els[0]);
-      editing = {
-        cell: cell, card: card, item: existing || null,
-        unsaved: function () { return !!ed && ed.getValue() !== opened; },
-      };
+      editing = { cell: cell, card: card, item: existing || null };
       hideEdited();
       // (from a pending card, which is under the block: bring the top of the editor into view)
       if (existing) card.scrollIntoView({ block: "start", behavior: "instant" });
@@ -817,14 +878,15 @@
 
     function close() {
       card.remove();
-      if (inPlace) stopEditing();
+      stopEditing();
       if (existing) renderCards();  // its pending card comes back
     }
     function submit() {
       error.textContent = "";
       var item = { kind: kind, path: cell.path, start: cell.start, end: cell.end, body: body.value.trim() };
       if (cell.hash) item.hash = cell.hash;
-      if (quote) item.quote = quote;
+      if (hasCopies(cell)) item.under = headingAbove(masters[cell.path], cell.start);
+      if (quote) { item.quote = quote; item.line = existing ? existing.line : line; }
       // The text of the block it is on: to find the block again, or see that it is gone, after the PR moves
       if (!inPlace && original != null) item.original = original;
       if (inPlace) {
@@ -865,30 +927,24 @@
         body.focus();
         return;
       }
-      if (existing) {
-        draft.items[draft.items.indexOf(existing)] = Object.assign(item, { id: existing.id });
-        if (existing.site) item.site = true;  // (still shown as the website will show it, if it was)
-      } else {
-        item.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-        draft.items.push(item);
-      }
+      item.id = existing ? existing.id : newId();
+      if (existing && existing.site) item.site = true;  // (still shown as the website will show it, if it was)
+      // (by its id: another tab may have changed the draft since the box was opened, and it is another object now)
+      var at = draft.items.findIndex(function (i) { return i.id === item.id; });
+      if (at < 0) draft.items.push(item); else draft.items[at] = item;
       draft.submittedAt = null;
       saveDraft();
       card.remove();
-      if (inPlace) stopEditing();
+      stopEditing();
       renderCards();
     }
     add.addEventListener("click", submit);
     cancel.addEventListener("click", close);
     card.addEventListener("keydown", function (ev) {
       if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); submit(); }
-      // (Escape doesn't throw away an edit with changes in it: Cancel does)
-      if (ev.key === "Escape" && !(inPlace && editing && editing.unsaved())) close();
+      // (Escape doesn't throw away what is typed: Cancel does)
+      if (ev.key === "Escape" && !(openBox && openBox.unsaved())) close();
     });
-  }
-  function closeComposers() {
-    document.querySelectorAll(".rv-composer").forEach(function (c) { c.remove(); });
-    stopEditing();
   }
 
   // ------------------------------------------------------------------ pending items and GitHub threads, inline
@@ -940,7 +996,11 @@
         how.type = "button";
         how.title = item.site ? "The master file's lines, with what you changed marked"
           : "Runs the course's converter on the cell as you have edited it, in this browser. The first time takes a few seconds.";
-        how.addEventListener("click", function () { item.site = !item.site; renderCards(); });
+        how.addEventListener("click", function () {
+          item.site = !item.site;
+          Object.keys(siteViews).forEach(function (k) { if (siteViews[k].error) delete siteViews[k]; });  // (it tries again)
+          renderCards();
+        });
         head.appendChild(how);
       }
       if (!item.showOriginal && !(item.site && item.cellType === "code")) {
@@ -996,7 +1056,7 @@
           (item.merge.conflicts === 1 ? " place" : " places") + ". ";
         act.textContent = "Resolve\u2026";
         act.title = "Opens the merge in the editor: each conflict has buttons to take the pull request's lines, yours, or both";
-        act.addEventListener("click", function () { card.remove(); openComposer(cell, item.kind, item.quote || "", item); });
+        act.addEventListener("click", function () { openComposer(cell, item.kind, item.quote || "", item); });
       } else {
         note.textContent = "The pull request has changed this part too, but not where you did: your edit still fits. ";
         act.textContent = "Keep my edit on the new text";
@@ -1037,10 +1097,7 @@
       }
     }
     if (item.body) card.appendChild(el("div", "rv-text", item.body));
-    edit.addEventListener("click", function () {
-      card.remove();
-      openComposer(cell, item.kind, item.quote || "", item);
-    });
+    edit.addEventListener("click", function () { openComposer(cell, item.kind, item.quote || "", item); });
     del.addEventListener("click", function () {
       if (item.file) {
         if (!confirm("Put this back as the pull request has it? Your change to " + fileName(item.path) + " is discarded.")) return;
@@ -1052,7 +1109,7 @@
       }
       draft.items = draft.items.filter(function (i) { return i !== item; });
       saveDraft();
-      card.remove();
+      renderCards();
     });
     return card;
   }
@@ -1109,8 +1166,8 @@
 
   // ---- what changed, marked in the rendered edit: added words in <ins>, removed ones in <del> at their place.
   // A word-level diff of the rendered text (not the markdown), so syntax and link targets don't show as changes;
-  // maths and code copy buttons are left out of it.
-  var SKIP = ".katex, .rv-copy, button";
+  // maths, drawings, code copy buttons and main's words in the one-column diff are left out of it.
+  var SKIP = ".katex, svg, .rv-copy, button, .diff-gone";
   function textNodes(root) {
     var out = [];
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
@@ -1252,11 +1309,15 @@
         body: JSON.stringify({ text: text }),
       }).then(function (r) {
         // Refused (too long, or too many at once): this text isn't asked for again; the edit shows as a card
-        if (r.status >= 400 && r.status < 500) { rendered[text] = false; return null; }
+        if (r.status >= 400 && r.status < 500) { rendered[text] = false; renderCards(); return null; }
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
       }).then(function (d) { if (d) { rendered[text] = d.html; renderCards(); } })
-        .catch(function () { rendered[text] = false; setTimeout(function () { delete rendered[text]; }, 30000); });
+        .catch(function () {
+          rendered[text] = false;
+          renderCards();
+          setTimeout(function () { delete rendered[text]; renderCards(); }, 30000);  // (another try)
+        });
     }
     return rendered[text] || null;
   }
@@ -1280,19 +1341,21 @@
         if (done) done(ev.data);
       };
       converter.worker.onerror = function () {
+        if (!converter) return;  // (its files couldn't be fetched either)
         Object.keys(converter.asked).forEach(function (n) { converter.asked[n]({ ok: false, error: "the converter stopped" }); });
-        converter.asked = {};
+        converter = null;  // (started afresh next time)
       };
     }
     var day = (/master_([0-9A-Z][0-9a-z_]*)\.py$/.exec(path) || [])[1];
     return converter.files.then(function (files) {
+      if (!converter) return { ok: false, error: "the converter couldn't be loaded" };
       return new Promise(function (resolve) {
         var n = ++converter.n;
         converter.asked[n] = resolve;
         converter.worker.postMessage({ n: n, day: (day || "").replace(/_/g, "."), master: path, text: text, files: converter.sent ? null : files });
         converter.sent = true;
       });
-    }, function (err) { return { ok: false, error: "couldn't get the converter (" + err.message + ")" }; });
+    }, function (err) { converter = null; return { ok: false, error: "couldn't get the converter (" + err.message + ")" }; });
   }
   // The part of a page (with its source-map markers) that came from master lines lo..hi: from the first block
   // that starts there to the next block that starts after them, with whatever the converter made in between
@@ -1314,13 +1377,14 @@
     var view = siteViews[key];
     if (view) return siteHtml(view);
     view = siteViews[key] = {};
-    var here = null;
-    try { here = localSource(cell); } catch (e) { /* said below */ }
-    if (!here || here.stale) { view.error = "the page is older than the preview: reload it"; return view; }
-    var lines = masters[item.path], made = newLines(item.replacement);
-    var text = lines.slice(0, here.merged_start - 1).concat(made, lines.slice(here.merged_end)).join("\n");
-    var hi = cell.end + made.length - (here.merged_end - here.merged_start + 1);
-    convertMaster(item.path, text).then(function (said) {
+    var hi;
+    fetchMaster(item.path).then(function () {  // (after a reload, the file isn't here yet)
+      var here = localSource(cell);
+      if (!here || here.stale) throw new Error("the page is older than the preview: reload it");
+      var lines = masters[item.path], made = newLines(item.replacement);
+      hi = cell.end + made.length - (here.merged_end - here.merged_start + 1);
+      return convertMaster(item.path, lines.slice(0, here.merged_start - 1).concat(made, lines.slice(here.merged_end)).join("\n"));
+    }).then(function (said) {
       if (!said.ok) { view.error = said.error || "the converter failed"; return; }
       var part = partOf(said.marked, cell.start, hi);
       if (part == null) { view.error = "the converter makes nothing of this cell for the website (its filters keep it off the page)"; return; }
@@ -1354,13 +1418,13 @@
     for (var i = 0; i < cells.length; i++) if (cells[i].path === path && cells[i].start === start) return cells[i];
     return null;
   }
-  // The lines of `lines` that `part` starts on (1-indexed)
-  function copiesOf(part, lines) {
-    var at = [];
+  // The lines of the item's file that `part` starts on (1-indexed; under the item's heading, if it has one)
+  function copiesOf(part, item) {
+    var lines = masters[item.path], at = [];
     for (var j = 0; j + part.length <= lines.length; j++) {
       var k = 0;
       while (k < part.length && lines[j + k] === part[k]) k++;
-      if (k === part.length) at.push(j + 1);
+      if (k === part.length && isUnder(item, j + 1)) at.push(j + 1);
     }
     return at;
   }
@@ -1378,14 +1442,14 @@
     }
     if (item.hash) {
       // Where it was, unchanged: on this page, or on another
-      if (sha1(lines.slice(item.start - 1, item.end).join("\n")).slice(0, item.hash.length) === item.hash) return found(cell);
+      if (isUnder(item, item.start) && sha1(lines.slice(item.start - 1, item.end).join("\n")).slice(0, item.hash.length) === item.hash) return found(cell);
       // Moved: a block of this page with the same lines, if the file has them once
-      var same = cells.filter(function (c) { return c.path === item.path && c.hash === item.hash; });
-      if (same.length === 1 && copiesOf(lines.slice(same[0].start - 1, same[0].end), lines).length === 1) return found(same[0]);
+      var same = cells.filter(function (c) { return c.path === item.path && c.hash === item.hash && isUnder(item, c.start); });
+      if (same.length === 1 && copiesOf(lines.slice(same[0].start - 1, same[0].end), item).length === 1) return found(same[0]);
     }
     if (item.original == null) return item.hash ? displacedTo(item, 0) : cell;
     var orig = item.original.split("\n");
-    var hits = copiesOf(orig, lines);
+    var hits = copiesOf(orig, item);
     if (cell && hits.indexOf(item.start) >= 0) return found(cell);
     if (hits.indexOf(item.start) >= 0) hits = [item.start];
     if (hits.length !== 1) return displacedTo(item, hits.length);
@@ -1404,11 +1468,12 @@
   // The site's answer to where an edit belongs (preview.page_of): {url, start, by, score}, {none: true} if no page
   // is built from its file any more, null if the site couldn't say, undefined while it is being asked
   var placed = {};
-  function placeKey(item) { return item.path + "#" + item.start + ":" + (item.hash || "") + ":" + (item.original || ""); }
+  function placeKey(item) { return item.path + "#" + item.start + ":" + (item.hash || "") + ":" + (item.original || "") + ":" + (item.under || ""); }
   function askWhere(item) {
     var ask = { path: item.path, start: item.start };
     if (item.hash) ask.hash = item.hash;
     if (item.original != null) ask.original = item.original;
+    if (item.under) ask.under = item.under;
     return fetch(basePath + "/api/review/where/", {
       method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(ask),
     }).then(function (r) {
@@ -1472,7 +1537,7 @@
         return beside;
       }
       if (made.replace(/\s/g, "").length < 20) return beside;  // (too little to know it by)
-      var at = copiesOf(madeLines, masters[item.path]);
+      var at = copiesOf(madeLines, item);
       if (at.length === 1) { item.conflict = false; item.applied = true; return cellAt(item.path, at[0]) || beside; }
       return beside;
     }
@@ -1492,6 +1557,7 @@
     item.start = m.start;
     item.end = m.end;
     if (m.hash) item.hash = m.hash; else delete item.hash;
+    if (item.under) item.under = headingAbove(masters[item.path], m.start);
     item.original = m.theirs;
     item.replacement = text.replace(/\s+$/, "");
     item.conflict = false;
@@ -1527,7 +1593,7 @@
   // An edit is shown in place of its block: prose as it will read (the site renders it), a code cell as its source
   function shownInPlace(item) {
     return item.kind === "suggestion" && showEdits && !item.conflict && !item.applied && !item.partial && !item.raw &&
-      (item.cellType !== "code" || (item.original != null && !!window.arenaReviewEditor));
+      (item.cellType !== "code" ? rendered[item.replacement] !== false : item.original != null && !!window.arenaReviewEditor);
   }
   var highlighted = {};  // item id -> {key, html}: the edit with its changes marked, worked out once
   // An edit read from the checkout is on the block the site says: its lines are this preview's
@@ -1570,6 +1636,7 @@
             if (window.renderMath) window.renderMath(block);
             if (highlight) {
               var t0 = performance.now();
+              if (window.renderMath) cell.els.forEach(function (e) { window.renderMath(e); });  // (the page's own may come later)
               markChanges(block, cell.els);
               highlightSpentMs += performance.now() - t0;
               if (highlightSpentMs > highlightBudgetMs) {
@@ -1588,9 +1655,14 @@
 
   function fetchThreads() {
     fetch(basePath + "/api/review/comments/", { credentials: "same-origin" })
-      .then(function (r) { return r.json(); })
-      .then(function (data) { threads = data; renderCards(); renderBar(); })
-      .catch(function () { threads = { threads: [], outdated: 0, error: "Couldn't load the PR's comments" }; renderBar(); });
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .catch(function () { return { threads: [], outdated: 0, error: "Couldn't load the PR's comments" }; })
+      .then(function (data) {
+        threads = data;
+        if (data.error) toast(data.error + ", so this page doesn't show them.");
+        renderCards();
+        renderBar();
+      });
   }
 
   // ------------------------------------------------------------------ the review bar (bottom right)
@@ -1622,6 +1694,8 @@
       : "Review this PR"));
     barButton.classList.toggle("rv-bar-has-items", n > 0);
     bar.classList.toggle("rv-open", panelOpen);
+    // (drawn again while the overall comment is being typed, the cursor stays in it)
+    var typing = panel.contains(document.activeElement) ? document.activeElement.selectionStart : null;
     panel.innerHTML = "";
     if (!panelOpen) return;
 
@@ -1742,9 +1816,14 @@
     summary.rows = 2;
     summary.value = draft.summary || "";
     summary.placeholder = "A note for the whole review";
-    summary.addEventListener("input", function () { draft.summary = summary.value; persist(); });
+    summary.addEventListener("input", function () {
+      draft.summary = summary.value;
+      persist();
+      if (submit) submit.disabled = !n && !summary.value.trim();
+    });
     panel.appendChild(summaryLabel);
     panel.appendChild(summary);
+    if (typing != null) { summary.focus({ preventScroll: true }); summary.setSelectionRange(typing, typing); }
 
     var backup = el("div", "rv-panel-backup");
     var copyBtn = el("button", "rv-link", "Copy my edits");
@@ -1759,13 +1838,14 @@
     });
     var restoreBtn = el("button", "rv-link", "Restore…");
     restoreBtn.type = "button";
-    restoreBtn.title = "Paste a draft copied with \u201cCopy my edits\u201d: its edits are added to this one";
+    restoreBtn.title = "Paste a draft copied with \u201cCopy my edits\u201d: what it holds is added to this one";
     restoreBtn.addEventListener("click", function () {
       var text = prompt("Paste a draft copied with \u201cCopy my edits\u201d:");
       if (!text) return;
       try {
         var d = cleanDraft(JSON.parse(text));
-        if (!d.items.length) throw new Error("not a draft");
+        if (!d.items.length && !d.summary) throw new Error("not a draft");
+        if (draft.summary.indexOf(d.summary) < 0) draft.summary += (draft.summary && "\n\n") + d.summary;
         var have = {}; draft.items.forEach(function (i) { have[i.id] = true; });
         var edits = [];
         d.items.forEach(function (i) {
@@ -1893,10 +1973,11 @@
   }
 
   function commitEdits() {
+    if (boxHasText()) return;
     postForm(config.commitUrl, {
       items: draft.items.filter(function (i) { return i.kind === "suggestion" && !i.applied; }).map(function (i) {
         var o = { id: i.id, kind: "suggestion", path: i.path, start: i.start, end: i.end, replacement: i.replacement };
-        ["hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
+        ["under", "hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
         return o;
       }),
     });
@@ -1959,22 +2040,25 @@
     if (!m) return;
     arriving = { id: m[1], until: Date.now() + 15000 };
     history.replaceState(null, "", location.pathname + location.search);
+    // The page is drawn again, and changes height, as the comments, the diff view, the maths and the pictures come
+    // in: the card is kept in the middle meanwhile, unless the reader starts to scroll or click
+    var again = setInterval(function () { if (arriving) arrive(); else clearInterval(again); }, 250);
+    ["wheel", "touchstart", "mousedown", "keydown"].forEach(function (what) {
+      addEventListener(what, function () { arriving = null; }, { once: true, passive: true });
+    });
   })();
   function arrive() {
     if (!arriving || !article) return;
     if (Date.now() > arriving.until) { arriving = null; return; }
     var card = article.querySelector('[data-rv-item="' + arriving.id + '"]');
     if (!card) return;
-    arriving = null;
-    var show = function () {
-      if (!card.isConnected) return;
-      for (var d = card.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
-      card.scrollIntoView({ block: "center" });
-    };
-    show();
+    arriving.until = Math.min(arriving.until, Date.now() + 5000);  // (5 seconds from when it is first there)
+    for (var d = card.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+    card.scrollIntoView({ block: "center", behavior: "instant" });
+    if (card === arriving.card) return;
+    arriving.card = card;  // (drawn again, it lights up again)
     card.classList.add("rv-flash");
     setTimeout(function () { card.classList.remove("rv-flash"); }, 1600);
-    setTimeout(show, 700);  // (pictures and maths above it may have taken their room since)
   }
 
   // The result page sends you back with #rv-committed=<ids>-<sha>: those edits are in the PR now
@@ -2003,7 +2087,7 @@
         var o = { kind: i.kind, path: i.path, start: i.start, end: i.end };
         // ...and with its id and the kind of cell it is in, which the site doesn't use: the confirmation page hands
         // what it was sent back for "Copy my edits", and "Restore…" on a preview reads that
-        ["id", "body", "quote", "hash", "original", "cellType"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
+        ["id", "body", "quote", "line", "under", "hash", "original", "cellType"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
         // (an edit's text goes even when it is empty: that edit removes its block)
         if (i.kind === "suggestion" && typeof i.replacement === "string") o.replacement = i.replacement;
         return o;
@@ -2011,6 +2095,7 @@
     };
   }
   function submitReview() {
+    if (boxHasText()) return;
     var form = el("form");
     form.method = "post";
     form.action = config.startUrl;
@@ -2033,8 +2118,10 @@
   // whenever the article in #content-area is one we haven't annotated.
   function refresh() {
     var art = currentArticle();
+    if (openBox && !openBox.card.isConnected) { article = null; keepBox(); stopEditing(); }
     if (!art) { article = null; return; }
-    if (art === article && art.querySelector("[data-rv-cell]")) return;
+    // (a block can be replaced after it was scanned: a diagram is, once it is drawn)
+    if (art === article && cells.length && cells.every(function (c) { return c.els.every(function (e) { return e.isConnected; }); })) return;
     article = art;
     article.classList.add("rv-article");
     setHover(null);

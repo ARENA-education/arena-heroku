@@ -81,6 +81,12 @@ class StatusTests(SimpleTestCase):
     def test_the_pull_request_conflicts_with_main(self):
         self.assertEqual(self.said(runs=[], mergeable="dirty")["state"], "conflict")
 
+    def test_an_audit_is_not_rebuilt_by_a_push(self):
+        with mock.patch.object(status.audit, "audit_for", return_value=object()):
+            said = self.said(runs=[run("check-master.yml", "queued")])
+        self.assertEqual((said["state"], said["audit"], said["head"]), ("behind", True, NEWER))
+        self.assertEqual(len(self.asked), 1, "what the checks say doesn't matter")
+
     def test_github_not_answering(self):
         with mock.patch.object(review, "_github_get", side_effect=requests.ConnectionError("down")), self.assertLogs(status.logger, "WARNING"):
             said = status.status(PREVIEW, NOW)
@@ -107,8 +113,15 @@ class StatusApiTests(SimpleTestCase):
     def test_no_preview_is_json_too(self):
         with mock.patch.object(previews, "get_preview", side_effect=Http404("gone")):
             resp = self.client.get("/pr-preview/pr-7/api/status/")
-        self.assertEqual((resp.status_code, resp["Content-Type"]), (404, "application/json"))
+        self.assertEqual((resp.status_code, resp["Content-Type"], resp.json()["state"]), (404, "application/json", "removed"))
         self.assertEqual(self.client.post("/pr-preview/pr-7/api/status/").status_code, 405)
+
+    def test_a_preview_is_gone_only_when_github_says_so(self):
+        for failed, state in ((requests.HTTPError(response=mock.Mock(status_code=404)), "removed"),
+                              (requests.HTTPError(response=mock.Mock(status_code=503)), "unknown"), (requests.ConnectionError("down"), "unknown")):
+            with mock.patch.object(views, "fetch_github_text", side_effect=failed):
+                resp = self.client.get("/pr-preview/pr-7/api/status/")
+            self.assertEqual((resp.status_code, resp.json()["state"]), (404, state), failed)
 
     def test_a_previews_pages_are_not_kept_by_the_browser(self):
         # (the site's own pages are, for five minutes: a preview is rebuilt on every push)

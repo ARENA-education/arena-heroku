@@ -47,7 +47,7 @@ pr-preview branch
 |---|---|
 | `/pr-preview/pr-<N>/…` routes — the chapter pages and the section API again, with a `pr` argument | `urls.py` |
 | `get_preview()` reads `pr-<N>/preview.json` (404 → no such preview); `fetch_content()` serves a page from the preview if the manifest lists it, otherwise from main as usual | `preview.py` |
-| `mark_changed_subsections()` flags the subsections whose rendered HTML differs from main's (`changed`), after giving main's text the same Colab-link rewrite; the sidebar tints those, and the sections the PR changes, green | `preview.py`, `pages/templates/chapter.html`, `pages/static/js/chapter-nav.js` |
+| `mark_changed_subsections()` flags the subsections whose rendered HTML differs from main's (`changed`), after giving main's text the same Colab-link rewrite and requirements card; the sidebar tints those, and the sections the PR changes, green | `preview.py`, `pages/templates/chapter.html`, `pages/static/js/chapter-nav.js` |
 | `colab_links()` points the Colab links of the notebooks the manifest lists at the PR's copies | `preview.py` |
 | `preview_index` — landing page listing the pages the PR changes | `preview.py`, `templates/previews/preview_index.html` |
 | Banner, `noindex`, `window.ARENA_BASE_PATH` (included by `pages/templates/base.html` when the view passes a `preview`); `{{ base_path }}` on in-site links so navigation stays inside the preview | `templates/previews/head.html`, `banner.html`, `scripts.html`; `pages/templates/chapter.html` |
@@ -144,9 +144,12 @@ existed). The `?t=` is there because Colab keeps a copy of a notebook it has
 opened; the PR's head commit makes each push a new URL.
 
 The published notebooks are not main's with a different URL: each has a
-banner cell, and a cell after the setup cell that fetches the PR's exercise
+banner cell, and a cell next to the setup cell that fetches the PR's exercise
 files. That is the content repo's doing, see its `.github/PR-PREVIEWS.md`.
-The diff view compares text, so the rewritten links do not show up in it.
+The diff view leaves Colab links out, so the rewritten ones do not show up in it.
+
+Links in the text to the course's other pages are full addresses of the live
+site; inside a preview they lead to the same page of the preview.
 
 ## The banner: is this the latest build?
 
@@ -160,16 +163,18 @@ rebuilt a couple of minutes after each push and a tab can stay open for hours:
 | Rebuilding for `abc1234` | a newer commit was pushed and its check is queued, running, or has just passed (the preview follows within minutes) |
 | Newer build ready, **Reload** | the site's preview is newer than the page in this tab |
 | Latest commit didn't build, **Why** | the check that builds the pages failed for the newer commit; the link is its run |
-| Behind the PR | a newer commit, and nothing building: no check ran for it (it changes nothing a page is built from), or one passed long ago and no preview came |
+| Behind the PR | a newer commit, and nothing building: no check ran for it (it changes nothing a page is built from), or one passed long ago and no preview came. In an audit: any newer commit |
 | Conflicts with main | the pull request doesn't merge, so GitHub runs no check for it |
+| This preview has been taken down | the pull request was merged or closed, conflicts with main, or changes no page any more |
 | Couldn't check | GitHub didn't answer |
 
 The page asks `/pr-preview/pr-<N>/api/status/` (`status.py`) twice a minute
 while its tab is in view, every ten seconds while a build is on its way. The
 site asks GitHub for the pull request's head commit and, if that isn't the
 preview's, for the workflow runs of that commit; each answer is kept 20
-seconds (two minutes without `GH_TOKEN`, to stay within GitHub's 60 questions
-an hour for a site with no token), and every open tab shares them.
+seconds (two minutes without `GH_TOKEN`: GitHub allows a site with no token 60
+questions an hour, enough for about one open preview), and every open tab shares
+them.
 
 The bar says the same of **the site itself**, since a change to the preview
 and review tools is only there once this repo's main has been deployed, and a
@@ -252,7 +257,8 @@ On a preview page (`static/previews/js/review.js`):
   of the block's source instead, in a box that drags taller or shorter by its
   corner.
 - What you write is kept in this browser (localStorage, per PR) and shown
-  inline as **Pending**, until you submit it from the **Review** button at the
+  inline as **Pending** (so is what is still in an open box when you leave the
+  page), until you submit it from the **Review** button at the
   bottom: that opens a confirmation page on the main site, then GitHub sign-in,
   then posts. The PR's comments are shown under the blocks they're on.
 - The confirmation page draws the maths in a change, as it will look, with a
@@ -278,9 +284,11 @@ On a preview page (`static/previews/js/review.js`):
   JSON, `{"items": [...], "summary": "..."}`; an item has `kind` (`suggestion`
   or `comment`), `path` and `start`/`end` (the block's lines in the preview's
   master file), `hash` and `original` (the block's lines when the edit was
-  made, to find it again after the PR moves), `replacement` (an edit's text;
-  empty removes the block), `body`, `quote`, `id` and `cellType`. Restore…
-  adds the items whose `id` the draft doesn't have yet.
+  made, to find it again after the PR moves), `under` (the heading above it, if
+  the file has copies of the block), `replacement` (an edit's text; empty
+  removes the block), `body`, `quote`, `line` (the whole line the quote begins
+  on), `id` and `cellType`. Restore… adds the items whose `id` the draft
+  doesn't have yet, and the overall comment.
 - A review is of the whole pull request, so the Review panel lists its
   comments and edits on every page of the preview. One that is on this page
   is scrolled to when clicked. One that is on another page is marked ↗, and a
@@ -306,7 +314,8 @@ On a preview page (`static/previews/js/review.js`):
   longer than either joins them (`tidyDiff` in review.js).
 - If the site can't post a review, the page that says so also shows what the
   preview sent, in a box with a **Copy** button (to put in a report of a
-  fault), and a link back to the preview. The draft is still in the browser.
+  fault), and a link back to the preview (unless the preview itself is gone).
+  The draft is still in the browser.
 
 How a block finds its lines: next to each preview page the content repo
 publishes the same page with a marker before every block (a paragraph, a list,
@@ -331,7 +340,8 @@ Two checks keep that honest:
   in the reviewer's browser, and the PR can be pushed to meanwhile. Each item
   carries its block's hash and text; `ReviewContext.anchor()` in `review.py`
   puts it where that block is now, and refuses to post if the block is gone
-  (the preview shows it in red, to redo).
+  (the preview shows it in red, to redo). An item on a block with copies in its
+  file (two exercises' difficulty boxes) carries the heading above it too.
 
 Those are the lines of the
 PR *merged into main*; GitHub wants the PR head's, so `review.py` maps the two
@@ -427,9 +437,10 @@ words with it (`placeItem` in `review.js`). A page has only its own subsection's
 blocks, so when an edit's part isn't in the file as it was, or is there more than
 once, the site is asked, which has them all (`preview.page_of`): an edit is never
 put on a block of the page you are on because its own isn't there. Two blocks
-with the same lines (exercises' difficulty boxes) that have both moved can't be
-told apart: the edit goes to the nearer one as a conflict, to confirm; nothing a page works out about an
-edit this way is written to the draft until the reviewer acts on it.
+with the same lines (exercises' difficulty boxes) are told apart by the heading
+above them; if that was renamed, the edit goes to the nearer one as a conflict,
+to confirm. Nothing a page works out about an edit this way is written to the
+draft until the reviewer acts on it.
 
 ### Credentials: a GitHub App, used once per review
 
@@ -475,7 +486,7 @@ redirects everything else to the main site; the main site redirects
 submit a draft to the confirm page, which shows exactly what will be posted
 and needs a click there. Make the preview origin a different *site*, not a
 subdomain of the main one (a subdomain can still set cookies on the parent
-domain): another registrable domain, or the app's `<name>.herokuapp.com`
+domain): another registrable domain, or the app's own `herokuapp.com`
 address, which is on the public suffix list.
 
 ### Setting it up
@@ -510,10 +521,15 @@ permissions. By hand, it is:
      also needs the App installed on that fork (by its owner).
 2. **Heroku config vars**: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`,
    `MAIN_SITE_URL=https://learn.arena.education`,
-   `PREVIEW_SITE_URL=https://<app>.herokuapp.com` (or another domain added
+   `PREVIEW_SITE_URL=https://<app>-<12 characters>.herokuapp.com` (the
+   *Web URL* that `heroku apps:info -a <app>` gives, or another domain added
    with `heroku domains:add`), and `DEBUG=0` if it isn't already.
 3. The content repo's `SITE_URL` variable can stay the main site: its links to
    `/pr-preview/…` are redirected.
+
+This moves the previews to another address, and drafts are kept by address:
+reviewers should submit theirs first, or take them along (**Copy my edits**,
+then **Restore…** there).
 
 Without the App's credentials everything but posting works: the confirm page
 says posting isn't set up.
@@ -545,7 +561,9 @@ arena-heroku/pages/previews/tools/audit-preview install-alias
 ```
 
 That puts two aliases in your global git config, and notes where this site is
-(`arena.website`). It needs `git`, the `gh` command signed in, and Python 3; the
+(`arena.website`). It needs `git`, the `gh` command signed in, Python 3, and a
+full clone of the course (one made with `--depth 1` has only main:
+`git remote set-branches origin '*' && git fetch --unshallow` completes it); the
 first audit makes a virtualenv in the site's folder for the site's and the
 converter's requirements (or set `ARENA_AUDIT_PYTHON` to a Python that has them).
 
@@ -553,6 +571,7 @@ converter's requirements (or set `ARENA_AUDIT_PYTHON` to a Python that has them)
 cd ARENA_materials
 git audit-pr 1217     # check it out, its changes unstaged; build its preview; start the site
 #   http://127.0.0.1:8717/pr-preview/pr-1217/
+git audit-pr 1283 --unsafe   # the same for a pull request that changes the build scripts, once you have read them
 git audit-done        # stop the site; the branch is the pull request's again, your edits unstaged
 ```
 
@@ -571,7 +590,7 @@ you click the address).
 
 Nothing is written to your checkout by the build. In `~/.cache/arena-audit`
 (or `$ARENA_AUDIT_HOME`) the tool builds the pages of the days whose master
-files the pull request changes, twice, with the same converter:
+files the pull request changes, twice:
 
 - from **main as it is now, with the pull request's files**: what the site will
   show once it is merged, and what the check on GitHub builds. A file that main
@@ -582,11 +601,16 @@ files the pull request changes, twice, with the same converter:
   what "diff vs main" compares against, so that it shows the pull request's
   changes and nothing main has done since.
 
+Both are built with **main's build scripts** (`infrastructure/core`). If the
+pull request changes those, the tool names the files and stops; when you have
+read them, `git audit-pr <N> --unsafe` builds with the pull request's.
+
 So a branch from before source maps existed can be audited without updating
 it, and so can one that no longer merges cleanly into main's list of days. A
 day that doesn't build is reported with the converter's error, and the others
 are served. The preview is of one commit: after the pull request is pushed to,
-`git audit-done` and `git audit-pr <N>` again.
+`git audit-done` and `git audit-pr <N>` again (with
+`git pull --rebase --autostash` in between if its branch was rebased).
 
 ### How a file's changes become edits
 
