@@ -746,5 +746,5 @@ main site's other pages still load scripts from other sites.
 - **Blocks are matched by content**, so inserting an exercise mid-section shows
   later renumbered headings as edited (true, but noisy). A solution with a
   removed sentence opens on the left only.
-- **Alignment is measured, not computed**: a very late-loading image can leave
-  a few px of drift; there is a second pass after 1.5 s.
+- **Alignment is measured, not computed**, and measured again whenever a column
+  changes height (a late image, an opened solution, a comment box), 0.1 s later.

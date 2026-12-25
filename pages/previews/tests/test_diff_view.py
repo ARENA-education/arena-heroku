@@ -51,3 +51,8 @@ class DiffControlsTests(SimpleTestCase):
         # what the one-column view puts in the PR's column from main is not a block of the PR to comment on
         self.assertIn('node.classList.contains("diff-from-main")', (STATIC / "js" / "review.js").read_text())
         self.assertRegex((STATIC / "css" / "previews.css").read_text(), r"del\.diff-gone, \.diff-from-main \{[^}]*user-select: none;")
+
+    def test_the_columns_are_levelled_by_what_shows_and_again_when_one_changes_height(self):
+        diff = (STATIC / "js" / "diff.js").read_text()
+        for name in ('matches(".diff-spacer, .code-copy-button")', "checkVisibility()", "new ResizeObserver("):
+            self.assertIn(name, diff)
