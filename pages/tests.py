@@ -601,6 +601,35 @@ class LatexEscapingTests(SimpleTestCase):
         self.assertIn("a &amp;= b", html)
 
 
+class EscapedDollarTests(SimpleTestCase):
+    """The course escapes prices as \\$5 for the notebooks. The site used to show the backslash, and to read the text
+    between two prices as maths."""
+
+    DOLLAR = "<span>&#36;</span>"
+
+    def test_prices_are_shown_without_a_backslash(self):
+        html = views._render_markdown(r"It costs about \$2.50 for Stage 3 and about \$3 for Stage 4." + "\n")
+        self.assertEqual(html, f"<p>It costs about {self.DOLLAR}2.50 for Stage 3 and about {self.DOLLAR}3 for Stage 4.</p>")
+
+    def test_a_price_next_to_maths(self):
+        html = views._render_markdown(r"With $n = 500$ problems it costs \$7, and $n$ is up to you." + "\n")
+        self.assertEqual(html, f"<p>With $n = 500$ problems it costs {self.DOLLAR}7, and $n$ is up to you.</p>")
+
+    def test_an_escaped_dollar_inside_maths_is_left_to_katex(self):
+        self.assertIn(r"$x = \$5$", views._render_markdown(r"Say $x = \$5$ here." + "\n"))
+
+    def test_code_and_attributes_are_left_alone(self):
+        html = views._render_markdown("Run `echo \\$HOME`.\n\n```text\ncost: \\$5\n```\n\n<a title=\"\\$5\">link</a>\n")
+        self.assertIn(r"<code>echo \$HOME</code>", html)
+        self.assertIn(r"cost: \$5", html)
+        self.assertIn(r'title="\$5"', html)
+
+    def test_in_a_dropdown_and_a_table(self):
+        html = views._render_markdown("<details>\n<summary>Cost</summary>\n\nAbout \\$1.\n</details>\n\n| a |\n|---|\n| \\$2 |\n")
+        self.assertIn(f"About {self.DOLLAR}1.", html)
+        self.assertIn(f"<td>{self.DOLLAR}2</td>", html)
+
+
 class SplitSectionRedirectTests(SimpleTestCase):
     def test_old_subsection_urls_go_to_the_child_section(self):
         response = self.client.get("/chapter0_fundamentals/05_vaes_gans/2-gans/")
@@ -679,7 +708,6 @@ class SystemRequirementsCardTests(SimpleTestCase):
         self.assertEqual(md.count("<details>"), 1)
         self.assertEqual(md.count("</details>"), 1)
         self.assertIn("<summary>Detailed API cost</summary>", md)
-        self.assertNotIn("$", md)
         out = views._render_markdown(md)
         self.assertIn("<table>", out)
         self.assertEqual(out.count("<span>&#36;</span>") + out.count("<span>$</span>"), 3)
