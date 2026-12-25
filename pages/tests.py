@@ -246,9 +246,7 @@ class GithubCacheTests(SimpleTestCase):
     def test_the_list_of_days_is_asked_for_with_the_token(self):
         from . import chapters
 
-        self.addCleanup(chapters.invalidate_cache)
-        chapters.invalidate_cache()
-        with mock.patch.object(chapters, "LOCAL_CONFIG_PATHS", []), \
+        with mock.patch.multiple(chapters, LOCAL_CONFIG_PATHS=[], _config_cache=None, _chapters_cache=None, _cache_timestamp=0), \
              mock.patch.object(self.gc.requests, "get", return_value=self._resp(200, "chapters: {}")) as get:
             self.assertEqual(chapters.get_all_chapters(), [])
         self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "token x")
@@ -266,10 +264,8 @@ class GithubCacheTests(SimpleTestCase):
 
         from . import chapters
 
-        self.addCleanup(chapters.invalidate_cache)
-        chapters.invalidate_cache()
         day = "ch0/instructions/pages/01.md"
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(chapters, "LOCAL_CONFIG_PATHS", []), \
+        with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(chapters, LOCAL_CONFIG_PATHS=[], _config_cache=None, _chapters_cache=None, _cache_timestamp=0), \
              mock.patch.object(self.gc.requests, "get", side_effect=requests.ConnectionError("down")):
             for name, text in (("infrastructure/core/config.yaml", "chapters: {ch0: {sections: []}}"), (day, "# Day one")):
                 (Path(folder) / name).parent.mkdir(parents=True)
