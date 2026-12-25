@@ -1046,8 +1046,8 @@ Response style:
 # truth: the model <select> in base.html is rendered from it via
 # pages.context_processors.chat_models, so adding a model here adds it to the
 # dropdown too.
-ALLOWED_CHAT_MODELS = ("gpt-4.1-mini", "gpt-4o-mini")
-DEFAULT_CHAT_MODEL = "gpt-4.1-mini"
+ALLOWED_CHAT_MODELS = ("gpt-6-luna",)
+DEFAULT_CHAT_MODEL = "gpt-6-luna"
 
 
 def _stream_chat_response(messages: list, model: str):
@@ -1064,6 +1064,7 @@ def _stream_chat_response(messages: list, model: str):
             model=model,
             messages=messages,
             stream=True,
+            reasoning_effort="none",
         )
 
         for chunk in stream:
