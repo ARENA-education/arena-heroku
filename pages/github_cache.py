@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import requests
 
@@ -121,3 +122,14 @@ def invalidate_cache(url: str | None = None) -> None:
             _cache.clear()
         else:
             _cache.pop(url, None)
+
+
+def load_copy(folder: Path) -> None:
+    """The course as it was when this release was built (bin/post_compile), for a start while GitHub doesn't answer.
+    It counts as old, so GitHub is asked for each file at once, as ever."""
+    for file in filter(Path.is_file, folder.rglob("*")):
+        url = "https://raw.githubusercontent.com/ARENA-education/ARENA_materials/refs/heads/main/" + file.relative_to(folder).as_posix()
+        _cache[url] = CacheEntry(content=file.read_bytes(), etag="", last_validated=0)
+
+
+load_copy(Path(__file__).parent.parent / "course_at_build")

@@ -2,3 +2,4 @@
 __pycache__/
 *.pyc
 build_info.json
+course_at_build/

@@ -260,6 +260,24 @@ class GithubCacheTests(SimpleTestCase):
             with self.assertRaises(requests.ConnectionError):
                 self.gc.fetch_github_text(self.URL)
 
+    def test_a_start_while_github_does_not_answer(self):
+        """The copy of the course saved at build time is what the site serves then."""
+        import requests
+
+        from . import chapters
+
+        self.addCleanup(chapters.invalidate_cache)
+        chapters.invalidate_cache()
+        day = "ch0/instructions/pages/01.md"
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(chapters, "LOCAL_CONFIG_PATHS", []), \
+             mock.patch.object(self.gc.requests, "get", side_effect=requests.ConnectionError("down")):
+            for name, text in (("infrastructure/core/config.yaml", "chapters: {ch0: {sections: []}}"), (day, "# Day one")):
+                (Path(folder) / name).parent.mkdir(parents=True)
+                (Path(folder) / name).write_text(text)
+            self.gc.load_copy(Path(folder))
+            self.assertEqual([c["id"] for c in chapters.get_all_chapters()], ["ch0"])
+            self.assertEqual(views._fetch_text(views._raw_url(day)), "# Day one")
+
 
 @override_settings(STORAGES=PLAIN_STATIC)
 @mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch0", "section_count": 2, **CHAPTER}])
