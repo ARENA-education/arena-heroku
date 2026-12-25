@@ -201,7 +201,7 @@
             if (savedWidth) {
                 rightSidebar.style.width = savedWidth + 'px';
             } else {
-                rightSidebar.style.width = '300px';
+                rightSidebar.style.width = '18.75rem';
             }
             document.documentElement.style.setProperty('--right-sidebar-width', rightSidebar.style.width);
         });
