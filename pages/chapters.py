@@ -11,7 +11,6 @@ from pathlib import Path
 import yaml
 
 from .github_cache import fetch_github_text
-from .github_cache import invalidate_cache as github_invalidate_cache
 
 logger = logging.getLogger(__name__)
 
@@ -171,15 +170,6 @@ def chapter_list(chapters: dict) -> list[dict]:
     return result
 
 
-def invalidate_cache():
-    """Invalidate all caches. Useful for testing or forcing a refresh."""
-    global _config_cache, _cache_timestamp, _chapters_cache
-    _config_cache = None
-    _chapters_cache = None
-    _cache_timestamp = 0
-    github_invalidate_cache(CONFIG_URL)
-
-
 def get_chapter(chapter_id: str) -> dict | None:
     """Get a chapter by its ID, with section numbers included."""
     chapters = _get_chapters_dict()
@@ -207,11 +197,3 @@ def get_section(chapter_id: str, section_id: str) -> dict | None:
 def get_all_chapters() -> list[dict]:
     """Get all chapters as a list with their IDs included."""
     return chapter_list(_get_chapters_dict())
-
-
-def count_sections(chapter_id: str) -> int:
-    """Count the number of actual sections (excluding group headers)."""
-    chapter = get_chapter(chapter_id)
-    if not chapter:
-        return 0
-    return sum(1 for s in chapter["sections"] if not s.get("is_group"))
