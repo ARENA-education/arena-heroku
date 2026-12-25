@@ -15,6 +15,11 @@
         margin-right: auto;
     }
 
+    /* Six chapters: at most three in a row, so that the sixth doesn't stand alone */
+    .modal-chapters-grid:has(> :nth-child(6):last-child) {
+        grid-template-columns: repeat(auto-fit, minmax(max(min(100%, 11.25rem), 30%), 1fr));
+    }
+
     .card-icon-emoji {
         font-size: 24px;
         line-height: 1;
@@ -183,6 +188,17 @@
     .chapter-modal-footer a:hover {
         opacity: 0.9;
     }
+
+    .home-appendix {
+        margin-top: var(--spacing-xl);
+        text-align: center;
+        color: var(--color-text-secondary);
+    }
+
+    .home-appendix a {
+        color: var(--color-primary);
+        text-decoration: underline;
+    }
 </style>
 {% endblock %}
 
@@ -198,7 +214,7 @@
     </header>
 
     <section class="modal-chapters-grid">
-        {% for chapter in chapters %}
+        {% for chapter in chapters %}{% if not chapter.is_appendix %}
         <div class="modal-chapter-card"
              role="button"
              tabindex="0"
@@ -259,8 +275,11 @@
                 </span>
             </div>
         </div>
-        {% endfor %}
+        {% endif %}{% endfor %}
     </section>
+    {% for chapter in chapters %}{% if chapter.is_appendix %}
+    <p class="home-appendix"><a href="/{{ chapter.id }}/">{{ chapter.title }}</a>: {{ chapter.short_description }}</p>
+    {% endif %}{% endfor %}
 
     <!-- NOTE: Please do not remove this section in future edits -->
     <!-- <section class="quality-section">
