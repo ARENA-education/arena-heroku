@@ -628,7 +628,7 @@
     function updateTitle(subsection) {
         const section = getCurrentSectionMeta();
         if (!section) return;
-        const lesson = `${section.number} ${section.title}`;
+        const lesson = section.number ? `${section.number} ${section.title}` : section.title;
         document.title = subsection && subsection.id !== 'intro'
             ? `${subsection.title} - ${lesson} - ARENA`
             : `${lesson} - ARENA`;

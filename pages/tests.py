@@ -935,51 +935,30 @@ class PageTitleTests(SimpleTestCase):
         self.assertEqual(self.head("/ch0/"), ("Fundamentals - ARENA", "Deep learning from the ground up."))
         self.assertEqual(self.head("/ch0/01_ray_tracing/")[1], "Deep learning from the ground up.")
 
+    def test_lesson_without_a_number(self, *_):  # like the Monthly Algorithmic Problems
+        lesson = {k: v for k, v in TITLED_CHAPTER["sections"][1].items() if k != "number"}
+        with mock.patch.object(views, "get_section", return_value=lesson):
+            self.assertEqual(self.head("/ch0/02_cnns/convolutions/")[0], "Convolutions - CNNs - ARENA")
 
-class LazyMediaTests(SimpleTestCase):
-    """Images and iframes load lazily, except an image on the first screen, and iframes have a title."""
 
-    LONG_TEXT = "Some words about the lesson. " * 30
-
-    def test_header_image_near_the_top_loads_eagerly(self):
-        html = views._render_markdown(
-            f'# Title\n\nShort intro.\n\n<img src="h.png" width="350">\n\n{self.LONG_TEXT}\n\n![fig](f.png)\n'
-        )
-        self.assertIn('<img src="h.png" width="350" decoding="async">', html)
-        self.assertIn('<img alt="fig" src="f.png" loading="lazy" decoding="async" />', html)
-
-    def test_first_image_far_down_loads_lazily(self):
-        html = views._render_markdown(f'# Title\n\n{self.LONG_TEXT}\n\n<img src="a.png">\n')
-        self.assertIn('<img src="a.png" loading="lazy" decoding="async">', html)
+class LazyIframeTests(SimpleTestCase):
+    """Embedded pages load only as they near the screen, and have a title for screen readers. Images are left alone."""
 
     def test_iframe_gets_lazy_loading_and_a_title(self):
         html = views._render_markdown('<iframe src="https://www.youtube.com/embed/x" width="540"></iframe>\n')
         self.assertIn('width="540" loading="lazy" title="Embedded page from youtube.com">', html)
 
     def test_attributes_the_material_sets_are_kept(self):
-        html = views._render_markdown(
-            f'{self.LONG_TEXT}\n\n<img src="a.png" loading="eager">\n\n<iframe src="b.html" title="Plot"></iframe>\n'
-        )
-        self.assertIn('<img src="a.png" loading="eager" decoding="async">', html)
-        self.assertIn('<iframe src="b.html" title="Plot" loading="lazy">', html)
+        html = views._render_markdown('<iframe src="b.html" title="Plot" loading="eager"></iframe>\n')
+        self.assertIn('<iframe src="b.html" title="Plot" loading="eager">', html)
 
-    def test_tags_with_awkward_attributes_stay_intact(self):
-        html = views._render_markdown(
-            f'{self.LONG_TEXT}\n\n<img alt="a > b" src="x.png">\n\n<img src=http://x.com/a/>\n\n'
-            '<iframe data-src="https://b.org/" src="https://a.com/"></iframe>\n'
-        )
-        self.assertIn('<img alt="a > b" src="x.png" loading="lazy" decoding="async">', html)
-        self.assertIn('<img src=http://x.com/a/ loading="lazy" decoding="async">', html)
+    def test_the_title_comes_from_src(self):
+        html = views._render_markdown('<iframe data-src="https://b.org/" src="https://a.com/"></iframe>\n')
         self.assertIn('title="Embedded page from a.com"', html)
 
-    def test_images_inside_dropdowns_and_code(self):
-        html = views._render_markdown(
-            f"{self.LONG_TEXT}\n\n<details><summary>Hint</summary>\n\n![d](d.png)\n\n</details>\n\n"
-            '```html\n<img src="c.png">\n```\n'
-        )
-        self.assertIn('<img alt="d" src="d.png" loading="lazy" decoding="async" />', html)
-        self.assertIn('<span class="nt">img</span>', html)
-        self.assertNotIn('src="c.png" loading', html)
+    def test_images_are_left_alone(self):
+        """They have no height, so a lazy one would move the heading that a link goes to."""
+        self.assertNotIn("loading", views._render_markdown('Text.\n\n<img src="a.png">\n\n![b](b.png)\n'))
 
 
 class MermaidDetectionTests(SimpleTestCase):

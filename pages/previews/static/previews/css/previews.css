@@ -95,11 +95,6 @@ html.diff-open:not(.diff-pr-only):not(.diff-one-column) #diff-sync-label {
     display: inline-flex;
 }
 
-/* Anchor jumps land below the pinned banner and nav, not under them. */
-html.arena-preview {
-    scroll-padding-top: var(--header-height);
-}
-
 /* Sidebar: the sections this PR changes, and within one, the subsections
    whose content differs from main's (views.py sets `changed`). */
 .section-link.preview-changed,

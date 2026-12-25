@@ -158,7 +158,10 @@ img {
 /* First stop of the Tab key: past the menus, to the text */
 .skip-link { position: fixed; top: -100px; left: 8px; z-index: 1100; padding: 8px 16px; background: var(--color-surface); border: 1px solid var(--color-border); }
 .skip-link:focus { top: 8px; }
-#main, #content-area { scroll-margin-top: var(--header-height); outline: none; }
+#main, #content-area { outline: none; }
+
+/* A jump to a heading ends below the bars at the top, not under them */
+html { scroll-padding-top: var(--header-height); }
 
 /* --------------------------------------------------------------------------
    Top Navigation
@@ -1580,10 +1583,6 @@ body:has(.right-sidebar:not(.collapsed)) .main-content:not(:has(.chapter-layout)
     margin: 0 auto;
     overflow-wrap: break-word;
     word-break: break-word;
-}
-
-.markdown-content :is(h1, h2, h3, h4, h5, h6)[id] {
-    scroll-margin-top: var(--nav-height);
 }
 
 .markdown-content h1 {

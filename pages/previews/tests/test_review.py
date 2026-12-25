@@ -995,5 +995,6 @@ class ReviewScriptTests(SimpleTestCase):
 
     def test_the_editor_opens_right_under_the_bars(self):
         css = (self.STATIC / "css" / "previews.css").read_text()
-        self.assertRegex(css, r"html\.arena-preview \{\s*scroll-padding-top: var\(--header-height\);")
+        site = (Path(review.__file__).parents[1] / "static" / "css" / "style.css").read_text()
+        self.assertIn("html { scroll-padding-top: var(--header-height); }", site)
         self.assertIn(".rv-composer.rv-inplace { scroll-margin-top: 8px; }", css)

@@ -50,7 +50,7 @@ SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
 
 # Bump this string whenever _render_markdown logic changes so that cached
 # entries from a previous code version are automatically invalidated.
-_RENDER_VERSION = "2026-12-25-v14-lazy-media-and-what-is-code"
+_RENDER_VERSION = "2026-12-25-v15-lazy-embedded-pages"
 
 # Render cache: sha256(version + raw_text) -> parsed subsections list. Bounded:
 # every edit to a page (and every PR preview) adds a new key, and nothing else
@@ -393,44 +393,33 @@ def _restore_details(html_text: str, placeholders: dict) -> str:
     return _DETAILS_PLACEHOLDER.sub(fill, html_text)
 
 
-_MEDIA_TAG = re.compile(r"""<(img|iframe)\b((?:"[^"]*"|'[^']*'|[^'">])*)>""", re.IGNORECASE)
-_HTML_TAG = re.compile(r"<[^>]+>")
+_IFRAME_TAG = re.compile(r"""<iframe\b((?:"[^"]*"|'[^']*'|[^'">])*)>""", re.IGNORECASE)
 _SRC_HOST = re.compile(r"""(?:^|\s)src\s*=\s*["']?https?://(?:www\.)?([^/"'\s>]+)""", re.IGNORECASE)
-# An image with less text than this before it is probably on the first screen, so it
-# loads eagerly: a lesson opens with its title, the Colab links and a short intro,
-# then its header image, about 470 characters in.
-_FIRST_SCREEN_TEXT = 600
 
 
 def _has_attr(attrs: str, name: str) -> bool:
     return re.search(rf"(?:^|\s){name}\s*=", attrs, re.IGNORECASE) is not None
 
 
-def _lazy_load_media(html_text: str) -> str:
+def _lazy_load_iframes(html_text: str) -> str:
     """
-    Let the browser fetch images and iframes only as they near the screen, decode
-    images off the main thread, and give each iframe a title for screen readers.
+    Let the browser fetch an embedded page only as it nears the screen, and give it a title for screen readers.
     Attributes the material already sets are kept.
+
+    Images are left alone: they have no height, so if they loaded lazily, the page would grow while it scrolls to a
+    heading, and the heading would end up somewhere else.
     """
-    first_img = re.search(r"<img\b", html_text, re.IGNORECASE)
-    eager_at = first_img.start() if first_img else -1
-    if first_img and len(_HTML_TAG.sub("", html_text[:eager_at])) >= _FIRST_SCREEN_TEXT:
-        eager_at = -1
 
     def add_attrs(m: re.Match) -> str:
-        tag, attrs = m.group(1).lower(), m.group(2).rstrip()
-        close = " /" if re.search(r"""(?:^|[\s"'])/$""", attrs) else ""  # not the end of an unquoted URL
-        attrs = attrs.removesuffix("/").rstrip() if close else attrs
-        if not _has_attr(attrs, "loading") and m.start() != eager_at:
+        attrs = m.group(1)
+        if not _has_attr(attrs, "loading"):
             attrs += ' loading="lazy"'
-        if tag == "img" and not _has_attr(attrs, "decoding"):
-            attrs += ' decoding="async"'
-        if tag == "iframe" and not _has_attr(attrs, "title"):
+        if not _has_attr(attrs, "title"):
             host = _SRC_HOST.search(attrs)
             attrs += f' title="Embedded page from {html.escape(host.group(1))}"' if host else ' title="Embedded page"'
-        return f"<{m.group(1)}{attrs}{close}>"
+        return f"<iframe{attrs}>"
 
-    return _MEDIA_TAG.sub(add_attrs, html_text)
+    return _IFRAME_TAG.sub(add_attrs, html_text)
 
 
 _DETAILS_TAG = re.compile(r"<(/?)details\b[^>]*>", re.IGNORECASE)
@@ -580,7 +569,7 @@ def _render_markdown(text: str) -> str:
     # Restore LaTeX blocks
     rendered = _restore_latex(rendered, latex_placeholders)
 
-    return _lazy_load_media(_mark_output_that_wraps(rendered))
+    return _lazy_load_iframes(_mark_output_that_wraps(rendered))
 
 
 # A box of a cell's output is a <pre> written into the page's markdown (a rich-text export of what the cell printed),
