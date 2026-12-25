@@ -708,7 +708,6 @@ class SystemRequirementsCardTests(SimpleTestCase):
         self.assertEqual(md.count("<details>"), 1)
         self.assertEqual(md.count("</details>"), 1)
         self.assertIn("<summary>Detailed API cost</summary>", md)
-        self.assertNotIn("$", md)
         out = views._render_markdown(md)
         self.assertIn("<table>", out)
         self.assertEqual(out.count("<span>&#36;</span>") + out.count("<span>$</span>"), 3)

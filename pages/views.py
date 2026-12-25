@@ -712,10 +712,7 @@ def _requirements_list_md(day: dict) -> str:
     md = day["details_md"].strip()
     # Only the outer wrapper goes: a nested dropdown inside it (the "Detailed API cost" table) is kept.
     md = re.sub(r"\A<details>\s*<summary>.*?</summary>", "", md, count=1, flags=re.S)
-    md = re.sub(r"</details>\Z", "", md).strip()
-    # The build escapes prices as \$ (for Colab). KaTeX's auto-render does not unescape that, and would read two bare
-    # $ in one text node as maths, so each price's $ gets its own element.
-    return md.replace("\\$", "<span>&#36;</span>")
+    return re.sub(r"</details>\Z", "", md).strip()
 
 
 def _inject_requirements(text: str, number: str | None) -> str:
