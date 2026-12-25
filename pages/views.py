@@ -347,8 +347,8 @@ def _protect_latex(text: str) -> tuple[str, dict]:
         placeholders[placeholder] = f"${content}$"
         return placeholder
 
-    # Match $ ... $ but not $$ and not escaped \$
-    text = re.sub(r"(?<!\$)\$(?!\$)([^\$\n]+?)\$(?!\$)", replace_inline, text)
+    # Match $ ... $ but not $$ and not escaped \$ (a price, see _show_escaped_dollars)
+    text = re.sub(r"(?<![\$\\])\$(?!\$)((?:\\.|[^\$\n\\])+?)\$(?!\$)", replace_inline, text)
 
     return text, placeholders
 
@@ -361,6 +361,19 @@ _DETAILS_PLACEHOLDER = re.compile(r"<p>(DETAILSBLOCK[0-9a-f]{32}END)</p>|(DETAIL
 def _restore_latex(html_text: str, placeholders: dict) -> str:
     """Restore LaTeX blocks from placeholders (one pass, so linear in the page size)."""
     return _LATEX_PLACEHOLDER.sub(lambda m: placeholders.get(m.group(0), m.group(0)), html_text)
+
+
+# An escaped \$ in the text of the page (group 2). Code and tags match first, so they are skipped.
+_ESCAPED_DOLLAR = re.compile(r"<(pre|code|script|style)\b.*?</\1>|<[^>]*>|(\\\$)", re.DOTALL | re.IGNORECASE)
+
+
+def _show_escaped_dollars(html_text: str) -> str:
+    """
+    The course writes a price as \\$5, because a notebook reads two bare $ in one paragraph as maths. Show it as $5.
+
+    KaTeX's auto-render would also read two bare $ in one text node as maths, so each $ gets its own element.
+    """
+    return _ESCAPED_DOLLAR.sub(lambda m: "<span>&#36;</span>" if m.group(2) else m.group(0), html_text)
 
 
 def _restore_details(html_text: str, placeholders: dict) -> str:
@@ -511,6 +524,9 @@ def _render_markdown(text: str) -> str:
 
     # Restore <details> blocks (before LaTeX so LaTeX inside details is restored too)
     rendered = _restore_details(rendered, details_placeholders)
+
+    # Before the LaTeX is restored: in there, \$ is for KaTeX
+    rendered = _show_escaped_dollars(rendered)
 
     # Restore LaTeX blocks
     rendered = _restore_latex(rendered, latex_placeholders)
@@ -791,10 +807,7 @@ def _requirements_list_md(day: dict) -> str:
     md = day["details_md"].strip()
     # Only the outer wrapper goes: a nested dropdown inside it (the "Detailed API cost" table) is kept.
     md = re.sub(r"\A<details>\s*<summary>.*?</summary>", "", md, count=1, flags=re.S)
-    md = re.sub(r"</details>\Z", "", md).strip()
-    # The build escapes prices as \$ (for Colab). KaTeX's auto-render does not unescape that, and would read two bare
-    # $ in one text node as maths, so each price's $ gets its own element.
-    return md.replace("\\$", "<span>&#36;</span>")
+    return re.sub(r"</details>\Z", "", md).strip()
 
 
 def _inject_requirements(text: str, number: str | None) -> str:
