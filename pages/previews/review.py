@@ -120,7 +120,7 @@ _api_lock = threading.Lock()
 
 
 def _github_get(path: str, accept: str | None = None, paginate: bool = False, keep: float = _API_CACHE_SECONDS):
-    """GET from the GitHub API with the site's own read token, cached for a few seconds (or `keep`)."""
+    """GET from the GitHub API with the site's own read token, cached for a few seconds (or `keep`; 0: not at all)."""
     key = f"{accept}:{path}"
     with _api_lock:
         hit = _api_cache.get(key)
@@ -140,10 +140,13 @@ def _github_get(path: str, accept: str | None = None, paginate: bool = False, ke
             break
         result.extend(resp.json())
         url = resp.links.get("next", {}).get("url")
-    with _api_lock:
-        _api_cache[key] = (time.time(), result)
-        while len(_api_cache) > _API_CACHE_ENTRIES:
-            _api_cache.pop(next(iter(_api_cache)))
+    if keep:
+        with _api_lock:
+            _api_cache[key] = (time.time(), result)
+            for old in [k for k, (at, _) in _api_cache.items() if time.time() - at > 3600]:  # (nothing is kept longer)
+                del _api_cache[old]
+            while len(_api_cache) > _API_CACHE_ENTRIES:
+                _api_cache.pop(next(iter(_api_cache)))
     return result
 
 
@@ -391,9 +394,29 @@ class ReviewContext:
             raise Http404("Not a master file of this preview")
 
     def files(self) -> dict[str, dict]:
+        """What the pull request changes, up to the commit the preview shows, as GitHub's API lists it: {path: file}.
+
+        (Not what it changes by now: a review goes on the commit the preview shows, and GitHub checks the lines of its
+        comments against that commit's diff.)"""
         if self._files is None:
-            files = _github_get(f"/repos/{repo()}/pulls/{self.pr}/files?per_page=100", paginate=True)
+            pull = f"/repos/{repo()}/pulls/{self.pr}"
+            base = quote(_github_get(pull)["base"]["ref"], safe="")
+            change = f"/repos/{repo()}/compare/{base}...{self.head_sha}"
+            files = _github_get(f"{change}?per_page=1", keep=600)["files"]  # (one of its commits, and all its files...)
+            if len(files) == 300:  # (...or the first 300 of them: then the latest commit's have to do)
+                change, files = pull, _github_get(f"{pull}/files?per_page=100", paginate=True)
             self._files = {f["filename"]: f for f in files}
+            long = [f for f in files if f["filename"] in self.masters and f["status"] != "added" and "patch" not in f]
+            if long:
+                # GitHub leaves out the lines of a long change, but takes comments on them all the same. The .diff has them
+                from . import audit  # (audit.py builds on this module)
+
+                try:
+                    diff = audit._files_of(_github_get(change, accept="application/vnd.github.diff", keep=0))
+                    for f in long:
+                        f["patch"] = diff.get(f["filename"], {}).get("patch", "")
+                except requests.RequestException:
+                    logger.warning("No .diff of PR #%s: comments on its long changes go on the whole file", self.pr)
         return self._files
 
     def sources(self, path: str) -> tuple[list[str], list[str], _LineMap]:
@@ -1246,6 +1269,9 @@ def start(request, pr: int):
         if (moved := _moved(context, draft["items"])):
             return _moved_page(request, pr, moved)
         planned = [build_comment(item, context.locate(item["path"], item["start"], item["end"])) for item in draft["items"]]
+        if (others := {i["path"].rsplit("/", 1)[-1] for i in draft["items"] if i["path"] not in context.files()}):
+            return _refused(request, pr, f"The pull request doesn't change {', '.join(sorted(others))}, and GitHub takes review "
+                            "comments only on files a pull request changes. Put those in a comment on the pull request itself.")
     except Http404:
         return _refused(request, pr, GONE)
     except requests.RequestException as e:
@@ -1275,6 +1301,7 @@ def start(request, pr: int):
     cache.set(_pending_key(review_id), {
         "pr": pr, "head_sha": context.head_sha, "summary": draft["summary"],
         "comments": [{"mode": p["mode"], "comment": p["comment"]} for p in planned], "nonce": nonce,
+        "ids": [i["id"] for i in draft["items"] if i.get("id")],
         "back": _safe_back_url(request, request.POST.get("back", "")), "report": report_of(request.POST.get("draft", "")),
     }, REVIEW_TTL)
     response = render(request, "previews/review_confirm.html", {
@@ -1532,7 +1559,7 @@ def _post_review(token: str, pending: dict) -> dict:
 POSTING_FOR = 22  # seconds a review may take to post and to check: Heroku gives the whole request 30
 GITHUB_GIVES = 15  # seconds to wait for GitHub's answer to one write (it ends its own work on a request after 10)
 CHECKED_EVERY = 2.5  # seconds between two looks at the pull request for what GitHub didn't confirm
-LOOKED_BACK = 24 * 3600  # seconds back within which the same comment on the same lines is this review, posted before
+LOOKED_BACK = 30 * 24 * 3600  # seconds back within which the same comment on the same lines is this review, posted before
 LOOK_PAGES = 5  # pages of a hundred comments read for that, newest first
 LOOK_FOR = 5  # seconds given to reading them before a review is posted
 
@@ -1559,9 +1586,9 @@ def _comment_key(path, first, last, body) -> tuple:
 
 
 def _on_the_pr(headers: dict, base: str, head_sha: str, since: float, until: float) -> dict:
-    """The review comments made on this commit of the pull request since that time: {key: the id of its review},
-    where the key is the comment's file, lines and text (GitHub keeps a comment's text as it was sent). Reads the
-    newest first, and stops at `until` (on time.monotonic's clock) with what it has."""
+    """The review comments that are on this commit of the pull request, made since that time: {key: the id of its
+    review}, where the key is the comment's file, lines and text (GitHub keeps a comment's text as it was sent). Reads
+    the newest first, and stops at `until` (on time.monotonic's clock) with what it has."""
     found = {}
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
     for page in range(1, LOOK_PAGES + 1):
@@ -1572,12 +1599,13 @@ def _on_the_pr(headers: dict, base: str, head_sha: str, since: float, until: flo
         resp.raise_for_status()
         rows = resp.json()
         for c in rows:
-            if c.get("original_commit_id") != head_sha:
-                continue
-            whole_file = c.get("subject_type") == "file"
-            key = _comment_key(c.get("path"), None if whole_file else c.get("original_start_line"),
-                               None if whole_file else c.get("original_line"), c.get("body"))
-            found.setdefault(key, c.get("pull_request_review_id"))
+            if c.get("subject_type") == "file":  # (stays on the commit it was made on; its text says its lines)
+                lines = [(None, None)]
+            else:  # where it was made, and where a push has moved it
+                lines = [(c.get(f"{was}start_line"), c.get(f"{was}line")) for was in ("original_", "")
+                         if c.get(f"{was}commit_id") == head_sha and c.get(f"{was}line")]
+            for first, last in lines:
+                found.setdefault(_comment_key(c.get("path"), first, last, c.get("body")), c.get("pull_request_review_id"))
         if len(rows) < 100:
             break
     return found
@@ -1809,12 +1837,16 @@ def github_callback(request):
         _revoke(token)
         del token
     _forget_comments(pending["pr"])
+    back = pending.get("back", "")
+    if back and not result["errors"]:
+        # The preview drops what was posted from its draft when it sees this
+        back = back.split("#", 1)[0] + "#rv-posted=" + ".".join(pending.get("ids", []))
     return _show_result(pending, {
         "pr": pending["pr"], "pr_url": pr_url, "review_url": result["url"], "posted": result["posted"],
         "errors": result["errors"], "total": len(pending["comments"]), "done": True,
         "unfinished": result.get("unfinished", False), "already": result.get("already", 0),
         "unsure": result.get("unsure", False), "summary": result.get("summary", False),
-        "back_url": pending.get("back", ""), "report": pending.get("report", "") if result["errors"] else "",
+        "back_url": back, "report": pending.get("report", "") if result["errors"] else "",
     })
 
 

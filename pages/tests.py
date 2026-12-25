@@ -690,6 +690,15 @@ class PrPreviewTests(SimpleTestCase):
         self.assertIn("sysreq-card", parts[0]["html"])
         self.assertEqual([(p["id"], p["changed"]) for p in parts], [("intro", False), ("rays", True)])
 
+    def test_a_part_only_main_has_is_listed(self, *_):
+        intro, old, rays = "# Introduction\n\nHello.", "# Old\n\nGone.", "# Rays\n\nText."
+        cut = "\n\n=== NEW CHAPTER ===\n\n"
+        parts = self.with_pages(cut.join([intro, old, rays]), cut.join([intro, rays]))
+        self.assertEqual([(p["title"], p["changed"]) for p in parts],
+                         [("Introduction", False), ("Rays", False), ("Old (only on main)", True)])
+        self.assertIn("this pull request doesn't", parts[-1]["html"])
+        self.assertNotIn("Gone.", parts[-1]["html"])
+
     def test_links_to_the_courses_pages_stay_in_the_preview(self, *_):
         site = "https://learn.arena.education"
         page = f"# Introduction\n\n[[0.2]]({site}/ch0/02_cnns/#x) [other]({site}/setup/) `{site}/ch0/`".replace("ch0", "chapter0_x")

@@ -283,7 +283,15 @@ class TwiceTests(Posting):
         same = pending({"mode": "line", "comment": {**line(9, body="typo\r\n", first=7)["comment"]}})
         self.assertEqual(self.send(same)["already"], 1, "(GitHub's line ends and outer space aren't a difference)")
 
-    def test_a_comment_from_days_ago_isnt_this_review(self):
+    def test_what_is_there_already_is_known_after_a_push(self):
+        github = self.github()
+        self.send(pending(line(6, "why?"), whole_file("**Line 90**\n\nb")))
+        github.comments[0].update(commit_id="b" * 40, line=9)  # (GitHub moves a line comment along; not one on the whole file)
+        result = self.send(pending(line(9, "why?"), whole_file("**Line 90**\n\nb"), head="b" * 40))
+        self.assertEqual((result["posted"], result["already"]), (0, 2))
+        self.assertEqual(self.send(pending(line(6, "why?"), head="b" * 40))["posted"], 1, "the line it was on is another now")
+
+    def test_a_comment_from_long_ago_isnt_this_review(self):
         github = self.github()
         self.send(pending(line(6)))
         self.clock.now += review.LOOKED_BACK + 60

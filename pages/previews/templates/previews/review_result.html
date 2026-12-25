@@ -26,7 +26,7 @@
     {% elif done and not errors and already and not posted %}
     <p class="review-eyebrow">Already posted</p>
     <h1>{% if already == 1 %}This comment is{% else %}All {{ already }} of these comments are{% endif %} already on pull request #{{ pr }}</h1>
-    <p class="review-lede">The same text, on the same lines of the same commit, was posted there in the last day, so nothing was posted a second time.</p>
+    <p class="review-lede">The same text, on the same lines, was posted there before, so nothing was posted a second time.</p>
     {% elif done and not errors %}
     <p class="review-eyebrow">Done</p>
     <h1>Posted {{ posted }} comment{{ posted|pluralize }} to pull request #{{ pr }}</h1>
