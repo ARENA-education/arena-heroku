@@ -121,6 +121,8 @@ def _transform_chapter(chapter_id: str, chapter_data: dict) -> dict:
         "color": chapter_data.get("color", "#000000"),
         "icon": chapter_data.get("icon", "book"),
         "header_image": chapter_data.get("header_image", ""),
+        # Days without a section or an order: the last entry of the menu, and one line under the home page's cards
+        "is_appendix": bool(chapter_data.get("is_appendix")),
     }
 
     # Transform sections
@@ -157,7 +159,8 @@ def chapters_from_config(config: dict) -> dict:
         if "sections" not in chapter_data:
             continue
         result[chapter_id] = _transform_chapter(chapter_id, chapter_data)
-    return result
+    # The appendix comes last, wherever it is in config.yaml (sorting keeps the order of the other chapters)
+    return dict(sorted(result.items(), key=lambda item: item[1]["is_appendix"]))
 
 
 def chapter_list(chapters: dict) -> list[dict]:

@@ -12,6 +12,7 @@ from django.http import Http404
 from django.test import SimpleTestCase, override_settings
 
 from . import build_info, views
+from .chapters import chapter_list, chapters_from_config
 
 CHAPTER = {
     "title": "Fundamentals",
@@ -935,6 +936,28 @@ class SystemRequirementsCardTests(SimpleTestCase):
             self.assertEqual(views._inject_requirements("# Introduction\n", "0.1"), "# Introduction\n")
         with mock.patch.object(views, "_system_requirements", return_value={"0.1": self.DAY}):
             self.assertEqual(views._inject_requirements("no intro here\n", "0.1"), "no intro here\n")
+
+
+@override_settings(STORAGES=PLAIN_STATIC)
+class AppendixTests(SimpleTestCase):
+    """The appendix (`is_appendix: true` in config.yaml): the menu's last entry, and no numbered card on the home page."""
+
+    CHAPTERS = {
+        "chapterA_appendix": {"title": "Appendix", "short_description": "Days without an order.", "is_appendix": True,
+                              "sections": [{"id": "robots", "number": "A.robots", "title": "Robots", "page_file": "a.md"}]},
+        "chapter0_first": {"title": "Chapter 0: First", "short_title": "First", "sections": []},
+        "chapter1_second": {"title": "Chapter 1: Second", "short_title": "Second", "sections": []},
+    }
+
+    def test_it_comes_last_and_the_cards_keep_their_numbers(self):
+        chapters = chapter_list(chapters_from_config({"chapters": self.CHAPTERS}))
+        self.assertEqual([c["id"] for c in chapters], ["chapter0_first", "chapter1_second", "chapterA_appendix"])
+        with mock.patch.object(views, "get_all_chapters", return_value=chapters):
+            html = self.client.get("/").content.decode()
+        self.assertEqual(re.findall(r'<span class="card-number">(.*?)</span>', html), ["0", "1"])
+        menu = re.findall(r'class="nav-dropdown-item"\s*>(.*?)</a', html)
+        self.assertEqual(menu, ["Chapter 0: First", "Chapter 1: Second", "Appendix"])
+        self.assertIn('<a href="/chapterA_appendix/">Appendix</a>: Days without an order.', html)
 
 
 @override_settings(STORAGES={"staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}})
