@@ -690,7 +690,7 @@
 
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'arena_papers.zip';
+        a.download = `arena_${currentChapter.id}_papers.zip`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
