@@ -463,11 +463,11 @@ Comments and the overall comment are posted either way.
 A commit isn't possible, and the page says why, if the pull request comes from
 a fork (the App is private, so it can only be installed on ARENA-education's own
 repos), isn't open, or has the repo's default branch as its branch, and if the
-text of an edit isn't in the branch's file (main wrote it, or it has changed).
-An edit that couldn't be a suggestion either (to a file the pull request doesn't
-change, or too long for one comment) isn't taken here at all; *Download as
-.patch* takes it. Only `master_*.py` files under `infrastructure/chapters` are
-ever written.
+text of an edit isn't in the branch's file (main wrote it, or it has changed) or
+the edit is there already. An edit that couldn't be a suggestion either (to a
+file the pull request doesn't change, or too long for one comment) isn't taken
+here at all; *Download as .patch* takes it. Only `master_*.py` files under
+`infrastructure/chapters` are ever written.
 
 After the sign-in, with the reviewer's token (`_commit` in `review.py`): may
 they push to the repo; is the pull request still open and on the same branch;

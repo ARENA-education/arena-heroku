@@ -793,6 +793,8 @@ class CommitPlanningTests(SimpleTestCase):
         hint = [*BOX[:-1], "> It is short.", BOX[-1]]  # for one of two boxes that are the same, when the other has it
         once(TWINS[:24] + hint + TWINS[30:], 8, 13, hint)
         once(TWINS[:7] + hint + TWINS[13:], 26, 31, hint)
+        cell = [f"x{i} = {i}" for i in range(review.CONTEXT_MOST + 50)]  # taken out as a whole, however long it is
+        once([*TWINS[:21], *cell, "", "print(x)"], 22, 21 + len(cell), [])
 
     def test_lines_to_tell_an_edit_apart(self):
         def told(lines, first, last, above, below, new=("(new)",)):

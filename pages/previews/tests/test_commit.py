@@ -228,7 +228,7 @@ class ChoiceTests(Committing):
                 self.assertNotContains(page, "if-commit", msg_prefix=str(off))
                 self.assertEqual(self.choose(page, how="commit").status_code, 400, "nor for one who asks for it anyway")
         self.assertEqual((self.branch(), self.github.sent), (OLD, []))
-        with mock.patch.dict(os.environ, {"PREVIEW_SITE_URL": "", "MAIN_SITE_URL": ""}), override_settings(DEBUG=True):
+        with mock.patch.dict(os.environ, {"PREVIEW_SITE_URL": "", "MAIN_SITE_URL": ""}), override_settings(DEBUG=True, ON_HEROKU=False):
             self.assertContains(self.start(EDIT), 'name="how"', msg_prefix="on a developer's own machine")
             with override_settings(ON_HEROKU=True):
                 self.assertNotContains(self.start(EDIT), 'name="how"', msg_prefix="where DEBUG can be on as well")

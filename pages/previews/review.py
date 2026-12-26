@@ -884,7 +884,7 @@ def structure_problem(old: list[str], new: list[str]) -> str | None:
     return None
 
 
-CONTEXT_MOST = 200  # lines an edit is found by, at most: its own and the unchanged ones around them
+CONTEXT_MOST = 200  # unchanged lines around an edit that it is found by, at most
 
 
 def plan_edit(item: dict, where: dict, sources: tuple | None = None) -> dict:
@@ -922,7 +922,7 @@ def _told_apart(lines: list[str], first: int, last: int, new: list[str], above: 
     lo, hi = first - above, last + below
     done = lines[lo:first] + new + lines[last:hi]
     others = [(i, i + hi - lo) for i in _find(lines, lines[lo:hi]) if i != lo] + [(i, i + len(done)) for i in _find(lines, done)]
-    while others and (lo > 0 or hi < len(lines)) and hi - lo < CONTEXT_MOST:
+    while others and (lo > 0 or hi < len(lines)) and hi - lo - (last - first) < CONTEXT_MOST:
         up, down = lo > 0, hi < len(lines)
         # A copy is still one if the line above it (and the one below) is the same as here
         others = [(i - up, j + down) for i, j in others
