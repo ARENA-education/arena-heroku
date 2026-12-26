@@ -113,7 +113,8 @@ def commits_enabled() -> bool:
     which are a PR author's HTML, share a host with the page that commits (hosts.py)."""
     main, preview = (urlsplit(os.environ.get(name, "")).hostname for name in ("MAIN_SITE_URL", "PREVIEW_SITE_URL"))
     apart = bool(main and preview and main != preview)
-    return os.environ.get("REVIEW_COMMITS", "") == "1" and (apart or settings.DEBUG)
+    # (DEBUG can be on at Heroku too, and that is no developer's own machine)
+    return os.environ.get("REVIEW_COMMITS", "") == "1" and (apart or settings.DEBUG and not settings.ON_HEROKU)
 
 
 def _read_headers() -> dict:
@@ -674,11 +675,11 @@ def build_comment(item: dict, where: dict) -> dict:
 
 
 # Characters that change how text reads without showing: the ones that reorder it (a line can then show one thing
-# and say another), zero-width ones, and control characters. Shown by name on the confirmation pages. (Not the
-# zero-width joiner or the variation selectors: emoji such as 1️⃣ are made with them.)
+# and say another), the ones a browser draws nothing for, and control characters. Shown by name on the confirmation
+# pages. (Not the zero-width joiner, nor the two variation selectors that emoji such as 1️⃣ are made with.)
 _HIDDEN_RE = re.compile(
-    "[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c\u200b\u200c\u2060-\u2064\ufeff\u00ad\u180e\ufff9-\ufffb"
-    "\U000e0000-\U000e007f\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]"
+    "[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200c\u200e\u200f"
+    "\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff0-\ufffc\U0001d159\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
 )
 
 
@@ -890,10 +891,9 @@ def plan_edit(item: dict, where: dict, sources: tuple | None = None) -> dict:
     """A suggested edit as a text replacement that can be found again in a later version of the file: the lines it
     changes, with up to two unchanged lines either side to tell it apart from other copies of the same text. Given
     the file's `sources` (ReviewContext.sources), it takes as many more as that needs: two exercises' difficulty
-    boxes are the same six lines, and an edit to one is told from the other by the heading above. An edit that adds
-    lines takes the two on each side also at the edge of its block: once it is in the file it isn't found there, and
-    so isn't added a second time. The lines are the pull request's; for an edit of lines that main wrote they are the
-    page's, so it is found nowhere in the pull request's file, rather than on a copy there."""
+    boxes are the same six lines, and an edit to one is told from the other by the heading above. The lines are the
+    pull request's; for an edit of lines that main wrote they are the page's, so it is found nowhere in the pull
+    request's file, rather than on a copy there."""
     old = where["lines"]
     new = new_lines(item)
     a, b, c, d = changed_span(old, new)
@@ -903,10 +903,7 @@ def plan_edit(item: dict, where: dict, sources: tuple | None = None) -> dict:
         merged, head, line_map = sources
         there = line_map.head_range(where["merged_start"] + a, where["merged_start"] + b - 1)
         lines, first = (head, there[0] - 1) if there else (merged, where["merged_start"] - 1 + a)
-        last, above, below = first + b - a, len(before), len(after)
-        if d - c > b - a:
-            above, below = min(2, first), min(2, len(lines) - last)
-        before, after = _told_apart(lines, first, last, above, below)
+        before, after = _told_apart(lines, first, first + b - a, new[c:d], len(before), len(after))
     return {
         "id": item.get("id"),
         "path": where["path"],
@@ -918,18 +915,19 @@ def plan_edit(item: dict, where: dict, sources: tuple | None = None) -> dict:
     }
 
 
-def _told_apart(lines: list[str], first: int, last: int, above: int, below: int) -> tuple[list[str], list[str]]:
+def _told_apart(lines: list[str], first: int, last: int, new: list[str], above: int, below: int) -> tuple[list[str], list[str]]:
     """The lines above and below lines[first:last] to find it by: `above` and `below` of them, and then a line more
-    on each side for as long as the same lines are somewhere else in the file too."""
+    on each side for as long as the same lines are somewhere else in the file too, or it looks somewhere as if `new`
+    were in their place already (one more of several equal lines, or one fewer)."""
     lo, hi = first - above, last + below
-    others = [i for i in _find(lines, lines[lo:hi]) if i != lo]
+    done = lines[lo:first] + new + lines[last:hi]
+    others = [(i, i + hi - lo) for i in _find(lines, lines[lo:hi]) if i != lo] + [(i, i + len(done)) for i in _find(lines, done)]
     while others and (lo > 0 or hi < len(lines)) and hi - lo < CONTEXT_MOST:
         up, down = lo > 0, hi < len(lines)
-        size = hi - lo
         # A copy is still one if the line above it (and the one below) is the same as here
-        others = [i - up for i in others
+        others = [(i - up, j + down) for i, j in others
                   if (not up or (i > 0 and lines[i - 1] == lines[lo - 1]))
-                  and (not down or (i + size < len(lines) and lines[i + size] == lines[hi]))]
+                  and (not down or (j < len(lines) and lines[j] == lines[hi]))]
         lo, hi = lo - up, hi + down
     return lines[lo:first], lines[last:hi]
 
@@ -937,7 +935,7 @@ def _told_apart(lines: list[str], first: int, last: int, above: int, below: int)
 def _find(lines: list[str], block: list[str]) -> list[int]:
     n = len(block)
     if not n:
-        return []
+        return list(range(len(lines) + 1))  # (no lines: they are everywhere)
     start = block[0]
     return [i for i in range(len(lines) - n + 1) if lines[i] == start and lines[i : i + n] == block]
 
@@ -948,12 +946,11 @@ def apply_edits(text: str, edits: list[dict]) -> tuple[str, list[str]]:
     lines = text.split("\n")
     spans, problems = [], []
     for edit in edits:
-        hits, there = ([i + len(edit["before"]) for i in _find(lines, edit["before"] + edit[version] + edit["after"])]
-                       for version in ("old", "new"))
-        added = len(edit["new"]) - len(edit["old"])
-        # Lines added at the end of a file: where they go is still found once they are there
-        if added > 0 and any(0 <= hit - t <= added for hit in hits for t in there):
-            problems.append(f"{edit['path']} line {edit['hint']}: the pull request's file has the lines you added already")
+        hits = [i + len(edit["before"]) for i in _find(lines, edit["before"] + edit["old"] + edit["after"])]
+        # (asked first: its old lines can still be found then, at the end of a file, where lines repeat, or put there by
+        # another edit)
+        if edit["new"] != edit["old"] and _find(lines, edit["before"] + edit["new"] + edit["after"]):
+            problems.append(f"{edit['path']} line {edit['hint']}: the pull request's file has this edit already")
         elif len(hits) == 1:
             spans.append((hits[0], hits[0] + len(edit["old"]), edit))
         elif not hits:
@@ -1307,15 +1304,15 @@ def _plan_commit(context: ReviewContext, items: list[dict], planned: list[dict])
                               keep=3600)
             new, bad = apply_edits(old, [e for e in edits if e["path"] == path])
             problems += bad
-            files.append({"path": path, "file": path.rsplit("/", 1)[-1],
-                          "diff": [(sign, reveal(line)) for sign, line in file_diff(path, old, new)]})
+            files.append({"path": path, "diff": [(sign, reveal(line)) for sign, line in file_diff(path, old, new)]})
     except (requests.RequestException, KeyError, TypeError, ValueError) as e:
         logger.warning("commit to PR #%s: %s", context.pr, e)
         return {"why_not": "The pull request's branch couldn't be read from GitHub just now."}
     if problems:
         return {"why_not": "; ".join(p.rsplit("/", 1)[-1] for p in problems) + "."}
     # (the reasons typed with the edits aren't posted anywhere else)
-    message = f"Edit {', '.join(f['file'] for f in files)} from the website preview" + "".join("\n\n" + w for w in why)
+    names = ", ".join(f["path"].rsplit("/", 1)[-1] for f in files)
+    message = f"Edit {names} from the website preview" + "".join("\n\n" + w for w in why)
     return {"edits": edits, "branch": pull["head"]["ref"], "message": reveal(message), "files": files,
             "author": pull["user"]["login"]}
 
@@ -1394,7 +1391,8 @@ def start(request, pr: int):
         "back_url": _safe_back_url(request, request.POST.get("back", "")),
         "report": report_of(request.POST.get("draft", "")),  # for "Copy my edits"
     })
-    response.set_cookie(_cookie_name(request, review_id), nonce, max_age=REVIEW_TTL, secure=request.is_secure(),
+    # (as long as the site can keep the review: that counts anew at "Sign in", and again for the page that says how it went)
+    response.set_cookie(_cookie_name(request, review_id), nonce, max_age=3 * REVIEW_TTL, secure=request.is_secure(),
                         httponly=True, samesite="Lax", path="/")
     return response
 
@@ -1480,8 +1478,9 @@ def authorize(request, review_id: str):
     if pending["committing"]:
         if not commits_enabled() or not pending["commit"].get("edits"):
             return _refused(request, pending["pr"], "These edits can't be committed from here. Submit them again from the preview.")
-        # (a browser sends the ends of a text box's lines as CRLF)
-        pending["message"] = request.POST.get("message", "").replace("\r\n", "\n").strip() or pending["commit"]["message"]
+        # (a browser sends the ends of a text box's lines as CRLF. An emptied box shows the first line, which is used then)
+        message = request.POST.get("message", "").replace("\r\n", "\n").strip()
+        pending["message"] = message or pending["commit"]["message"].split("\n", 1)[0]
     state = secrets.token_urlsafe(24)
     verifier = secrets.token_urlsafe(48)
     pending.update(state=state, verifier=verifier)
@@ -1495,6 +1494,8 @@ def authorize(request, review_id: str):
         "code_challenge": challenge,
         "code_challenge_method": "S256",
         "allow_signup": "false",
+        # (a page of GitHub's own before every commit, also if an earlier authorization couldn't be taken back: see _revoke)
+        **({"prompt": "select_account"} if pending["committing"] else {}),
     })
     return redirect(f"{web_url()}/login/oauth/authorize?{query}")
 
@@ -1777,7 +1778,7 @@ def _commit(token: str, pending: dict, until: float) -> dict:
                 problems += why
                 files.append({"path": path, "mode": "100644", "type": "blob", "content": new})
             if problems:
-                return refused("The branch has changed since you opened the page, and some of your edits don't fit any more.",
+                return refused("The branch has changed since you opened the page, and this doesn't fit any more:",
                                *(p.rsplit("/", 1)[-1] for p in problems))
             tree = post("/git/trees", {"base_tree": get(f"/git/commits/{parent}").json()["tree"]["sha"], "tree": files})
             sha = post("/git/commits", {"message": pending["message"], "tree": tree, "parents": [parent]})

@@ -464,7 +464,10 @@ A commit isn't possible, and the page says why, if the pull request comes from
 a fork (the App is private, so it can only be installed on ARENA-education's own
 repos), isn't open, or has the repo's default branch as its branch, and if the
 text of an edit isn't in the branch's file (main wrote it, or it has changed).
-Only `master_*.py` files under `infrastructure/chapters` are ever written.
+An edit that couldn't be a suggestion either (to a file the pull request doesn't
+change, or too long for one comment) isn't taken here at all; *Download as
+.patch* takes it. Only `master_*.py` files under `infrastructure/chapters` are
+ever written.
 
 After the sign-in, with the reviewer's token (`_commit` in `review.py`): may
 they push to the repo; is the pull request still open and on the same branch;
@@ -480,7 +483,8 @@ committed twice.
 
 1. Previews at an address of their own: `MAIN_SITE_URL` and `PREVIEW_SITE_URL`
    both set, on different hosts ([below](#the-preview-gets-its-own-origin)).
-   Without that `REVIEW_COMMITS` does nothing, except in development (`DEBUG`).
+   Without that `REVIEW_COMMITS` does nothing, except on a developer's own
+   machine (`DEBUG`, and not on Heroku).
 2. The App's permission *Contents: Read and write*: ARENA-education → Settings
    → Developer settings → GitHub Apps → Edit → Permissions & events →
    Repository permissions. It counts once an owner of the organisation has
@@ -523,7 +527,10 @@ Because the authorization is removed each time, **GitHub asks the reviewer
 again for every review**. That is on purpose: a page that sends a reviewer's
 browser to the confirm page (a hostile preview can; so could a script from
 another site, if one ever ran on the main site) gets no further than GitHub's
-own consent screen, which only the reviewer can click.
+own consent screen, which only the reviewer can click. If an authorization is
+left standing all the same (say GitHub didn't answer when it was to be removed),
+a commit still meets a page of GitHub's own first: the one to choose the account
+on, which the site asks for (`prompt=select_account`).
 
 The App needs only **Pull requests: Read and write**, installed on the
 content repo only: no other permission, no webhook, no private key. A token
@@ -766,8 +773,8 @@ content repo, never to a fork.
 
 ### What was attacked, and what holds
 
-From an audit of the review tool (`tests/test_hardening.py` keeps each of these
-shut):
+From an audit of the review tool (`tests/test_hardening.py` and
+`tests/test_commit.py` keep each of these shut):
 
 | Attack | What stops it |
 |---|---|
@@ -778,7 +785,7 @@ shut):
 | A draft from before the PR's last push | Placed by its block's hash and text, or refused (above) |
 | A path like `infrastructure/chapters/../../…` | A master's path can't contain `.` or `..` folders, and must be one the preview lists |
 | A PR branch named `main#x` (with commits on) | The branch's name is quoted in every URL |
-| A preview that asks for a commit, or changes what is committed (with commits on) | The choice, like the sign-in, is in the main site's own form, and always starts at suggestions; the files, the edits and the branch come from what the server stored when it showed them |
+| A preview that asks for a commit, or changes what is committed (with commits on) | The choice, like the sign-in, is in the main site's own form, and always starts at suggestions; no address (`#…`) can put the keyboard on it; the files, the edits and the branch come from what the server stored when it showed them |
 | Flooding "Submit", or slow markdown to the render API | Each address gets 60 submits in 10 minutes and 10 seconds of rendering a minute (in each worker) |
 | A GitHub comment whose code block the site would draw as a diagram and run | Comments' code blocks are never given to the diagram renderer |
 | Scripts from other sites on the sign-in pages | The confirm and result pages load none: no analytics, no diagram renderer, and the maths in a change is drawn by a copy of KaTeX that is part of the site (below). A test checks that every script there is the site's own |

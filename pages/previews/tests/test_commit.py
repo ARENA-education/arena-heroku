@@ -16,7 +16,7 @@ from pages.previews import review
 
 from .test_hardening import ENV, LOCMEM
 from .test_posting import SERVER_ERROR, Clock
-from .test_review import HEAD, HEAD_SHA, MASTER, PLAIN_STATIC, context
+from .test_review import HEAD, HEAD_SHA, MASTER, PATCH, PLAIN_STATIC, context
 
 BACK = "https://previews.example/pr-preview/pr-7/x/"
 ON = {**ENV, "REVIEW_COMMITS": "1", "MAIN_SITE_URL": "http://testserver", "PREVIEW_SITE_URL": "https://previews.example"}
@@ -99,16 +99,17 @@ class GitHub:
         if kind == "pulls":
             return self.review(method, path, sent)
         if kind == "contents":
-            return self.answer(text=self.commits[parse_qs(urlsplit(url).query)["ref"][0]]["text"])
+            at = self.commits[parse_qs(urlsplit(url).query)["ref"][0]]
+            return self.answer(text=at.get("files", {}).get(rest, at["text"]))
         if kind == "compare":
             ours, at = rest.split("...")
-            return self.answer(body={"status": "ahead" if ours in self.history(at) else "diverged"})
+            return self.answer(body={"status": "identical" if ours == at else "ahead" if ours in self.history(at) else "diverged"})
         if path == "/git/trees":
             self.trees[tree := f"tree{len(self.trees)}"] = sent
             return self.answer(201, {"sha": tree})
         if path == "/git/commits":
-            text = self.trees[sent["tree"]]["tree"][0]["content"]
-            return self.answer(201, {"sha": self.commit(text, sent["parents"][0], message=sent["message"])})
+            files = {f["path"]: f["content"] for f in self.trees[sent["tree"]]["tree"]}
+            return self.answer(201, {"sha": self.commit(files[MASTER], sent["parents"][0], files=files, message=sent["message"])})
         if path.startswith("/git/commits/"):
             return self.answer(body={"tree": {"sha": f"tree of {rest[8:]}"}})
         ref = rest.split("/heads/")[1] if method == "PATCH" else rest.removeprefix("ref/heads/")
@@ -194,7 +195,8 @@ class Committing(SimpleTestCase):
 
     def assertNothingDone(self, page, *said):
         """Nothing is on the pull request, and the person hears so, with a way to post suggestions instead."""
-        self.assertSays(page, *said, "Nothing was committed or posted", "Post them as suggestions instead",
+        instead = "Post it as a suggestion instead<" if page.context["n_edits"] == 1 else "Post them as suggestions instead<"
+        self.assertSays(page, *said, "Nothing was committed or posted", instead,
                         f'href="{BACK}"')  # (without #rv-…: the draft keeps everything)
         self.assertEqual(self.github.reviews, [])
         self.assertTrue(self.ended[-1].endswith("/grant"), "the token is given back all the same")
@@ -206,7 +208,7 @@ class ChoiceTests(Committing):
     def test_suggestions_unless_the_person_chooses_a_commit(self):
         page = self.start(EDIT)
         self.assertSays(page, 'name="how" value="suggest" form="review-form" checked>', "Post it as a suggestion",
-                        'name="how" value="commit" form="review-form" id="how-commit">', "Commit it directly",
+                        'name="how" value="commit" form="review-form">', "Commit it directly",
                         "This goes straight onto the branch <code>fix-rays</code> of ada's pull request. Nobody reviews it first.",
                         'name="message"', "Sign in with GitHub and commit<")
         self.assertNotContains(page, "Comments are posted either way")
@@ -218,7 +220,7 @@ class ChoiceTests(Committing):
 
     def test_no_choice_where_there_is_none(self):
         self.assertNotContains(self.start(COMMENT, summary="Thanks"), 'name="how"')
-        for off in ({"REVIEW_COMMITS": ""}, {"PREVIEW_SITE_URL": ""}, {"MAIN_SITE_URL": ""},
+        for off in ({"REVIEW_COMMITS": ""}, {"REVIEW_COMMITS": "0"}, {"PREVIEW_SITE_URL": ""}, {"MAIN_SITE_URL": ""},
                     {"PREVIEW_SITE_URL": "http://testserver:8001"}):
             with mock.patch.dict(os.environ, off):
                 page = self.start(EDIT)
@@ -228,6 +230,34 @@ class ChoiceTests(Committing):
         self.assertEqual((self.branch(), self.github.sent), (OLD, []))
         with mock.patch.dict(os.environ, {"PREVIEW_SITE_URL": "", "MAIN_SITE_URL": ""}), override_settings(DEBUG=True):
             self.assertContains(self.start(EDIT), 'name="how"', msg_prefix="on a developer's own machine")
+            with override_settings(ON_HEROKU=True):
+                self.assertNotContains(self.start(EDIT), 'name="how"', msg_prefix="where DEBUG can be on as well")
+
+    def test_what_belongs_to_each_choice(self):
+        page = self.start(EDIT, COMMENT).content.decode()
+        self.assertEqual(re.findall(r'<section class="review-card(.*?)">', page)[-2:], [" if-suggest", ""], "the edit, the comment")
+        self.assertRegex(page, r'<form [^>]*action="/review/[^"]+/authorize/"[^>]* id="review-form"')
+        for tag in re.findall(r'<(?:input|textarea)[^>]* name="(?:how|message)"[^>]*>', page):
+            self.assertIn('form="review-form"', tag)
+
+    def test_no_address_puts_the_keyboard_on_a_button(self):
+        """One that ends in #its-id would, and what the person types next then chooses the commit and sends the form."""
+        page = self.start(EDIT, COMMENT).content.decode().split('<div class="review-page">')[1].split("</main>")[0]
+        for tag in re.findall(r"<(?:input|button|a) [^>]*>", page):
+            self.assertNotIn(" id=", tag)
+
+    def test_github_shows_a_page_of_its_own_before_every_commit(self):
+        """Also if it still has an authorization that couldn't be taken back."""
+        page = self.start(EDIT)
+        for how, prompt in (("commit", ["select_account"]), ("suggest", None)):
+            auth = self.client.post(f"/review/{page.context['review_id']}/authorize/", {"how": how})
+            self.assertEqual(parse_qs(urlsplit(auth["Location"]).query).get("prompt"), prompt)
+
+    def test_the_last_choice_counts(self):
+        page = self.start(EDIT)
+        self.client.post(f"/review/{page.context['review_id']}/authorize/", {"how": "commit"})  # ...and Back, from GitHub's page
+        self.choose(page, how="suggest")
+        self.assertEqual((self.branch(), len(self.github.reviews)), (OLD, 1))
 
     def test_why_a_commit_is_not_possible(self):
         def pull(**change):
@@ -251,7 +281,7 @@ class ChoiceTests(Committing):
             change()
             before = dict(self.github.branches)
             page = self.start(EDIT)
-            self.assertSays(page, 'id="how-commit" disabled>', f"Not possible: {why}")
+            self.assertSays(page, 'value="commit" form="review-form" disabled>', f"Not possible: {why}")
             self.assertNotContains(page, "if-commit", msg_prefix="and nothing else on the page speaks of one")
             self.assertEqual(self.choose(page, how="commit").status_code, 400, why)
             self.assertEqual((self.github.branches, self.github.sent), (before, []))
@@ -285,6 +315,14 @@ class ChoiceTests(Committing):
         self.choose(page, how="commit", message="Rays\r\n\r\nNo bold\r\n")
         self.assertEqual(self.github.sent[1][1]["message"], "Rays\n\nNo bold", "as the person left it")
         self.assertIn("return -x", self.branch(), "both edits, in one commit")
+
+    def test_the_message_box_shows_all_that_is_committed(self):
+        """Nothing else on the page shows these reasons, and a script in a preview can change them."""
+        page = self.start({**EDIT, "body": "\n".join("abcdefgh")})
+        ours = "Edit master_0_1.py from the website preview"
+        self.assertContains(page, f'rows="{2 + 8}" class="review-textarea" placeholder="{ours}">{ours}\n\nmaster_0_1.py line 6: a\nb\n')
+        self.choose(page, how="commit", message=" \r\n")
+        self.assertEqual(self.github.sent[1][1]["message"], ours, "emptied: what the box then shows, without the reasons")
 
     def test_only_the_main_sites_own_form_chooses(self):
         """The preview is a page of the pull request's author: whatever it sends, a review of suggestions comes of it."""
@@ -332,6 +370,31 @@ class CommitTests(Committing):
         self.assertContains(page, "Your comments are on the pull request too.")
         self.assertRegex(page.content.decode(), r'href="[^"]+#rv-committed=e1\.c1\.summary-[0-9a-f]{7}"')
 
+    def test_two_files_in_one_commit(self):
+        """(of the same name, in different chapters)"""
+        other = MASTER.replace("chapter0_fundamentals", "chapter1_transformer_interp")
+
+        def with_both(pr):
+            ctx = context()
+            ctx.masters.append(other)
+            ctx._files[other], ctx._maps[other] = {"filename": other, "patch": PATCH}, ctx._maps[MASTER]
+            return ctx
+
+        code = {**EDIT, "id": "e2", "path": other, "start": 15, "end": 16, "replacement": "def ray(x):\n    return -x"}
+        with mock.patch.object(review, "_context_for", side_effect=with_both):
+            page = self.start(EDIT, code)
+            self.assertEqual([[line for sign, line in f["diff"] if sign == "+"] for f in page.context["commit"]["files"]],
+                             [["Light travels in straight lines."], ["    return -x"]])
+            self.assertEqual(re.findall(r'review-card-where">([^<]*)</span>', page.content.decode()), [MASTER, other])
+            self.assertSays(self.choose(page, how="commit"), "Committed 2 edits")
+            self.assertEqual(self.github.commits[self.github.branches["fix-rays"]]["files"],
+                             {MASTER: NEW, other: OLD.replace("return x", "return -x")})
+            for theirs in (OLD.replace("travels", "goes"), OLD.replace("return x", "return x + 0")):
+                self.use(GitHub(self.clock)).pushed(theirs)
+                self.assertSays(self.start(EDIT, code), "Not possible: master_0_1.py line")
+                self.use(GitHub(self.clock)).before["GET /git/ref"] = lambda: self.github.pushed(theirs)
+                self.assertNothingDone(self.commit(EDIT, code), "doesn't fit any more")  # (neither edit, whichever it is)
+
     def test_the_token_is_kept_nowhere(self):
         self.github.refuses["DELETE"] = 500  # (so that something is logged, too)
         with mock.patch.object(review.cache, "set", wraps=cache.set) as kept, self.assertLogs(review.logger, "WARNING") as logs:
@@ -363,8 +426,9 @@ class CommitTests(Committing):
             result = self.choose(page, how="commit")
             self.assertNothingDone(result, *said)
             self.assertEqual(self.github.branches, before, said)
-            # "Post them as suggestions instead" is the submit page again, with the same draft
-            again = self.client.post("/review/pr-7/start/", {"draft": result.context["report"], "back": result.context["back_url"]})
+            # "Post it as a suggestion instead" is the submit page again, with the same draft
+            form = re.findall(r'<input type="hidden" name="(draft|back)" value="([^"]*)"', result.content.decode())
+            again = self.client.post("/review/pr-7/start/", {name: html.unescape(value) for name, value in form})
             self.assertEqual([c["path"] for c in again.context["planned"]], [MASTER, MASTER])
 
     def test_only_a_clear_no_is_one(self):
@@ -373,13 +437,21 @@ class CommitTests(Committing):
         self.commit()
         self.assertEqual(self.branch(), NEW)
 
+    def test_no_answer_before_the_last_step(self):
+        page = self.start(EDIT, COMMENT)
+        self.github.hangs = 7  # (the files)
+        with self.assertLogs(review.logger, "WARNING"):
+            result = self.choose(page, how="commit")
+        self.assertTrue(self.ended[6].startswith("POST /git/trees"))
+        self.assertSays(result, "Nothing was committed or posted", "GitHub didn't answer. Try again in a minute.")
+
     def test_someone_pushes_in_between(self):
         self.github.before["PATCH"] = lambda: self.github.pushed("# theirs\n" + OLD)
         self.assertSays(self.commit(), "Committed 1 edit")
         self.assertEqual(self.branch(), "# theirs\n" + NEW, "on top of theirs, which is still there")
 
         self.use(GitHub(self.clock)).before["PATCH"] = lambda: self.github.pushed(OLD.replace("travels", "goes"))
-        self.assertNothingDone(self.commit(), "some of your edits don't fit any more")
+        self.assertNothingDone(self.commit(), "The branch has changed since you opened the page, and this doesn't fit any more:")
 
         def twice():
             self.github.pushed()
@@ -398,6 +470,14 @@ class CommitTests(Committing):
             self.assertEqual((self.branch(), len(self.github.reviews)), (NEW, 1), how)
             self.assertEqual(sum(what.startswith("POST /git/commits") for what in self.ended), 1, "once")
 
+    def test_somebody_elses_push_is_not_this_commit(self):
+        """The last step isn't done, its answer says nothing, and then the branch isn't where it was."""
+        self.github.last_step = ["lost"]
+        self.github.before["PATCH"] = lambda: self.github.before.update(
+            {"GET /git/ref": lambda: self.github.pushed("# theirs\n" + OLD)})  # (just before the site looks at the branch)
+        self.assertSays(self.commit(), "Committed 1 edit")
+        self.assertEqual(self.branch(), "# theirs\n" + NEW, "it was tried again, on top of theirs")
+
     def test_when_github_doesnt_say(self):
         for how, unreadable, said in (
                 ("lost", False, "GitHub gave a server error (502) to the last step of the commit, and after that the commit "
@@ -409,23 +489,29 @@ class CommitTests(Committing):
             with self.assertLogs(review.logger, "WARNING"):
                 page = self.commit(EDIT, COMMENT, summary="Thanks")
             self.assertSays(page, "GitHub didn't confirm your commit to pull request #7", said, "Look at the pull request first",
+                            "If the commit is there, wait until the preview has rebuilt from it", "If it isn't there in a minute",
                             f'href="{BACK}"')  # (the draft keeps everything)
-            for wrong in ("Post them as suggestions instead", "Nothing was committed"):
+            for wrong in (" instead<", "Nothing was committed"):
                 self.assertNotContains(page, wrong)
             self.assertEqual(self.github.reviews, [])
 
     def test_the_same_edits_are_never_committed_twice(self):
         """After a commit that GitHub didn't confirm, the draft still has them."""
-        code = {**EDIT, "start": 15, "end": 16, "replacement": "# a ray\ndef ray(x):\n    return x"}
-        after = {**EDIT, "start": 15, "end": 16, "replacement": "def ray(x):\n    return x\n\nray(1)"}
-        for edit in (EDIT, code, after, {**EDIT, "replacement": "# Rays\n\nLight travels in **straight** lines.\n\nAlways."}):
+        def edit(start, end, text):
+            return {**EDIT, "id": f"e{start}", "start": start, "end": end, "replacement": text}
+
+        for edits in ([EDIT],
+                      [edit(5, 9, "# Rays\n\nLight travels in **straight** lines.\n\nAlways.")],
+                      [edit(15, 16, "# a ray\ndef ray(x):\n    return x")],
+                      [edit(15, 16, "def ray(x):\n    return x\n\nray(1)")],
+                      [edit(8, 8, "")],
+                      [edit(6, 6, HEAD[5]), edit(8, 8, HEAD[3])]):  # (one put in the other's place)
             self.use(GitHub(self.clock))
-            page = self.start(edit)
-            self.choose(page, how="commit")
+            self.choose(self.start(*edits), how="commit")
             done = self.branch()
             self.assertNotEqual(done, OLD)
-            again = self.start(edit)
-            self.assertRegex(again.context["commit"]["why_not"], "isn't in the pull request's file here|has the lines you added already")
+            again = self.start(*edits)
+            self.assertIn("the pull request's file has this edit already", again.context["commit"]["why_not"])
             self.assertEqual(self.choose(again, how="commit").status_code, 400)
             self.assertEqual(self.branch(), done)
 
@@ -436,6 +522,25 @@ class CommitTests(Committing):
         self.assertSays(page, "Committed 1 edit to pull request #7", "Not posted (2 of 2):", "still in your draft",
                         "The comment on master_0_1.py near line 5 (“Which rays?”)", "Your overall comment", "(422): Not for you")
         self.assertRegex(page.content.decode(), r'href="[^"]+#rv-committed=e1-[0-9a-f]{7}"')
+
+    def test_an_overall_comment_that_github_didnt_confirm(self):
+        """It can't be looked for among the comments on lines: submitted again, it would be there twice."""
+        self.github.refuses["POST /pulls/7/reviews"] = 502
+        page = self.commit(summary="Thanks")
+        self.assertSays(page, "Committed, not everything confirmed", "GitHub didn't confirm:", "Your overall comment",
+                        "look at the pull request first, and delete from your draft what is there")
+        self.assertNotContains(page, "twice")
+
+    def test_a_comment_that_was_refused_stays_in_the_draft_and_only_that(self):
+        def refused():
+            self.github.refuses["POST /pulls/7/comments"] = 422
+
+        self.github.before["POST /pulls/7/comments"] = lambda: self.github.before.update({"POST /pulls/7/comments": refused})
+        files = [{**COMMENT, "id": f"f{n}", "start": 15, "end": 16, "body": f"On the file, {n}"} for n in (1, 2)]
+        page = self.commit(EDIT, COMMENT, *files, summary="Thanks")
+        self.assertEqual(page.context["not_posted"], ["the comment on master_0_1.py near line 15 (“On the file, 2”)"])
+        self.assertNotContains(page, "on the pull request too")
+        self.assertRegex(page.content.decode(), r'href="[^"]+#rv-committed=e1\.c1\.f1\.summary-[0-9a-f]{7}"')
 
     def test_a_slow_commit_leaves_no_time_for_the_comments(self):
         self.github.pace, self.github.last_step = 1.6, ["late"]

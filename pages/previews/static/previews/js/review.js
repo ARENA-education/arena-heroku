@@ -1908,7 +1908,7 @@
       });
       actions.appendChild(discard);
     }
-    var canCommit = nEdits && config.commitUrl;  // (the page it leads to asks: suggestions, or a commit)
+    var canCommit = nEdits > nApplied && config.commitUrl;  // (the page it leads to asks: suggestions, or a commit)
     var submit = el("button", "rv-btn" + (nEdits && !canCommit ? "" : " rv-btn-primary"),
       canCommit ? "Submit or commit…" : nEdits ? "Submit as review…" : "Submit review…");
     submit.type = "button";
@@ -2056,16 +2056,11 @@
     // (what you changed after you submitted it, in another tab, isn't what was posted: that stays)
     if ((!m[2] || ids.indexOf("summary") >= 0) && draft.summary === draft.sent) draft.summary = "";
     draft.submittedAt = null;
-    var n = 0;
-    draft.items = draft.items.filter(function (i) {
-      var gone = ids.indexOf(i.id) >= 0 && i.sent;
-      if (gone && i.kind === "suggestion") n++;
-      return !gone;
-    });
+    draft.items = draft.items.filter(function (i) { return ids.indexOf(i.id) < 0 || !i.sent; });
     saveDraft();
     history.replaceState(null, "", location.pathname + location.search);
     var toast = el("div", "rv-toast", !m[2] ? "Your review is on the pull request, so it is out of your draft." :
-      "Committed " + n + " edit" + (n === 1 ? "" : "s") + " as " + m[2] + ". This preview shows that once it has rebuilt from the new commit, in a few minutes.");
+      "Committed as " + m[2] + ". This preview shows it once it has rebuilt from the new commit, in a few minutes.");
     document.body.appendChild(toast);
     setTimeout(function () { toast.remove(); }, 12000);
   }

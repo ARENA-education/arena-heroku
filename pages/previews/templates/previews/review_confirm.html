@@ -14,7 +14,8 @@
     <p class="review-eyebrow">Review from the website preview</p>
     <h1>{% if commit %}Submit your review of{% else %}Post {% if planned %}{{ planned|length }} comment{{ planned|length|pluralize }}{% else %}your overall comment{% endif %} to{% endif %}
         <a href="{{ pr_url }}" target="_blank" rel="noopener noreferrer">pull request #{{ pr }}</a>?</h1>{% if commit %}
-    {# What belongs to one of the two choices has the class if-suggest or if-commit: the styles show the right one #}
+    {# What belongs to one of the two choices has the class if-suggest or if-commit: the styles show the right one. #}
+    {# (The two buttons have no id: an address that ends in one puts the keyboard there, and any key could then choose it) #}
     <fieldset class="review-choice">
         <legend>What should happen to your {% if n_edits > 1 %}{{ n_edits }} edits{% else %}edit{% endif %}?</legend>
         <label>
@@ -23,7 +24,7 @@
                 The pull request's author decides on GitHub whether to apply {{ n_edits|pluralize:"it,each one" }}.</span>
         </label>
         <label>
-            <input type="radio" name="how" value="commit" form="review-form" id="how-commit"{% if commit.why_not %} disabled{% endif %}>
+            <input type="radio" name="how" value="commit" form="review-form"{% if commit.why_not %} disabled{% endif %}>
             <span><strong>Commit {{ n_edits|pluralize:"it,them" }} directly</strong>
                 {% if commit.why_not %}Not possible: {{ commit.why_not }}{% else %}One commit by you, on the pull request's branch.{% endif %}</span>
         </label>
@@ -48,12 +49,12 @@
     <div class="if-commit">
         {% for f in commit.files %}
         <section class="review-card">
-            <header class="review-card-head"><span class="review-card-where" title="{{ f.path }}">{{ f.file }}</span></header>
+            <header class="review-card-head"><span class="review-card-where">{{ f.path }}</span></header>
             <div class="review-diff">{% for sign, line in f.diff %}<div class="review-diff-line review-diff-{% if sign == '+' %}add{% elif sign == '-' %}del{% elif sign == '@' %}hunk{% else %}ctx{% endif %}"><span class="review-diff-sign">{% if sign != '@' %}{{ sign }}{% endif %}</span><span class="review-diff-text">{{ line }}</span></div>{% endfor %}</div>
         </section>
         {% endfor %}
         <label for="commit-message" class="review-label">Commit message</label>
-        <textarea id="commit-message" name="message" form="review-form" rows="5" class="review-textarea">{{ commit.message }}</textarea>
+        <textarea id="commit-message" name="message" form="review-form" rows="{{ commit.message.splitlines|length }}" class="review-textarea" placeholder="{{ commit.message.splitlines.0 }}">{{ commit.message }}</textarea>
         {% if n_comments or summary %}<p class="review-label">Posted after the commit</p>{% endif %}
     </div>{% endif %}
     {% if summary %}

@@ -715,7 +715,7 @@ class CommitPlanningTests(SimpleTestCase):
         self.assertEqual(review.cell_type_at(MERGED, 15), "code")
 
     def test_an_edit_with_no_text_takes_its_lines_out_of_the_file(self):
-        edit = review.plan_edit({"replacement": ""}, self.where())
+        edit = review.plan_edit({"replacement": ""}, self.where(), context().sources(MASTER))
         self.assertEqual((edit["old"], edit["new"]), (["# Rays", "", "Light travels in **straight** lines."], []))
         new, problems = review.apply_edits("\n".join(HEAD), [edit])
         self.assertEqual(problems, [])
@@ -776,22 +776,35 @@ class CommitPlanningTests(SimpleTestCase):
         self.assertEqual((new, len(problems)), (renamed, 1), "which of the two it was can't be known now: not placed")
         self.assertIn("has changed since", problems[0])
 
-    def test_a_line_like_the_one_below_it_can_be_added_once(self):
-        """(Enter at the end of a heading: a blank line more, where one follows)"""
-        item = {"replacement": TWINS[5] + "\n"}
-        edit = review.plan_edit(item, twins().locate(MASTER, 6, 6), twins().sources(MASTER))
-        new, problems = review.apply_edits("\n".join(TWINS), [edit])
-        self.assertEqual((new.split("\n"), problems), (TWINS[:6] + [""] + TWINS[6:], []))
-        self.assertEqual(len(review.apply_edits(new, [edit])[1]), 1, "and not a second time")
+    def test_an_edit_can_be_made_once_also_where_lines_repeat(self):
+        def once(file, first, last, new):
+            ctx = twins(file)
+            edit = review.plan_edit({"replacement": "\n".join(new)}, ctx.locate(MASTER, first, last), ctx.sources(MASTER))
+            text, problems = review.apply_edits("\n".join(file), [edit])
+            self.assertEqual((text.split("\n"), problems), (file[: first - 1] + new + file[last:], []))
+            self.assertEqual(review.apply_edits(text, [edit]),
+                             (text, [f"{MASTER} line {edit['hint']}: the pull request's file has this edit already"]))
+
+        for lines in (["x = layer(x)", "x = act(x)"], ["    [0, 0, 0],"]):
+            for had, wanted in ((1, 2), (3, 4), (4, 5), (2, 1), (3, 2), (5, 4)):  # one more of them, or one fewer
+                once([*TWINS[17:21], *lines * had, "", "print(x)"], 5, 4 + len(lines) * had, lines * wanted)
+        once(TWINS, 6, 6, [TWINS[5], ""])  # a blank line more below a block, where there is one
+        once(TWINS, 15, 15, ["", TWINS[14]])  # ...and above
+        hint = [*BOX[:-1], "> It is short.", BOX[-1]]  # for one of two boxes that are the same, when the other has it
+        once(TWINS[:24] + hint + TWINS[30:], 8, 13, hint)
+        once(TWINS[:7] + hint + TWINS[13:], 26, 31, hint)
 
     def test_lines_to_tell_an_edit_apart(self):
-        told = review._told_apart
+        def told(lines, first, last, above, below, new=("(new)",)):
+            return review._told_apart(lines, first, last, list(new), above, below)
+
         lines = ["a", "x", "b", "c", "x", "b", "d"]
         self.assertEqual(told(lines, 1, 2, 0, 0), (["a"], ["b"]), "the first x: a line more on each side, and it is the only one")
         self.assertEqual(told(lines, 4, 5, 0, 1), (["c"], ["b", "d"]))
         self.assertEqual(told(lines, 3, 4, 0, 0), ([], []), "c is there once: nothing more is taken")
         self.assertEqual(told(["x", "x", "x"], 1, 2, 0, 0), (["x"], ["x"]), "up to the whole file")
         self.assertEqual(told(["x", "y", "x", "y"], 0, 1, 0, 0), ([], ["y", "x"]), "at the start of the file: lines below only")
+        self.assertEqual(told(["a", "x", "b", "y", "b"], 1, 2, 0, 1, ["y"]), (["a"], ["b", "y"]), "not as if y were there already")
         same = ["x"] * 1000
         before, after = told(same, 500, 501, 2, 2)
         self.assertLessEqual(len(before) + 1 + len(after), review.CONTEXT_MOST + 1, "and no further than CONTEXT_MOST lines")
@@ -877,10 +890,24 @@ class ReviewScriptTests(SimpleTestCase):
         script = (self.STATIC / "js" / "review.js").read_text()
         for line in (
             "draft.items.forEach(function (i) { i.sent = true; });",  # what was in the draft when it was submitted
-            "var gone = ids.indexOf(i.id) >= 0 && i.sent;",  # what the result page names, if it is still what was submitted
+            "/^#rv-(?:posted|committed)=",  # the way back from either result page
+            "return ids.indexOf(i.id) < 0 || !i.sent; });",  # what that page names, if it is still what was submitted
             'if ((!m[2] || ids.indexOf("summary") >= 0) && draft.summary === draft.sent) draft.summary = "";',
+            '"Committed as " + m[2] + ". This preview',  # (the draft can have changed: it doesn't tell how many edits it was)
+            "var canCommit = nEdits > nApplied && config.commitUrl;",  # an edit that is in the pull request isn't submitted
         ):
             self.assertIn(line, script)
+
+    def test_the_submit_page_shows_what_is_chosen_and_all_that_is_committed(self):
+        css = (self.STATIC / "css" / "previews.css").read_text()
+        for rule in (
+            '.review-page:has([value="commit"]:checked) :is(.if-suggest, .review-toggle),\n'
+            '.review-page:not(:has([value="commit"]:checked)) .if-commit { display: none; }',
+            ".review-textarea {\n    field-sizing: content;",  # the message: as high as its text
+            '[data-theme="dark"] .review-choice input { color-scheme: dark; }',  # (else the one not chosen is the brightest)
+            ".review-page h1, .if-commit .review-card-where { overflow-wrap: anywhere; }",  # no wider than a phone
+        ):
+            self.assertIn(rule, css)
 
     def test_the_page_shows_what_the_draft_has(self):
         script = (self.STATIC / "js" / "review.js").read_text()

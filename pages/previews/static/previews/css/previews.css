@@ -1048,8 +1048,8 @@ html.diff-unsync .diff-col-head {
 
 /* The choice between suggestions and a commit, and what goes with each. It follows the radio button itself, not a
    script, so the page always shows what is chosen: also when the browser puts the choice back (Back, a reload). */
-.review-page:has(#how-commit:checked) :is(.if-suggest, .review-toggle),
-.review-page:not(:has(#how-commit:checked)) .if-commit { display: none; }
+.review-page:has([value="commit"]:checked) :is(.if-suggest, .review-toggle),
+.review-page:not(:has([value="commit"]:checked)) .if-commit { display: none; }
 .review-choice {
     margin: var(--spacing-md) 0;
     padding: 6px 16px 12px;
@@ -1060,6 +1060,7 @@ html.diff-unsync .diff-col-head {
 .review-choice legend { padding: 0 6px; font-weight: 600; }
 .review-choice label { display: flex; gap: 10px; padding: 8px 0; cursor: pointer; }
 .review-choice input { flex: none; width: 18px; height: 18px; margin: 3px 0 0; }
+[data-theme="dark"] .review-choice input { color-scheme: dark; }
 .review-choice strong { display: block; }
 .review-choice span { color: var(--color-text-secondary); font-size: 0.9375rem; }
 .review-choice strong { color: var(--color-text); font-size: 1rem; }
@@ -1072,10 +1073,13 @@ html.diff-unsync .diff-col-head {
     background: var(--rv-warn-soft);
 }
 
+.review-page h1, .if-commit .review-card-where { overflow-wrap: anywhere; }  /* (an address in what GitHub says, a file's path) */
 .review-diff-hunk { color: var(--color-text-muted); background: var(--color-bg-tertiary); font-size: 0.75rem; }
 .review-label { display: block; margin-bottom: 6px; font-weight: 600; font-size: 0.875rem; }
 .review-textarea + .review-label { margin-top: var(--spacing-md); }
 .review-textarea {
+    field-sizing: content;  /* as high as its text: all that is committed is in sight, also what a preview put in it */
+    min-height: 5lh;
     width: 100%;
     padding: 8px 10px;
     border: 1px solid var(--color-border);

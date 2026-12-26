@@ -622,6 +622,8 @@ class InvisibleCharacterTests(Flow):
         self.assertEqual(review.reveal("a\u202eb"), "a⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧b")
         self.assertEqual(review.reveal("zero\u200bwidth"), "zero⟦U+200B ZERO WIDTH SPACE⟧width")
         self.assertIn("⟦U+0000", review.reveal("nul\u0000"))
+        for blank in "\u034f\u115f\u1160\u17b4\u180b\u2028\u2029\u2065\u206a\u2800\u3164\ufe00\uffa0\ufff0\ufffc\U0001d159\U0001d173\U000e0100":
+            self.assertIn(f"ok⟦U+{ord(blank):04X}", review.reveal(f"ok{blank}"), "a browser draws nothing for it")
         for kept in ("1\ufe0f\u20e3 First", "👨\u200d💻", "tab\tand\nnewline", "naïve café — “quotes”", "数学 𝛼"):
             self.assertEqual(review.reveal(kept), kept)
 
@@ -712,6 +714,13 @@ class SignInTests(Flow):
             self.assertNotIn(secret, stored)
             self.assertNotIn(secret, "\n".join(logs.output))
             self.assertNotIn(secret, self.client.get(landed["Location"]).content.decode())
+
+    def test_the_cookie_lasts_as_long_as_the_review_can(self):
+        """The site keeps it for REVIEW_TTL from "Submit", anew from "Sign in", and anew for the page that says how it went.
+        Without the cookie GitHub's answer is refused, and the person's authorization of the App is left standing."""
+        confirm = self.start()
+        cookie = confirm.cookies[f"arena-review-{confirm.context['review_id']}"]
+        self.assertGreaterEqual(cookie["max-age"], 3 * review.REVIEW_TTL)
 
     def test_https_behind_herokus_router(self):
         """As on Heroku: the app is reached over http, and the router's header says the visitor used https."""

@@ -306,6 +306,20 @@ class TwiceTests(Posting):
         again = review._post_review("ghu_token", review_)
         self.assertEqual((first["posted"], again["posted"], again["already"], len(github.comments)), (34, 0, 34, 34))
 
+    def test_what_is_on_the_pull_request(self):
+        """After a commit the preview drops these from its draft, so one that isn't there must not be among them."""
+        a, b, f = line(6), line(9), whole_file("Split this file")
+        for answers, there in ((("ok", "ok"), [a, b, "summary", f]), (("ok", "refused"), [a, b, "summary"]), (("refused", "ok"), [f]),
+                               (("error", "refused"), [a, b, "summary"]), (("half", "refused"), [a]), (("lost", "error"), [f])):
+            self.github(*answers)
+            self.logs = bool(set(answers) - {"ok", "refused"})
+            result = self.send(pending(a, b, f, summary="Thanks"))
+            self.assertEqual(result["there"], [w if w == "summary" else w["comment"] for w in there], answers)
+        self.github()
+        self.logs = False
+        for _ in range(2):  # and what was there already
+            self.assertEqual(len(self.send(pending(a, b, f, summary="Thanks"))["there"]), 4)
+
     def test_if_the_pull_request_cant_be_read_first_it_is_posted_as_asked(self):
         github = self.github()
         github.unreadable = True
