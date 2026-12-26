@@ -1,4 +1,5 @@
 import gzip
+import io
 import json
 import os
 import re
@@ -7,10 +8,13 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
+import markdown as md
+from django.contrib.staticfiles import finders
 from django.http import Http404
 from django.test import SimpleTestCase, override_settings
 
 from . import build_info, views
+from .chapters import chapter_list, chapters_from_config
 
 CHAPTER = {
     "title": "Fundamentals",
@@ -89,6 +93,12 @@ class RawContentApiTests(SimpleTestCase):
                 resp = self.client.get(url)
                 self.assertEqual(resp.status_code, 404)
                 self.assertEqual(resp.content, b"Not found")
+
+    @mock.patch.object(views, "fetch_github_text", side_effect=AssertionError("must not reach GitHub"))
+    def test_a_path_that_climbs_is_not_fetched(self, *_):
+        for path in ("../../../x.md", "%2e%2e/%2E%2E/x.md", "..%2F..%2Fx.md"):
+            with self.subTest(path=path), self.assertRaises(Http404):
+                views._fetch_text(views._raw_url(path))
 
 
 class LocalContentTests(SimpleTestCase):
@@ -171,6 +181,7 @@ class GithubCacheTests(SimpleTestCase):
         self.gc = github_cache
         github_cache.invalidate_cache()
         self.addCleanup(github_cache.invalidate_cache)
+        self.addCleanup(setattr, github_cache, "_last_failure", 0.0)
 
     def _resp(self, status, text="", etag=""):
         import requests
@@ -194,6 +205,11 @@ class GithubCacheTests(SimpleTestCase):
                 self.gc.fetch_github_text(self.URL)
         self.assertNotIn(self.URL, self.gc._cache)
 
+    def test_an_unchanged_file_comes_from_the_copy(self):
+        self.gc._cache[self.URL] = self.gc.CacheEntry(content="é".encode(), etag='"e1"', last_validated=0)
+        with mock.patch.object(self.gc.requests, "get", return_value=self._resp(304)):
+            self.assertEqual(self.gc.fetch_github_text(self.URL), "é")
+
     def test_outage_serves_stale_and_backs_off(self):
         import requests
 
@@ -201,12 +217,41 @@ class GithubCacheTests(SimpleTestCase):
             self.gc.fetch_github_text(self.URL)
         for failure in (requests.ConnectionError("down"), self._resp(503), self._resp(429)):
             with self.subTest(failure=failure):
-                self.gc._cache[self.URL].last_validated = 0
+                self.gc._cache[self.URL].last_validated = self.gc._last_failure = 0
                 kwargs = {"side_effect": failure} if isinstance(failure, Exception) else {"return_value": failure}
                 with mock.patch.object(self.gc.requests, "get", **kwargs) as get:
                     self.assertEqual(self.gc.fetch_github_text(self.URL), "v1")
                     self.assertEqual(self.gc.fetch_github_text(self.URL), "v1")  # within the grace period now
                 self.assertEqual(get.call_count, 1)
+
+    def test_one_file_finds_out_that_github_is_down(self):
+        import requests
+
+        for url in "abc":
+            self.gc._cache[url] = self.gc.CacheEntry(content=url.encode(), etag="", last_validated=0)
+        with mock.patch.object(self.gc.requests, "get", side_effect=requests.Timeout("hangs")) as get:
+            self.assertEqual([self.gc.fetch_github_text(url) for url in "abc"], ["a", "b", "c"])
+        self.assertEqual(get.call_count, 1)
+        self.assertLess(get.call_args.kwargs["timeout"], 5)  # (there is a copy: no reason to wait long for a newer one)
+
+    @mock.patch.dict("os.environ", {"GH_TOKEN": "expired"})
+    def test_a_token_github_no_longer_accepts(self):
+        """For a public file, raw.githubusercontent.com answers 404 (not 401) to a token it doesn't accept."""
+
+        def get(url, headers, timeout):
+            return self._resp(404) if "Authorization" in headers else self._resp(200, "v1")
+
+        with mock.patch.object(self.gc.requests, "get", get), self.assertLogs("pages.github_cache", "ERROR"):
+            self.assertEqual(self.gc.fetch_github_text(self.URL), "v1")
+
+    @mock.patch.dict("os.environ", {"GH_TOKEN": "x"})
+    def test_the_list_of_days_is_asked_for_with_the_token(self):
+        from . import chapters
+
+        with mock.patch.multiple(chapters, LOCAL_CONFIG_PATHS=[], _config_cache=None, _chapters_cache=None, _cache_timestamp=0), \
+             mock.patch.object(self.gc.requests, "get", return_value=self._resp(200, "chapters: {}")) as get:
+            self.assertEqual(chapters.get_all_chapters(), [])
+        self.assertEqual(get.call_args.kwargs["headers"]["Authorization"], "token x")
 
     def test_outage_with_nothing_cached_raises(self):
         import requests
@@ -214,6 +259,43 @@ class GithubCacheTests(SimpleTestCase):
         with mock.patch.object(self.gc.requests, "get", side_effect=requests.ConnectionError("down")):
             with self.assertRaises(requests.ConnectionError):
                 self.gc.fetch_github_text(self.URL)
+
+    def test_a_start_while_github_does_not_answer(self):
+        """The copy of the course saved at build time is what the site serves then."""
+        import requests
+
+        from . import chapters
+
+        day = "ch0/instructions/pages/01.md"
+        with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(chapters, LOCAL_CONFIG_PATHS=[], _config_cache=None, _chapters_cache=None, _cache_timestamp=0), \
+             mock.patch.object(self.gc.requests, "get", side_effect=requests.ConnectionError("down")):
+            for name, text in (("infrastructure/core/config.yaml", "chapters: {ch0: {sections: []}}"), (day, "# Day one")):
+                (Path(folder) / name).parent.mkdir(parents=True)
+                (Path(folder) / name).write_text(text)
+            self.gc.load_copy(Path(folder))
+            self.assertEqual([c["id"] for c in chapters.get_all_chapters()], ["ch0"])
+            self.assertEqual(views._fetch_text(views._raw_url(day)), "# Day one")
+
+
+@override_settings(STORAGES=PLAIN_STATIC)
+@mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch0", "section_count": 2, **CHAPTER}])
+@mock.patch.object(views, "get_section", return_value=CHAPTER["sections"][1])
+@mock.patch.object(views, "get_chapter", return_value=CHAPTER)
+class GithubDownTests(SimpleTestCase):
+    """GitHub can't be reached and there is no older copy: the browser must neither show the error as the page nor keep it."""
+
+    def test_failed_answers_are_errors_and_are_not_stored(self, *_):
+        import requests
+
+        with mock.patch.object(views, "_fetch_content", side_effect=requests.ConnectionError("HTTPSConnectionPool(...)")):
+            for url in ("/ch0/02_cnns/", "/api/ch0/02_cnns/", "/api/raw/ch0/instructions/pages/02.md"):
+                with self.subTest(url=url):
+                    resp = self.client.get(url)
+                    self.assertEqual(resp.status_code, 502)
+                    self.assertIn("no-store", resp["Cache-Control"])  # Chrome keeps even a 502 for its max-age
+            page = self.client.get("/ch0/02_cnns/")
+        self.assertNotContains(page, "HTTPSConnectionPool", status_code=502)
+        self.assertNotContains(page, 'id="subsections-data"', status_code=502)  # chapter-nav.js would show the error again at every later click
 
 
 class RenderCacheTests(SimpleTestCase):
@@ -276,6 +358,138 @@ class ListAfterParagraphTests(SimpleTestCase):
         self.assertIn("<li>first</li>", out)
 
 
+class NestedListIndentTests(SimpleTestCase):
+    """Lists nested CommonMark-style, indented to the parent item's text, still nest."""
+
+    NESTED = re.compile(r"<li>[^<]*<(?:ul|ol)>")
+
+    def render(self, text):
+        return views._render_markdown(text)
+
+    def test_two_space_nesting_under_bullet(self):
+        out = self.render("- a\n  - b\n  - c\n- d\n")
+        self.assertRegex(out, r"<li>a<ul>\s*<li>b</li>\s*<li>c</li>\s*</ul>\s*</li>\s*<li>d</li>")
+
+    def test_three_space_nesting_under_number(self):
+        out = self.render("1. one\n   - sub\n2. two\n")
+        self.assertRegex(out, r"<li>one<ul>\s*<li>sub</li>")
+        self.assertEqual(out.count("<ol>"), 1)
+
+    def test_indented_paragraph_and_list_stay_in_item(self):
+        out = self.render("1. one\n\n   more about one\n\n   - sub\n\n2. two\n")
+        self.assertRegex(out, r"<p>more about one</p>\s*<ul>\s*<li>sub</li>\s*</ul>\s*</li>\s*<li>\s*<p>two")
+        self.assertNotIn("<pre>", out)
+
+    def test_item_after_indented_block_is_a_sibling(self):
+        for text in [
+            "- a\n\n  para\n- b\n",
+            "1. Step one\n\n   Details here.\n2. Step two\n",
+            "- a\n\n  $$\n  x^2\n  $$\n\n  after\n- b\n",
+            "- a\n\n      code\n- b\n",
+        ]:
+            with self.subTest(text=text):
+                out = self.render(text)
+                self.assertEqual(out.count("<li>"), 2)
+                self.assertEqual(out.count("<ul>") + out.count("<ol>"), 1)
+
+    def test_nested_item_after_indented_block_is_a_sibling(self):
+        out = self.render("- a\n  - b\n\n    para of b\n  - c\n- d\n")
+        self.assertRegex(out, r"<p>para of b</p>\s*</li>\s*<li>\s*<p>c</p>\s*</li>\s*</ul>\s*</li>\s*<li>\s*<p>d</p>")
+
+    def test_item_after_nested_list_in_a_block_is_a_sibling(self):
+        for text, outer in [
+            ("1. one\n\n   para\n\n   - sub\n2. two\n", "two"),
+            ("- a\n\n  para\n  - sub\n- b\n", "b"),
+        ]:
+            with self.subTest(text=text):
+                self.assertRegex(self.render(text), rf"<li>sub</li>\s*</ul>\s*</li>\s*<li>\s*<p>{outer}</p>")
+
+    def test_three_levels(self):
+        out = self.render("- a\n  - b\n    - c\n")
+        self.assertEqual(len(self.NESTED.findall(out)), 2)
+
+    def test_four_space_nesting_is_unchanged(self):
+        text = "- a\n    - b\n        - c\n- d\n"
+        self.assertEqual(self.render(text), md.markdown(text))
+
+    def test_code_block_in_item_keeps_its_lines(self):
+        out = self.render("- a\n\n      code1\n      code2\n")
+        self.assertIn("<code>code1\ncode2\n</code>", out)
+
+    def test_code_is_left_alone(self):
+        for text, literal in [
+            ("- a\n\n```\n  - not nested\n```\n", "  - not nested"),  # fenced code after a list
+            ("Text\n\n    - code\n      - more\n", "  - more"),  # an indented code block
+            ("Text\n\n    >>> x = 1\n", "&gt;&gt;&gt; x = 1"),  # Python prompts in one
+            ("```\n- a\n  ```py\n  - b\n  ```\n```\n", "  ```py\n  - b\n  ```"),  # a fence inside fenced code
+        ]:
+            out = self.render(text)
+            self.assertIn(literal, out)
+            self.assertIsNone(self.NESTED.search(out))
+
+    def test_text_after_list_end_is_not_code(self):
+        out = self.render("* * *\n\n  Then run it.\n")  # after a thematic break
+        self.assertIn("<p>Then run it.</p>", out)
+        self.assertNotIn("<pre>", out)
+
+    def test_code_block_inside_an_item(self):
+        """It is code, in its item, with its own indents and blank lines, and the list goes on after it."""
+        for text in [
+            "- Install:\n  ```bash\n  if x\n\n    pip\n  ```\n- Run\n",
+            "1. Install:\n\n   ```bash\n   if x\n\n     pip\n   ```\n\n   More.\n2. Run\n",
+            "- a\n    - Install:\n        ~~~bash\n        if x\n\n          pip\n        ~~~\n        More.\n    - Run\n",
+        ]:
+            with self.subTest(text=text):
+                out = self.render(text)
+                item = re.search(r"<li>\s*(?:<p>)?Install:(.*?)</li>\s*<li>\s*(?:<p>)?Run", out, re.DOTALL)[1]
+                code = re.search(r'<div class="codehilite"><pre>(.*?)</pre>', item, re.DOTALL)[1]
+                self.assertEqual(re.sub(r"<[^>]+>", "", code), "if x\n\n  pip\n")
+                self.assertEqual("More." in text, "More." in item)
+
+    def test_code_block_in_a_dropdown_inside_an_item(self):
+        out = self.render("1. a\n    - b\n    <details><summary>Example</summary>\n    \n    ```json\n    {\n        \"k\": 1\n    }\n    ```\n    </details>\n2. c\n")
+        inside = re.search(r"<details>(.*?)</details>", out, re.DOTALL)[1]
+        self.assertIn('{\n    "k": 1\n}\n', re.sub(r"<[^>]+>", "", inside).replace("&quot;", '"'))
+        self.assertRegex(out, r"</details>\s*</li>\s*</ul>\s*</li>\s*<li>c</li>")
+
+    def test_nested_list_inside_dropdown(self):
+        out = self.render("<details>\n<summary>Hint</summary>\n\n- a\n  - b\n</details>\n")
+        self.assertRegex(out, r"<li>a<ul>\s*<li>b</li>")
+
+    def test_nested_list_inside_block_quote(self):
+        for text in [
+            "> ##### Learning Objectives\n>\n> - a\n>   - b\n>   - c\n> - d\n",
+            "> - a\n>   - b\n>   - c\n> - d\n\nAfter the quote.\n",
+            "- before\n\n> - a\n>   - b\n>   - c\n> - d\n",
+        ]:
+            with self.subTest(text=text):
+                out = self.render(text)
+                self.assertEqual(out.count("<blockquote"), 1)
+                self.assertRegex(out, r"<li>a<ul>\s*<li>b</li>\s*<li>c</li>\s*</ul>\s*</li>\s*<li>d</li>\s*</ul>\s*</blockquote>")
+
+    def test_code_block_inside_a_block_quote(self):
+        for text in [
+            "> Run this:\n> ```bash\n> if x\n>\n>   pip\n> ```\n> Then go on.\n",
+            "> Run this:\n>\n> - a\n>   ```bash\n>   if x\n>\n>     pip\n>   ```\n>\n> Then go on.\n",
+            "> Then go on.\n> ```bash\n> if x\n>\n>   pip\n> ```\n",
+        ]:
+            with self.subTest(text=text):
+                quote = re.search(r"<blockquote>(.*)</blockquote>", self.render(text), re.DOTALL)[1]
+                code = re.search(r'<div class="codehilite"><pre>(.*?)</pre>', quote, re.DOTALL)[1]
+                self.assertEqual(re.sub(r"<[^>]+>", "", code), "if x\n\n  pip\n")
+                self.assertIn("<p>Then go on.</p>", quote)
+                self.assertNotIn("<p><div", quote)
+
+    def test_block_quote_without_nesting_is_unchanged(self):
+        for text in ["> text\n> more text\n>\n> - a\n> - b\n", "> - a\n>     - b\n"]:
+            with self.subTest(text=text):
+                self.assertEqual(self.render(text), md.markdown(text))
+        self.assertIn("code\n  - more", self.render(">     code\n>       - more\n"))
+
+    def test_a_numbered_list_goes_on_with_its_own_number(self):
+        self.assertIn('<ol start="2">', self.render("1. one\n\nSome text.\n\n2. two\n"))
+
+
 @override_settings(STORAGES=PLAIN_STATIC)
 @mock.patch.object(views, "_try_read_local_arena", return_value=None)
 @mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch0", "section_count": 2, **CHAPTER}])
@@ -308,6 +522,13 @@ class GzipTests(SimpleTestCase):
         self.assertLess(len(resp.content), len(fetch.return_value) // 10)
         self.assertNotIn("Content-Encoding", self.client.get("/api/raw/ch0/instructions/pages/01.md"))
 
+    @mock.patch.object(views, "_fetch_content", return_value="# Rays\n" * 1000)
+    def test_an_unchanged_page_is_not_sent_again(self, *_):
+        headers = {"Accept-Encoding": "gzip"}
+        headers["If-None-Match"] = self.client.get("/api/raw/ch0/instructions/pages/01.md", headers=headers)["ETag"]
+        again = self.client.get("/api/raw/ch0/instructions/pages/01.md", headers=headers)
+        self.assertEqual((again.status_code, again.content), (304, b""))
+
     @mock.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
     def test_chat_stream_is_not_buffered(self, _):
         chunks = []
@@ -339,10 +560,9 @@ class JsonApiInputTests(SimpleTestCase):
         return self.client.post(url, data=body, content_type="application/json")
 
     def test_non_object_bodies(self):
-        for url in ("/api/chat/", "/api/token-count/", "/api/download-papers/"):
-            for body in ("[]", '"x"', "1", "null", "{"):
-                with self.subTest(url=url, body=body):
-                    self.assertEqual(self.post(url, body).status_code, 400)
+        for body in ("[]", '"x"', "1", "null", "{"):
+            with self.subTest(body=body):
+                self.assertEqual(self.post("/api/chat/", body).status_code, 400)
 
     @mock.patch.object(views, "OpenAI", side_effect=AssertionError("must not call OpenAI"))
     def test_chat_rejects_malformed_messages(self, _):
@@ -383,23 +603,52 @@ class JsonApiInputTests(SimpleTestCase):
         self.assertIn("ctx", sent["messages"][0]["content"])
         self.assertEqual(sent["messages"][1:], body["messages"])
 
-    def test_token_count_non_string_text(self):
-        self.assertEqual(self.post("/api/token-count/", json.dumps({"text": ["a"]})).status_code, 400)
-        self.assertEqual(self.post("/api/token-count/", json.dumps({"text": "hello world"})).json(), {"tokens": 2})
+    def test_a_server_error_is_in_the_log(self):
+        import logging
 
-    def test_download_papers_bad_section_ids(self):
-        for ids in ("01_transformers", [["x"]], [{"a": 1}]):
-            with self.subTest(ids=ids):
-                self.assertEqual(self.post("/api/download-papers/", json.dumps({"section_ids": ids})).status_code, 400)
+        self.client.raise_request_exception = False
+        [console] = logging.getLogger("django.request").handlers
+        with mock.patch.object(views, "get_all_chapters", side_effect=RuntimeError("boom")), \
+             mock.patch.object(console, "stream", io.StringIO()) as log:
+            self.client.get("/")
+        self.assertIn("RuntimeError: boom", log.getvalue())
+
+    def test_chat_with_too_much_text_says_what_to_do(self):
+        messages = [{"role": "user", "content": "hi"}]
+        resp = self.post("/api/chat/", json.dumps({"messages": messages, "context": "x" * 3_000_000}))
+        self.assertEqual(resp.status_code, 413)
+        self.assertIn("Tick fewer days", resp.json()["error"])
+
+    @mock.patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"})
+    def test_chat_refusal_is_an_error_not_an_answer(self):
+        with mock.patch.object(views, "OpenAI") as client, self.assertLogs("pages.views", "ERROR") as logs:
+            client.return_value.chat.completions.create.side_effect = RuntimeError("You exceeded your current quota")
+            resp = self.post("/api/chat/", json.dumps({"messages": [{"role": "user", "content": "hi"}]}))
+        self.assertEqual(resp.status_code, 500)
+        self.assertEqual(resp.json(), {"error": "You exceeded your current quota"})
+        self.assertIn("RuntimeError: You exceeded", logs.output[0])
 
 
-class PapersWiringTests(SimpleTestCase):
+class PapersTests(SimpleTestCase):
     def test_every_local_paper_file_exists(self):
         for section_id, papers in views.SECTION_PAPERS.items():
             for paper in papers:
                 if "local" in paper:
                     with self.subTest(section=section_id, paper=paper["local"]):
-                        self.assertTrue((views.PAPERS_DIR / paper["local"]).is_file())
+                        self.assertIsNotNone(finders.find(f"papers/{paper['local']}"))
+
+    @override_settings(STORAGES=PLAIN_STATIC)
+    def test_the_page_tells_the_browser_where_each_paper_is(self):
+        papers = {"a": [{"arxiv": "1706.03762", "title": "Attention: Is All You Need?"}, {"local": "petri_blog_post.txt", "title": "Petri (blog post)"}]}
+        with mock.patch.dict(views.SECTION_PAPERS, papers, clear=True):
+            sections = json.loads(views._chapter_json("ch", {"title": "T", "sections": [{"id": "a"}, {"id": "b"}]}))["sections"]
+        self.assertEqual(sections, [
+            {"id": "a", "papers": [
+                {"name": "Attention Is All You Need [1706.03762].pdf", "url": "https://arxiv.org/pdf/1706.03762"},
+                {"name": "Petri (blog post).txt", "url": "/static/papers/petri_blog_post.txt"},
+            ]},
+            {"id": "b", "papers": []},
+        ])
 
 
 
@@ -460,6 +709,41 @@ class PrPreviewTests(SimpleTestCase):
             html = self.client.get("/pr-preview/pr-7/ch0/01_ray_tracing/").content.decode()
         self.assertIn(f"{COLAB}/main/{RAYS_NOTEBOOK}?t=20260928", html)
 
+    def with_pages(self, main: str, pr: str):
+        """The day's parts, from the preview's API, for these two versions of its page."""
+        def fetch(url):
+            if url.endswith("/instructions/pages/01.md"):
+                return pr if "/pr-7/" in url else main
+            return fake_fetch_text(url)
+
+        with mock.patch.object(views, "_fetch_text", side_effect=fetch):
+            return self.client.get("/pr-preview/pr-7/api/ch0/01_ray_tracing/").json()["subsections"]
+
+    def test_only_the_parts_that_differ_are_marked(self, *_):
+        page = "# Introduction\n\nHello.\n\n=== NEW CHAPTER ===\n\n# Rays\n\nText from main."
+        with mock.patch.object(views, "_system_requirements", return_value={"0.1": SystemRequirementsCardTests.DAY}):
+            parts = self.with_pages(page, page.replace("from main", "from the PR"))
+        self.assertIn("sysreq-card", parts[0]["html"])
+        self.assertEqual([(p["id"], p["changed"]) for p in parts], [("intro", False), ("rays", True)])
+
+    def test_a_part_only_main_has_is_listed(self, *_):
+        intro, old, rays = "# Introduction\n\nHello.", "# Old\n\nGone.", "# Rays\n\nText."
+        cut = "\n\n=== NEW CHAPTER ===\n\n"
+        parts = self.with_pages(cut.join([intro, old, rays]), cut.join([intro, rays]))
+        self.assertEqual([(p["title"], p["changed"]) for p in parts],
+                         [("Introduction", False), ("Rays", False), ("Old (only on main)", True)])
+        self.assertIn("this pull request doesn't", parts[-1]["html"])
+        self.assertNotIn("Gone.", parts[-1]["html"])
+
+    def test_links_to_the_courses_pages_stay_in_the_preview(self, *_):
+        site = "https://learn.arena.education"
+        page = f"# Introduction\n\n[[0.2]]({site}/ch0/02_cnns/#x) [other]({site}/setup/) `{site}/ch0/`".replace("ch0", "chapter0_x")
+        (part,) = self.with_pages(page, page)
+        self.assertIn('href="/pr-preview/pr-7/chapter0_x/02_cnns/#x"', part["html"])
+        self.assertIn(f'href="{site}/setup/"', part["html"])
+        self.assertIn(f"<code>{site}/chapter0_x/</code>", part["html"])
+        self.assertFalse(part["changed"])
+
     def test_unknown_pr_is_a_404(self, *_):
         self.assertEqual(self.client.get("/pr-preview/pr-8/").status_code, 404)
         self.assertEqual(self.client.get("/pr-preview/pr-8/ch0/01_ray_tracing/").status_code, 404)
@@ -516,6 +800,10 @@ class DetailsBlockTests(SimpleTestCase):
         self.assertIn("<summary>Hint</summary>", html)
         self.assertIn("Use <strong>this</strong>.", html)
         self.assertEqual(html.count("</details>"), 1)
+
+    def test_a_details_tag_inside_a_code_block_stays_code(self):
+        html = views._render_markdown('```python\nx = "<details><summary>a</summary>b</details>"\n```\n')
+        self.assertIn("&lt;details&gt;", html)
 
     def test_unclosed_dropdown_runs_to_the_end(self):
         html = views._render_markdown("<details>\n<summary>Oops</summary>\n\nNo **closing** tag.\n")
@@ -601,6 +889,135 @@ class LatexEscapingTests(SimpleTestCase):
         self.assertIn("a &amp;= b", html)
 
 
+class EscapedDollarTests(SimpleTestCase):
+    """The course escapes prices as \\$5 for the notebooks. The site used to show the backslash, and to read the text
+    between two prices as maths."""
+
+    DOLLAR = "<span>&#36;</span>"
+
+    def test_prices_are_shown_without_a_backslash(self):
+        html = views._render_markdown(r"It costs about \$2.50 for Stage 3 and about \$3 for Stage 4." + "\n")
+        self.assertEqual(html, f"<p>It costs about {self.DOLLAR}2.50 for Stage 3 and about {self.DOLLAR}3 for Stage 4.</p>")
+
+    def test_a_price_next_to_maths(self):
+        html = views._render_markdown(r"With $n = 500$ problems it costs \$7, and $n$ is up to you." + "\n")
+        self.assertEqual(html, f"<p>With $n = 500$ problems it costs {self.DOLLAR}7, and $n$ is up to you.</p>")
+
+    def test_an_escaped_dollar_inside_maths_is_left_to_katex(self):
+        self.assertIn(r"$x = \$5$", views._render_markdown(r"Say $x = \$5$ here." + "\n"))
+
+    def test_code_and_attributes_are_left_alone(self):
+        html = views._render_markdown("Run `echo \\$HOME`.\n\n```text\ncost: \\$5\n```\n\n<a title=\"\\$5\">link</a>\n")
+        self.assertIn(r"<code>echo \$HOME</code>", html)
+        self.assertIn(r"cost: \$5", html)
+        self.assertIn(r'title="\$5"', html)
+
+    def test_in_a_dropdown_and_a_table(self):
+        html = views._render_markdown("<details>\n<summary>Cost</summary>\n\nAbout \\$1.\n</details>\n\n| a |\n|---|\n| \\$2 |\n")
+        self.assertIn(f"About {self.DOLLAR}1.", html)
+        self.assertIn(f"<td>{self.DOLLAR}2</td>", html)
+
+
+class ExerciseRatingTests(SimpleTestCase):
+    """The difficulty and importance circles have a text equivalent for screen readers."""
+
+    def block(self, difficulty, importance):
+        return views._render_markdown(
+            f"> ```yaml\n> Difficulty: {difficulty}\n> Importance: {importance}\n>\n"
+            "> You should spend up to 10-15 minutes on this exercise.\n> ```\n"
+        )
+
+    def test_ratings_are_labelled_with_their_score(self):
+        html = self.block("🔴🔴⚪⚪⚪", "🔵🔵🔵🔵🔵")
+        self.assertIn('<span class="exercise-info-value" role="img" aria-label="2 of 5">🔴🔴⚪⚪⚪</span>', html)
+        self.assertIn('role="img" aria-label="5 of 5">🔵🔵🔵🔵🔵</span>', html)
+        self.assertIn("You should spend up to 10-15 minutes on this exercise.", html)
+
+    def test_other_values_are_left_as_text(self):
+        html = self.block("hard", "")
+        self.assertIn('<span class="exercise-info-value">hard</span>', html)
+        self.assertNotIn("aria-label", html)
+
+
+TITLED_CHAPTER = {
+    **CHAPTER,
+    "short_description": "Deep learning from the ground up.",
+    "sections": [
+        CHAPTER["sections"][0],
+        {**CHAPTER["sections"][1], "streamlit_description_short": "Build CNNs & ResNets."},
+    ],
+}
+
+
+@override_settings(STORAGES=PLAIN_STATIC)
+@mock.patch.object(
+    views, "_fetch_content", return_value="# CNNs\n\nIntro.\n\n=== NEW CHAPTER ===\n\n# Convolutions\n\nText."
+)
+@mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch0", "section_count": 2, **TITLED_CHAPTER}])
+@mock.patch.object(
+    views, "get_section", side_effect=lambda c, s: next((x for x in TITLED_CHAPTER["sections"] if x["id"] == s), None)
+)
+@mock.patch.object(views, "get_chapter", side_effect=lambda c: TITLED_CHAPTER if c == "ch0" else None)
+class PageTitleTests(SimpleTestCase):
+    """Each lesson page has its own tab title and description."""
+
+    def head(self, url):
+        html = self.client.get(url).content.decode()
+        title = re.search(r"<title>(.*?)</title>", html, re.DOTALL).group(1)
+        description = re.search(r'<meta name="description" content="([^"]*)"', html)
+        return title, description and description.group(1)
+
+    def test_subsection_title_names_the_subsection_and_lesson(self, *_):
+        self.assertEqual(
+            self.head("/ch0/02_cnns/convolutions/"), ("Convolutions - 0.2 CNNs - ARENA", "Build CNNs &amp; ResNets.")
+        )
+
+    def test_lesson_introduction_is_titled_by_the_lesson(self, *_):
+        self.assertEqual(self.head("/ch0/02_cnns/")[0], "0.2 CNNs - ARENA")
+        self.assertEqual(self.head("/ch0/02_cnns/intro/")[0], "0.2 CNNs - ARENA")
+
+    def test_chapter_overview_and_lesson_without_description(self, *_):
+        self.assertEqual(self.head("/ch0/"), ("Fundamentals - ARENA", "Deep learning from the ground up."))
+        self.assertEqual(self.head("/ch0/01_ray_tracing/")[1], "Deep learning from the ground up.")
+
+    def test_lesson_without_a_number(self, *_):  # like the Monthly Algorithmic Problems
+        lesson = {k: v for k, v in TITLED_CHAPTER["sections"][1].items() if k != "number"}
+        with mock.patch.object(views, "get_section", return_value=lesson):
+            self.assertEqual(self.head("/ch0/02_cnns/convolutions/")[0], "Convolutions - CNNs - ARENA")
+
+
+class LazyIframeTests(SimpleTestCase):
+    """Embedded pages load only as they near the screen, and have a title for screen readers. Images are left alone."""
+
+    def test_iframe_gets_lazy_loading_and_a_title(self):
+        html = views._render_markdown('<iframe src="https://www.youtube.com/embed/x" width="540"></iframe>\n')
+        self.assertIn('width="540" loading="lazy" title="Embedded page from youtube.com">', html)
+
+    def test_attributes_the_material_sets_are_kept(self):
+        html = views._render_markdown('<iframe src="b.html" title="Plot" loading="eager"></iframe>\n')
+        self.assertIn('<iframe src="b.html" title="Plot" loading="eager">', html)
+
+    def test_the_title_comes_from_src(self):
+        html = views._render_markdown('<iframe data-src="https://b.org/" src="https://a.com/"></iframe>\n')
+        self.assertIn('title="Embedded page from a.com"', html)
+
+    def test_images_are_left_alone(self):
+        """They have no height, so a lazy one would move the heading that a link goes to."""
+        self.assertNotIn("loading", views._render_markdown('Text.\n\n<img src="a.png">\n\n![b](b.png)\n'))
+
+
+class MermaidDetectionTests(SimpleTestCase):
+    """base.html draws a code block as a diagram if it starts like one; Python that starts with `graph = ` stays code."""
+
+    def test_only_diagrams_are_drawn(self):
+        page = (Path(views.__file__).parent / "templates" / "base.html").read_text(encoding="utf-8")
+        pattern = re.search(r"MERMAID_RE = /(.+)/;", page).group(1)
+        for diagram in ("flowchart TD\n  A --> B", "graph LR\n  A --> B", "pie title Pets", "stateDiagram\n    [*] --> A"):
+            self.assertRegex(diagram, pattern)
+        for code in ("graph = build_graph_nodes(\n", "graph.nodes", "timeline[0]", "pie(x)"):
+            self.assertNotRegex(code, pattern)
+
+
 class SplitSectionRedirectTests(SimpleTestCase):
     def test_old_subsection_urls_go_to_the_child_section(self):
         response = self.client.get("/chapter0_fundamentals/05_vaes_gans/2-gans/")
@@ -669,6 +1086,14 @@ class SystemRequirementsCardTests(SimpleTestCase):
         self.assertIn("🟧 16 GiB", out)
         self.assertEqual(out.count('class="sysreq-card"'), 1)
 
+    def test_in_a_preview_the_card_is_a_block_of_its_own(self):
+        """(behind the heading's marker it was part of the heading's block, and a comment on it went there)"""
+        marker = "<!-- arena-src: infrastructure/chapters/x/master_0_1.py#L5-L5 h=0123abcd -->\n\n"
+        with mock.patch.object(views, "_system_requirements", return_value={"0.1": self.DAY}):
+            out = views._inject_requirements("text\n\n" + marker + "# Introduction\n", "0.1")
+        self.assertTrue(out.startswith("text\n\n<!-- arena-src: generated -->\n\n<details"))
+        self.assertTrue(out.endswith("</details>\n\n" + marker + "# Introduction\n"))
+
     def test_nested_dropdown_is_kept_and_prices_are_not_maths(self):
         day = {
             "details_md": "<details>\n<summary>System Requirements</summary>\n\n- 💵 **API cost:** \\$0.06 to \\$0.09\n\n"
@@ -679,7 +1104,6 @@ class SystemRequirementsCardTests(SimpleTestCase):
         self.assertEqual(md.count("<details>"), 1)
         self.assertEqual(md.count("</details>"), 1)
         self.assertIn("<summary>Detailed API cost</summary>", md)
-        self.assertNotIn("$", md)
         out = views._render_markdown(md)
         self.assertIn("<table>", out)
         self.assertEqual(out.count("<span>&#36;</span>") + out.count("<span>$</span>"), 3)
@@ -697,6 +1121,28 @@ class SystemRequirementsCardTests(SimpleTestCase):
             self.assertEqual(views._inject_requirements("no intro here\n", "0.1"), "no intro here\n")
 
 
+@override_settings(STORAGES=PLAIN_STATIC)
+class AppendixTests(SimpleTestCase):
+    """The appendix (`is_appendix: true` in config.yaml): the menu's last entry, and no numbered card on the home page."""
+
+    CHAPTERS = {
+        "chapterA_appendix": {"title": "Appendix", "short_description": "Days without an order.", "is_appendix": True,
+                              "sections": [{"id": "robots", "number": "A.robots", "title": "Robots", "page_file": "a.md"}]},
+        "chapter0_first": {"title": "Chapter 0: First", "short_title": "First", "sections": []},
+        "chapter1_second": {"title": "Chapter 1: Second", "short_title": "Second", "sections": []},
+    }
+
+    def test_it_comes_last_and_the_cards_keep_their_numbers(self):
+        chapters = chapter_list(chapters_from_config({"chapters": self.CHAPTERS}))
+        self.assertEqual([c["id"] for c in chapters], ["chapter0_first", "chapter1_second", "chapterA_appendix"])
+        with mock.patch.object(views, "get_all_chapters", return_value=chapters):
+            html = self.client.get("/").content.decode()
+        self.assertEqual(re.findall(r'<span class="card-number">(.*?)</span>', html), ["0", "1"])
+        menu = re.findall(r'class="nav-dropdown-item"\s*>(.*?)</a', html)
+        self.assertEqual(menu, ["Chapter 0: First", "Chapter 1: Second", "Appendix"])
+        self.assertIn('<a href="/chapterA_appendix/">Appendix</a>: Days without an order.', html)
+
+
 @override_settings(STORAGES={"staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}})
 class SystemRequirementsPageTests(SimpleTestCase):
     def test_intro_comes_from_markdown(self):
@@ -709,6 +1155,18 @@ class SystemRequirementsPageTests(SimpleTestCase):
         self.assertIn('href="https://slop.sus.cat/infrastructure/gpu-availability/#"', html)
         self.assertIn("<strong>We recommend", html)
         self.assertNotIn("[here](", html)
+        self.assertIn("no-store", resp["Cache-Control"])  # the page without its table isn't kept for an hour
+
+    def test_the_table_is_asked_for_again_a_minute_after_a_failure(self):
+        import requests
+
+        with mock.patch.object(views, "_sysreq_cache", {"at": float("-inf"), "days": {}}), \
+             mock.patch.object(views, "_try_read_local_arena", return_value=None), \
+             mock.patch.object(views, "_fetch_text", side_effect=[requests.ConnectionError("down"), '{"days": {"0.1": {}}}']):
+            now = views.time.monotonic()
+            for later, days in ((0, {}), (50, {}), (70, {"0.1": {}})):
+                with mock.patch.object(views.time, "monotonic", return_value=now + later):
+                    self.assertEqual(views._system_requirements(), days)
 
     def _table(self, days):
         chapter = {"id": "ch0", "section_count": 2, **CHAPTER}
@@ -729,14 +1187,23 @@ class SystemRequirementsPageTests(SimpleTestCase):
             "details_md": "<details>\n<summary>System Requirements</summary>\n\n- x\n\n</details>",
             "requirements": {"gpu": "mandatory", "colab": {"status": "free"}, "keys": []},
         }
-        numbers = self._numbers()
-        if not numbers:
-            self.skipTest("the test chapter has no numbered sections")
-        html = self._table({numbers[0]: day})
+        html = self._table({self._numbers()[0]: day})
         self.assertIn("<th>⏱️ API</th>", html)
         for cell in ('class="sysreq-l3">16 GiB<', 'sysreq-l1" title="">Free (T4)<', 'class="sysreq-l4">125.7 GiB<', ">HF<", ">~10 min<"):
             self.assertIn(cell, html)
         self.assertNotIn("🟧", html.split("<tbody", 1)[1])
+
+    def test_prerequisites_are_links_with_the_helpful_ones_in_brackets(self):
+        first, second, *_ = self._numbers()
+        cells = {**dict.fromkeys(("gpu", "runtime_gpu", "runtime_cpu", "download", "ram", "keys", "colab"), "x"), "levels": {}}
+        day = lambda *prereqs: {"cells": cells, "requirements": {"prereqs": [
+            {"day": d, "needed": needed, "for": "x"} for d, needed in prereqs]}}
+        cell = lambda days: re.sub(r"\s+", " ", self._table(days).split('<td class="sysreq-day">')[1].split("</td>")[1].split("<td>")[1]).strip()
+        urls = {str(s.get("number")): s["id"] for s in CHAPTER["sections"]}
+        link = lambda d: f'<a href="/ch0/{urls[d]}/">{d}</a>'
+        self.assertEqual(cell({first: day((first, True), (second, False))}), f"{link(first)} ({link(second)})")
+        self.assertEqual(cell({first: day()}), "–")
+        self.assertEqual(cell({first: {"cells": cells, "requirements": {}}}), "?")
 
     def test_unmeasured_day_is_a_row_of_question_marks(self):
         day = {"cells": {**dict.fromkeys(("gpu", "runtime_gpu", "runtime_cpu", "download", "ram", "keys", "colab"), "?"),
@@ -744,10 +1211,7 @@ class SystemRequirementsPageTests(SimpleTestCase):
                          "runtime_gpu_text": "?", "runtime_cpu_text": "?", "api_cost": "", "runtime_api": "",
                          "levels": {"gpu": "lq", "colab": "lq", "download": "lq", "api_cost": ""}},
                "requirements": None}
-        numbers = self._numbers()
-        if not numbers:
-            self.skipTest("the test chapter has no numbered sections")
-        html = self._table({numbers[0]: day})
+        html = self._table({self._numbers()[0]: day})
         self.assertIn('class="sysreq-lq">?<', html)
         self.assertIn("Not measured yet.", html)
 
@@ -756,10 +1220,7 @@ class SystemRequirementsPageTests(SimpleTestCase):
                          "download": "⬜ Under 10 MB", "ram": "~3.7 GB", "keys": "None", "api_cost": ""},
                "details_md": "<details>\n<summary>System Requirements</summary>\n\n- x\n\n</details>",
                "requirements": {"gpu": "optional", "colab": {"status": "free"}, "keys": []}}
-        numbers = self._numbers()
-        if not numbers:
-            self.skipTest("the test chapter has no numbered sections")
-        html = self._table({numbers[0]: day})
+        html = self._table({self._numbers()[0]: day})
         self.assertIn("🟩 3.6 GiB", html)
 
 
@@ -899,3 +1360,72 @@ class OutputThatWrapsTests(SimpleTestCase):
         for choice in ("auto", "wrap", "scroll"):
             self.assertContains(home, f'data-code-wrap-choice="{choice}"')
         self.assertContains(home, 'localStorage.getItem("arena-code-wrap")')
+
+
+@override_settings(STORAGES=PLAIN_STATIC)
+class WholeSiteTests(SimpleTestCase):
+    """Every kind of page, from config.yaml to the reader, with nothing faked but GitHub."""
+
+    FILES = {
+        "infrastructure/core/config.yaml": """
+chapters:
+  chapter4_alignment_science:
+    title: Alignment
+    sections:
+    - {id: group, title: Group, is_group: true, local_path: faq.md}
+    - {id: 1_emergent_misalignment, number: 4.1, title: Emergent, page_file: 01.md, exercise_dir: part1}
+    - {id: 2_new, number: 4.2, title: New, page_file: 02.md}
+""",
+        "chapter4_alignment_science/instructions/pages/01.md": "# Day one\n\n=== NEW CHAPTER ===\n\n# 1 First\n\nPart one.",
+        "chapter4_alignment_science/exercises/part1/solutions.py": "answer = 42",
+    }
+
+    def github(self, url, headers, timeout):
+        import requests
+
+        text, response = self.FILES.get(url.split("/main/")[1]), requests.Response()
+        response.status_code, response._content = 200 if text else 404, (text or "").encode()
+        return response
+
+    def test_every_kind_of_page(self):
+        from . import chapters, github_cache
+
+        day = "/chapter4_alignment_science/1_emergent_misalignment/"
+        with mock.patch.multiple(chapters, LOCAL_CONFIG_PATHS=[], _config_cache=None, _chapters_cache=None), \
+             mock.patch.object(views, "LOCAL_ARENA_PATHS", []), mock.patch.dict(github_cache._cache, clear=True), \
+             mock.patch.object(github_cache.requests, "get", self.github):
+            for url, text in {
+                "/": f'<a href="{day}"',
+                "/planner/": "1_emergent_misalignment",
+                "/setup/": "<h2",
+                "/faq/": "<h2",
+                "/system-requirements/": "<h1",
+                "/chapter4_alignment_science/": f'<a href="{day}"',
+                "/chapter4_alignment_science/group/": "<h2",
+                "/chapter4_alignment_science/2_new/": "not yet available",
+                day: "Day one</h1>",
+                day + "1-first/": "<p>Part one.</p>",
+                "/api" + day: "Part one.",
+                "/api/raw/chapter4_alignment_science/exercises/part1/solutions.py": "answer = 42",
+            }.items():
+                with self.subTest(url):
+                    self.assertContains(self.client.get(url), text)
+                    self.assertEqual(self.client.head(url).status_code, 200)  # (as link checkers ask)
+            self.assertIn("### Alignment", self.client.get("/api/static-context/").json()["content"])
+            self.assertEqual(self.client.get("/chapter4_alignment_science/nope/").status_code, 404)
+            old = self.client.get("/chapter1_transformer_interp/41_emergent_misalignment/1-first/")
+            self.assertRedirects(old, day + "1-first/", 301)
+
+
+class CoursePageTests(SimpleTestCase):
+    def test_code_in_the_time_line_of_an_exercise(self):
+        out = views._render_markdown("> ```yaml\n> Difficulty: 1\n> Importance: 1\n>\n> Spend 10 minutes on `f`.\n> ```\n")
+        self.assertIn("on <code>f</code>.", out)
+
+    def test_titles_have_no_backticks(self):
+        self.assertEqual(views._extract_title_from_markdown("# About `nnsight`"), "About nnsight")
+
+    @override_settings(STORAGES=PLAIN_STATIC)
+    def test_a_chapter_of_one_section(self):
+        with mock.patch.object(views, "get_all_chapters", return_value=[{"id": "ch5", "section_count": 1, **CHAPTER}]):
+            self.assertContains(self.client.get("/"), ">1 section</span>")

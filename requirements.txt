@@ -1,9 +1,11 @@
-Django>=5.0
-gunicorn
-whitenoise
-requests
-markdown
-Pygments
-tiktoken
-openai
-pyyaml
+# Upper limits, as in the course's own requirements.txt: every package stays below the next minor version after the one
+# that the website was last tested with (26 December 2026). Heroku installs the newest allowed versions at every deploy,
+# so without limits a new Django could break the site. To allow a newer version, raise its limit and run the tests.
+Django>=5.0,<6.2
+gunicorn<27.1
+whitenoise<6.13
+requests<2.35
+markdown<3.12
+Pygments<2.22
+openai<4
+pyyaml<6.1

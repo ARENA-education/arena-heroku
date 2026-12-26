@@ -1,6 +1,5 @@
 import hashlib
 import html
-import io
 import json
 import logging
 import os
@@ -8,19 +7,23 @@ import re
 import threading
 import time
 import uuid
-import zipfile
+from itertools import groupby
 from pathlib import Path
+from urllib.parse import unquote
 
 import markdown as md
 import requests
-import tiktoken
+from django.core.exceptions import RequestDataTooBig
 from django.http import Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import redirect, render
+from django.templatetags.static import static
 from django.views.decorators.cache import cache_control
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST, require_safe
 from markdown.blockprocessors import BlockProcessor
 from markdown.extensions import Extension
+from markdown.extensions.fenced_code import FencedBlockPreprocessor
+from markdown.preprocessors import Preprocessor
 from openai import OpenAI
 
 from .build_info import get_build_info
@@ -43,15 +46,12 @@ LOCAL_ARENA_PATHS = [
     Path(__file__).parent.parent.parent / "ARENA_materials",
 ]
 
-# Initialize tiktoken encoder (cl100k_base is used by GPT-4, Claude, etc.)
-_tiktoken_encoder = tiktoken.get_encoding("cl100k_base")
-
 # Delimiter for sub-sections within a markdown file
 SUBSECTION_DELIMITER = "=== NEW CHAPTER ==="
 
 # Bump this string whenever _render_markdown logic changes so that cached
 # entries from a previous code version are automatically invalidated.
-_RENDER_VERSION = "2026-12-23-v8-output-that-wraps"
+_RENDER_VERSION = "2026-12-25-v17-code-in-lists-and-quotes"
 
 # Render cache: sha256(version + raw_text) -> parsed subsections list. Bounded:
 # every edit to a page (and every PR preview) adds a new key, and nothing else
@@ -59,6 +59,7 @@ _RENDER_VERSION = "2026-12-23-v8-output-that-wraps"
 _RENDER_CACHE_MAX_ENTRIES = 100  # ~0.4 MB of HTML each; the live site uses ~45
 _render_cache: dict[str, list[dict]] = {}
 _render_lock = threading.Lock()
+_rendering = threading.Lock()  # one page at a time: threads that all render the same new page only slow each other down
 
 
 def invalidate_render_cache() -> None:
@@ -91,12 +92,10 @@ def _try_read_local_arena(md_path: str) -> str | None:
 
 def _fetch_text(url: str) -> str:
     """Fetch text content from a GitHub raw URL (with ETag caching)."""
-    headers = {}
-    token = os.environ.get("GH_TOKEN")
-    if token:
-        headers["Authorization"] = f"token {token}"
+    if ".." in unquote(url):  # none of our files has such a path
+        raise Http404(f"Content not found: {url}")
     try:
-        return fetch_github_text(url, extra_headers=headers)
+        return fetch_github_text(url)
     except requests.HTTPError as exc:
         if exc.response is not None and exc.response.status_code == 404:
             raise Http404(f"Content not found: {url}") from exc
@@ -128,6 +127,18 @@ def _read_local_content(filename: str) -> str:
     if not filepath.is_relative_to(content_dir) or not filepath.is_file():
         raise Http404(f"Local content not found: {filename}")
     return filepath.read_text(encoding="utf-8")
+
+
+def _rating_html(circles: str) -> str:
+    """
+    A rating such as "🔴🔴⚪⚪⚪", labelled for screen readers ("2 of 5"), which
+    would otherwise read out each emoji's name.
+    """
+    marks = circles.replace(" ", "").replace("\ufe0f", "")
+    if not marks or set(marks) - {"🔴", "🔵", "⚪"}:
+        return f'<span class="exercise-info-value">{circles}</span>'
+    filled = len(marks) - marks.count("⚪")
+    return f'<span class="exercise-info-value" role="img" aria-label="{filled} of {len(marks)}">{circles}</span>'
 
 
 def _preprocess_exercise_blocks(text: str) -> str:
@@ -165,17 +176,17 @@ def _preprocess_exercise_blocks(text: str) -> str:
             elif line:
                 description_lines.append(line)
 
-        description = " ".join(description_lines)
+        description = re.sub(r"`([^`]+)`", r"<code>\1</code>", " ".join(description_lines))
 
         # Return HTML that will pass through markdown
         html = f"""<div class="exercise-info">
 <div class="exercise-info-row">
 <span class="exercise-info-label">Difficulty:</span>
-<span class="exercise-info-value">{difficulty}</span>
+{_rating_html(difficulty)}
 </div>
 <div class="exercise-info-row">
 <span class="exercise-info-label">Importance:</span>
-<span class="exercise-info-value">{importance}</span>
+{_rating_html(importance)}
 </div>
 {f'<div class="exercise-info-description">{description}</div>' if description else ""}
 </div>"""
@@ -210,12 +221,124 @@ class _ListInterruptsParagraph(BlockProcessor):
         blocks[:0] = [block[:start].rstrip("\n"), block[start:]]
 
 
+class _InQuotesToo(Preprocessor):
+    """A preprocessor whose `edit` runs on the text of each block quote first (it is Markdown of its own), then on the page."""
+
+    QUOTE = re.compile(r"^( {0,3})> ?")
+
+    def run(self, lines):
+        out = []
+        for quoted, group in groupby(lines, key=lambda line: bool(self.QUOTE.match(line))):
+            group = list(group)
+            if quoted:
+                marker = self.QUOTE.match(group[0]).group(1) + "> "
+                group = [marker + line for line in self.run([self.QUOTE.sub("", line) for line in group])]
+            out += group
+        return self.edit(out)
+
+
+class _NestedFences(_InQuotesToo):
+    """
+    Show a fenced block inside a list or a block quote as code, like GitHub, Jupyter and VS Code.
+
+    Python-Markdown finds a fence only at the start of a line. So this hands it each such block without what
+    stands in front of it, and puts the placeholder that comes back where the block was.
+    """
+
+    BLOCK = re.compile(r"^( *)(`{3,}|~{3,})[^`\n]*\n(?:.*\n)*? *\2 *$", re.MULTILINE)
+
+    def edit(self, lines):
+        def stash(m):
+            block = re.sub(rf"^ {{1,{len(m[1])}}}", "", m[0], flags=re.MULTILINE) if m[1] else m[0]
+            stashed = "\n".join(self.md.preprocessors["fenced_code_block"].run(block.split("\n"))).strip("\n")
+            if stashed == block:
+                return m[0]
+            if m[1]:
+                return m[1] + stashed  # no blank lines around it: they'd space out the list
+            return f"\n{stashed}" + "\n" * (m.end() < len(m.string))
+
+        return self.BLOCK.sub(stash, "\n".join(lines)).split("\n")
+
+
+class _CommonMarkListIndent(_InQuotesToo):
+    """
+    Nest lists the way CommonMark does, by re-indenting them to 4 spaces per level.
+
+    CommonMark (GitHub, Jupyter, VS Code) nests a line under a list item when it is
+    indented to the item's text: 2 spaces under "- a", 3 under "1. a". Python-Markdown
+    needs 4 per level, so it flattens such lists and drops an item's indented
+    paragraphs out of the list. This moves the nested items, and the blocks that start
+    inside an item after a blank line, to 4 spaces per level. An item's own wrapped
+    lines and text outside lists are left as they are; fences and raw HTML are already
+    stashed when this runs.
+    """
+
+    ITEM = re.compile(r"^ *([*+-]|\d+\.)( +|$)")
+    # Headings, thematic breaks and setext underlines end a list
+    BREAK = re.compile(r"^ {0,3}(?:#{1,6}(?: |$)|([*_-])(?: *\1){2,} *$|=+ *$|-+ *$)")
+
+    def edit(self, lines):
+        out = []
+        items = []  # open items, outermost first: (content column, its new content column)
+        shift = None  # how far the lines of the current block inside an item move
+        chunk_col = None  # where the current blank-line-separated chunk starts, if 4+ spaces in
+        prev_blank = True
+
+        for line in lines:
+            if not line.strip():
+                shift, prev_blank = None, True
+                out.append(line)
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            item = self.ITEM.match(line)
+            if item and indent >= (items[-1][0] if items else 0) + 4:
+                item = None  # indented code (or a wrapped line), not a list item
+            if self.BREAK.match(line):
+                items, shift = [], None
+            elif item:
+                while items and indent < items[-1][0]:
+                    items.pop()
+                marker, gap = item.group(1), len(item.group(2))
+                width = len(marker) + (gap if 1 <= gap <= 4 else 1)  # 5+ spaces: the text is indented code
+                base = items[-1][1] if items else 0
+                if items:  # a top-level item may keep its indent: anything under 4 works
+                    line = " " * base + line[indent:]
+                items.append((indent + width, base + 4))
+                shift = None  # the item's wrapped lines need no indent
+            elif shift is not None:
+                line = " " * max(0, indent + shift) + line[indent:]  # the rest of a block inside an item
+            elif not prev_blank:
+                pass  # a wrapped line of an item, which needs no indent
+            elif items and indent >= items[0][0]:  # a block inside an item, after a blank line
+                while indent < items[-1][0]:
+                    items.pop()
+                shift = items[-1][1] - items[-1][0]
+                line = " " * (indent + shift) + line[indent:]
+            else:
+                items = []  # unindented text after a blank line ends the list
+            col = len(line) - len(line.lstrip(" "))
+            if item and chunk_col is not None and col < chunk_col:
+                # Python-Markdown reads a chunk that starts 4+ spaces in as the previous item's
+                # content, so an item less indented than that must start a new chunk
+                out.append("")
+                prev_blank = True
+            if prev_blank:
+                chunk_col = col if col >= 4 else None
+            out.append(line)
+            prev_blank = False
+        return out
+
+
 class _CommonMarkListsExtension(Extension):
     def extendMarkdown(self, md_instance):
         # Priority 11: just above "paragraph" (10), below every other block processor
         md_instance.parser.blockprocessors.register(
             _ListInterruptsParagraph(md_instance.parser), "list_interrupts_paragraph", 11
         )
+        # Priority 22: after the fences at the start of a line (25), so that what is inside them stays as it is
+        md_instance.preprocessors.register(_NestedFences(md_instance), "nested_fences", 22)
+        # Priority 15: after fenced code (25) and raw HTML (20) are stashed
+        md_instance.preprocessors.register(_CommonMarkListIndent(md_instance), "commonmark_list_indent", 15)
 
 
 def _protect_latex(text: str) -> tuple[str, dict]:
@@ -253,8 +376,8 @@ def _protect_latex(text: str) -> tuple[str, dict]:
         placeholders[placeholder] = f"${content}$"
         return placeholder
 
-    # Match $ ... $ but not $$ and not escaped \$
-    text = re.sub(r"(?<!\$)\$(?!\$)([^\$\n]+?)\$(?!\$)", replace_inline, text)
+    # Match $ ... $ but not $$ and not escaped \$ (a price, see _show_escaped_dollars)
+    text = re.sub(r"(?<![\$\\])\$(?!\$)((?:\\.|[^\$\n\\])+?)\$(?!\$)", replace_inline, text)
 
     return text, placeholders
 
@@ -269,6 +392,19 @@ def _restore_latex(html_text: str, placeholders: dict) -> str:
     return _LATEX_PLACEHOLDER.sub(lambda m: placeholders.get(m.group(0), m.group(0)), html_text)
 
 
+# An escaped \$ in the text of the page (group 2). Code and tags match first, so they are skipped.
+_ESCAPED_DOLLAR = re.compile(r"<(pre|code|script|style)\b.*?</\1>|<[^>]*>|(\\\$)", re.DOTALL | re.IGNORECASE)
+
+
+def _show_escaped_dollars(html_text: str) -> str:
+    """
+    The course writes a price as \\$5, because a notebook reads two bare $ in one paragraph as maths. Show it as $5.
+
+    KaTeX's auto-render would also read two bare $ in one text node as maths, so each $ gets its own element.
+    """
+    return _ESCAPED_DOLLAR.sub(lambda m: "<span>&#36;</span>" if m.group(2) else m.group(0), html_text)
+
+
 def _restore_details(html_text: str, placeholders: dict) -> str:
     """Restore pre-rendered <details> blocks from placeholders (one pass)."""
 
@@ -276,6 +412,35 @@ def _restore_details(html_text: str, placeholders: dict) -> str:
         return placeholders.get(m.group(1) or m.group(2), m.group(0))
 
     return _DETAILS_PLACEHOLDER.sub(fill, html_text)
+
+
+_IFRAME_TAG = re.compile(r"""<iframe\b((?:"[^"]*"|'[^']*'|[^'">])*)>""", re.IGNORECASE)
+_SRC_HOST = re.compile(r"""(?:^|\s)src\s*=\s*["']?https?://(?:www\.)?([^/"'\s>]+)""", re.IGNORECASE)
+
+
+def _has_attr(attrs: str, name: str) -> bool:
+    return re.search(rf"(?:^|\s){name}\s*=", attrs, re.IGNORECASE) is not None
+
+
+def _lazy_load_iframes(html_text: str) -> str:
+    """
+    Let the browser fetch an embedded page only as it nears the screen, and give it a title for screen readers.
+    Attributes the material already sets are kept.
+
+    Images are left alone: they have no height, so if they loaded lazily, the page would grow while it scrolls to a
+    heading, and the heading would end up somewhere else.
+    """
+
+    def add_attrs(m: re.Match) -> str:
+        attrs = m.group(1)
+        if not _has_attr(attrs, "loading"):
+            attrs += ' loading="lazy"'
+        if not _has_attr(attrs, "title"):
+            host = _SRC_HOST.search(attrs)
+            attrs += f' title="Embedded page from {html.escape(host.group(1))}"' if host else ' title="Embedded page"'
+        return f"<iframe{attrs}>"
+
+    return _IFRAME_TAG.sub(add_attrs, html_text)
 
 
 _DETAILS_TAG = re.compile(r"<(/?)details\b[^>]*>", re.IGNORECASE)
@@ -291,6 +456,7 @@ def _top_level_details_spans(text: str) -> list[tuple[int, int]]:
     that is never closed runs to the end of `text`, as it would in the browser.
     A stray </details> is ignored.
     """
+    text = FencedBlockPreprocessor.FENCED_BLOCK_RE.sub(lambda m: " " * len(m.group(0)), text)  # a tag inside a code block is code
     pairs, open_starts = [], []
     for m in _DETAILS_TAG.finditer(text):
         if not m.group(1):  # <details ...>
@@ -346,7 +512,7 @@ def _preprocess_details_blocks(text: str) -> tuple[str, dict]:
         # headers inside <details> shouldn't appear in the page-level TOC)
         rendered_content = md.markdown(
             content,
-            extensions=["codehilite", "fenced_code", "tables", "md_in_html", _CommonMarkListsExtension()],
+            extensions=["codehilite", "fenced_code", "tables", "md_in_html", "sane_lists", _CommonMarkListsExtension()],
             extension_configs={
                 "codehilite": {
                     "css_class": "codehilite",
@@ -366,7 +532,9 @@ def _preprocess_details_blocks(text: str) -> tuple[str, dict]:
 
     pieces, last = [], 0
     for start, end in _top_level_details_spans(text):
-        pieces += [text[last:start], render_block(text[start:end])]
+        indent = re.search(r"^ *\Z", text[:start], re.MULTILINE)  # of a dropdown in a list: its text has it too
+        block = re.sub(rf"^ {{1,{len(indent[0])}}}", "", text[start:end], flags=re.MULTILINE) if indent and indent[0] else text[start:end]
+        pieces += [text[last:start], render_block(block)]
         last = end
     pieces.append(text[last:])
     return "".join(pieces), placeholders
@@ -402,6 +570,7 @@ def _render_markdown(text: str) -> str:
             "tables",
             "toc",
             "md_in_html",
+            "sane_lists",
             _CommonMarkListsExtension(),
         ],
         extension_configs={
@@ -417,10 +586,13 @@ def _render_markdown(text: str) -> str:
     # Restore <details> blocks (before LaTeX so LaTeX inside details is restored too)
     rendered = _restore_details(rendered, details_placeholders)
 
+    # Before the LaTeX is restored: in there, \$ is for KaTeX
+    rendered = _show_escaped_dollars(rendered)
+
     # Restore LaTeX blocks
     rendered = _restore_latex(rendered, latex_placeholders)
 
-    return _mark_output_that_wraps(rendered)
+    return _lazy_load_iframes(_mark_output_that_wraps(rendered))
 
 
 # A box of a cell's output is a <pre> written into the page's markdown (a rich-text export of what the cell printed),
@@ -459,7 +631,7 @@ def _extract_title_from_markdown(text: str) -> str:
     """Extract the first h1 title from markdown text."""
     match = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
     if match:
-        return match.group(1).strip()
+        return match.group(1).replace("`", "").strip()
     return "Untitled"
 
 
@@ -512,7 +684,13 @@ def _parse_subsections(markdown_text: str) -> list[dict]:
         cached = _render_cache.get(cache_key)
     if cached is not None:
         return cached
+    with _rendering:
+        with _render_lock:
+            cached = _render_cache.get(cache_key)  # another thread may just have done it
+        return cached if cached is not None else _render_subsections(cache_key, markdown_text)
 
+
+def _render_subsections(cache_key: str, markdown_text: str) -> list[dict]:
     parts = markdown_text.split(SUBSECTION_DELIMITER)
     subsections = []
 
@@ -628,14 +806,14 @@ def custom_404(request, exception):
     return render(request, "404.html", context, status=404)
 
 
-@require_GET
+@require_safe
 @cache_control(no_store=True)
 def version_view(request):
     """Debug endpoint: returns current render version with no caching."""
     return JsonResponse({"render_version": _RENDER_VERSION})
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def home(request):
     """Homepage view - displays chapter cards."""
@@ -644,7 +822,7 @@ def home(request):
     return render(request, "home.html", context)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def faq(request):
     """FAQ page."""
@@ -656,7 +834,7 @@ def faq(request):
     return render(request, "faq.html", context)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def dev_page(request):
     """/dev/: how to contribute, and how to review a PR on its preview. Markdown in pages/content/, like the FAQ."""
@@ -667,7 +845,7 @@ def dev_page(request):
 
 SYSTEM_REQUIREMENTS_PATH = "infrastructure/core/system_requirements.json"
 _SYSREQ_TTL = 600  # seconds; the table changes only when ARENA_materials' build regenerates it
-_sysreq_cache: dict = {"at": 0.0, "days": {}}
+_sysreq_cache: dict = {"at": float("-inf"), "days": {}}
 PAID_KEYS = {"OpenRouter", "OpenAI", "Anthropic"}
 
 
@@ -681,9 +859,10 @@ def _system_requirements() -> dict[str, dict]:
             raw = _fetch_text(_raw_url(SYSTEM_REQUIREMENTS_PATH))
         except (Http404, requests.RequestException) as e:
             logger.warning("System requirements unavailable: %s", e)
-            raw = None
+            _sysreq_cache["at"] = time.monotonic() - _SYSREQ_TTL + 60  # ask again in a minute
+            return _sysreq_cache["days"]
     try:
-        days = json.loads(raw)["days"] if raw is not None else {}
+        days = json.loads(raw)["days"]
     except (ValueError, KeyError) as e:
         logger.warning("System requirements JSON unreadable: %s", e)
         days = {}
@@ -696,10 +875,7 @@ def _requirements_list_md(day: dict) -> str:
     md = day["details_md"].strip()
     # Only the outer wrapper goes: a nested dropdown inside it (the "Detailed API cost" table) is kept.
     md = re.sub(r"\A<details>\s*<summary>.*?</summary>", "", md, count=1, flags=re.S)
-    md = re.sub(r"</details>\Z", "", md).strip()
-    # The build escapes prices as \$ (for Colab). KaTeX's auto-render does not unescape that, and would read two bare
-    # $ in one text node as maths, so each price's $ gets its own element.
-    return md.replace("\\$", "<span>&#36;</span>")
+    return re.sub(r"</details>\Z", "", md).strip()
 
 
 def _inject_requirements(text: str, number: str | None) -> str:
@@ -718,10 +894,12 @@ def _inject_requirements(text: str, number: str | None) -> str:
         '<p class="sysreq-card-foot">GPU times measured on a 16 GB RTX A4000. '
         '<a href="/system-requirements/">Compare every day &rarr;</a></p>\n</details>\n\n'
     )
-    return re.sub(r"^# Introduction[ \t]*$", lambda m: card + m.group(0), text, count=1, flags=re.M)
+    # (in a preview, the marker in front of the heading says which lines the heading is: the card isn't one of them)
+    return re.sub(r"^(<!-- arena-src: .* -->\n+)?# Introduction[ \t]*$",
+                  lambda m: ("<!-- arena-src: generated -->\n\n" if m[1] else "") + card + m[0], text, count=1, flags=re.M)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def system_requirements(request):
     """One table with every day's GPU, runtime, Colab, download, RAM, API-key and API-cost requirements, grouped by chapter.
@@ -732,8 +910,10 @@ def system_requirements(request):
     system_requirements.json its build workflow regenerates."""
     context = _get_context_base()
     days = _system_requirements()
+    chapters = get_all_chapters()
+    urls = {str(s.get("number")): f"/{c['id']}/{s['id']}/" for c in chapters for s in c.get("sections", [])}
     groups = []
-    for chapter in get_all_chapters():
+    for chapter in chapters:
         rows = []
         for section in chapter.get("sections", []):
             number = str(section.get("number") or "")
@@ -741,12 +921,16 @@ def system_requirements(request):
                 continue
             day = days[number]
             req = day.get("requirements") or {}
+            prereqs = [{**p, "url": urls.get(p["day"], "")} for p in req.get("prereqs", [])]
             rows.append(
                 {
                     "number": number,
                     "url": f"/{chapter['id']}/{section['id']}/",
                     "title": section.get("title", ""),
                     "cells": day["cells"],
+                    "prereqs_known": "prereqs" in req,
+                    "needed": [p for p in prereqs if p["needed"]],
+                    "helpful": [p for p in prereqs if not p["needed"]],
                     "details": _render_markdown(_requirements_list_md(day)) if day.get("details_md") else "<p>Not measured yet.</p>",
                     "gpu_level": req.get("gpu", ""),
                     "colab": req.get("colab", {}).get("status", "untested"),
@@ -758,10 +942,13 @@ def system_requirements(request):
     context["intro"] = _render_markdown(_read_local_content("system_requirements.md"))
     context["groups"] = groups
     context["day_count"] = sum(len(g["rows"]) for g in groups)
-    return render(request, "system_requirements.html", context)
+    response = render(request, "system_requirements.html", context)
+    if not groups:  # GitHub didn't give the table: not a page to keep for an hour
+        response["Cache-Control"] = "no-store"
+    return response
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def setup(request):
     """Setup instructions page."""
@@ -773,7 +960,7 @@ def setup(request):
     return render(request, "setup.html", context)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=3600)
 def planner_view(request):
     """Planner page - interactive week-by-week course schedule builder."""
@@ -782,7 +969,7 @@ def planner_view(request):
     return render(request, "planner.html", context)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=300)
 def chapter_view(
     request,
@@ -815,7 +1002,7 @@ def chapter_view(
                 "current_subsection": None,
                 "content": None,
                 "subsections": None,
-                "chapter_json": _json_for_script({"id": chapter_id, **chapter}),
+                "chapter_json": _chapter_json(chapter_id, chapter),
             }
         )
         return render(request, "chapter.html", context)
@@ -861,7 +1048,7 @@ def chapter_view(
                 "index": 0,
                 "id": "error",
                 "title": "Error",
-                "html": f"<p>Error loading content: {e}</p>",
+                "html": '<div class="error-message"><p>This page can\'t be loaded right now. Please try again in a minute.</p></div>',
                 "headers": [],
             }
         ]
@@ -874,6 +1061,7 @@ def chapter_view(
         (s for s in subsections if s["id"] == current_subsection), subsections[0] if subsections else None
     )
 
+    failed = bool(subsections) and subsections[0]["id"] == "error"  # then neither the browser nor chapter-nav.js may keep the page
     context = _get_context_base(preview, request)
     context.update(
         {
@@ -885,14 +1073,17 @@ def chapter_view(
             "subsections": subsections,
             "current_subsection_data": current_subsection_data,
             # Pass data to JavaScript for client-side navigation
-            "chapter_json": _json_for_script({"id": chapter_id, **chapter}),
-            "subsections_json": _json_for_script(subsections),
+            "chapter_json": _chapter_json(chapter_id, chapter),
+            "subsections_json": "" if failed else _json_for_script(subsections),
         }
     )
-    return render(request, "chapter.html", context)
+    response = render(request, "chapter.html", context, status=502 if failed else 200)
+    if failed:
+        response["Cache-Control"] = "no-store"
+    return response
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=300)
 def section_api(request, chapter_id: str, section_id: str, pr: int | None = None):
     """
@@ -944,15 +1135,8 @@ def section_api(request, chapter_id: str, section_id: str, pr: int | None = None
         ]
     except requests.RequestException as e:
         logger.warning("RequestException caught: %s", e)
-        subsections = [
-            {
-                "index": 0,
-                "id": "error",
-                "title": "Error",
-                "html": f"<p>Error loading content: {e}</p>",
-                "headers": [],
-            }
-        ]
+        # chapter-nav.js then says so, and asks again at the next click. Without no-store Chrome keeps even a 502 for its max-age.
+        return JsonResponse({"error": "Couldn't read the page from GitHub"}, status=502, headers={"Cache-Control": "no-store"})
 
     return JsonResponse(
         {
@@ -962,7 +1146,7 @@ def section_api(request, chapter_id: str, section_id: str, pr: int | None = None
     )
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=300)
 def raw_content_api(request, file_path: str):
     """
@@ -990,7 +1174,7 @@ def raw_content_api(request, file_path: str):
     except Http404:
         return HttpResponse("Not found", status=404, content_type="text/plain")
     except requests.RequestException as e:
-        return HttpResponse(f"Error: {e}", status=502, content_type="text/plain")
+        return HttpResponse(f"Error: {e}", status=502, content_type="text/plain", headers={"Cache-Control": "no-store"})
 
 
 def _json_object(body: bytes) -> dict:
@@ -999,34 +1183,6 @@ def _json_object(body: bytes) -> dict:
     if not isinstance(data, dict):
         raise json.JSONDecodeError("Expected a JSON object", "", 0)
     return data
-
-
-@csrf_exempt
-@require_POST
-def token_count_api(request):
-    """
-    API endpoint to count tokens in text using tiktoken.
-    Accepts JSON body with 'text' field.
-    Returns token count.
-    """
-    try:
-        data = _json_object(request.body)
-        text = data.get("text", "")
-
-        if not text:
-            return JsonResponse({"tokens": 0})
-        if not isinstance(text, str):
-            return JsonResponse({"error": "'text' must be a string"}, status=400)
-
-        # Use allowed_special="all" to handle markdown content that may contain
-        # sequences resembling special tokens (e.g., <|endoftext|>)
-        tokens = _tiktoken_encoder.encode(text, allowed_special="all")
-        return JsonResponse({"tokens": len(tokens)})
-
-    except json.JSONDecodeError:
-        return JsonResponse({"error": "Invalid JSON"}, status=400)
-    except Exception as e:
-        return JsonResponse({"error": str(e)}, status=500)
 
 
 # System prompt for the chat assistant
@@ -1046,35 +1202,18 @@ Response style:
 # truth: the model <select> in base.html is rendered from it via
 # pages.context_processors.chat_models, so adding a model here adds it to the
 # dropdown too.
-ALLOWED_CHAT_MODELS = ("gpt-4.1-mini", "gpt-4o-mini")
-DEFAULT_CHAT_MODEL = "gpt-4.1-mini"
+ALLOWED_CHAT_MODELS = ("gpt-6-luna",)
+DEFAULT_CHAT_MODEL = "gpt-6-luna"
 
 
 def _stream_chat_response(messages: list, model: str):
-    """Generator that streams chat responses from OpenAI."""
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        yield "Error: OPENAI_API_KEY environment variable not set"
-        return
-
-    try:
-        client = OpenAI(api_key=api_key)
-
-        stream = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            stream=True,
-        )
-
-        for chunk in stream:
-            if chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
-
-    except Exception as e:
-        yield f"Error: {str(e)}"
+    """Ask OpenAI and return its answer piece by piece. If it refuses (no credit, too long), this raises, before any answer starts."""
+    client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), timeout=25)  # (seconds; the default is 10 minutes)
+    stream = client.chat.completions.create(model=model, messages=messages, stream=True, reasoning_effort="none")
+    return (chunk.choices[0].delta.content for chunk in stream if chunk.choices[0].delta.content)
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=300)
 def static_context_api(request):
     """
@@ -1187,7 +1326,10 @@ def chat_api(request):
 
     except json.JSONDecodeError:
         return JsonResponse({"error": "Invalid JSON"}, status=400)
+    except RequestDataTooBig:
+        return JsonResponse({"error": "That's too much text for one question. Tick fewer days, then send it again."}, status=413)
     except Exception as e:
+        logger.exception("Chat failed")
         return JsonResponse({"error": str(e)}, status=500)
 
 
@@ -1195,13 +1337,10 @@ def chat_api(request):
 # PAPERS DOWNLOAD FEATURE
 # =============================================================================
 
-# Directory for local paper text files (for non-arXiv content like blog posts)
-PAPERS_DIR = Path(__file__).parent / "papers"
-
-# Mapping of section IDs to their associated papers
+# Mapping of section IDs to their associated papers. The reader's browser fetches the files and packs them.
 # Each paper is either:
-#   - {"arxiv": "XXXX.XXXXX"} for arXiv papers (will be fetched as PDF)
-#   - {"local": "filename.txt"} for local text files (blog posts, etc.)
+#   - {"arxiv": "XXXX.XXXXX"} for arXiv papers (the PDF comes straight from arXiv)
+#   - {"local": "filename.txt"} for text files in static/papers (blog posts, etc.)
 SECTION_PAPERS = {
     "01_transformers": [  # 1.1 Transformer from Scratch
         {"arxiv": "1706.03762", "title": "Attention Is All You Need"},
@@ -1209,7 +1348,6 @@ SECTION_PAPERS = {
         {"arxiv": "2203.02155", "title": "Training language models to follow instructions (InstructGPT)"},
     ],
     "02_intro_mech_interp": [  # 1.2 Intro to Mech Interp
-        {"arxiv": "2309.15046", "title": "A Mathematical Framework for Transformer Circuits"},
         {"arxiv": "2209.11895", "title": "In-context Learning and Induction Heads"},
     ],
     "11_probing": [  # 1.3.1 Probing for Deception
@@ -1241,7 +1379,7 @@ SECTION_PAPERS = {
     ],
     "31_brackets": [  # 1.5.1 Balanced Bracket Classifier
         {"arxiv": "2209.10652", "title": "Toy Models of Superposition"},
-        {"arxiv": "2312.06550", "title": "Towards Monosemanticity (arXiv version)"},
+        {"local": "monosemanticity_2023.txt", "title": "Towards Monosemanticity (2023)"},
     ],
     "32_grokking": [  # 1.5.2 Grokking & Modular Arithmetic
         {"local": "grokking_analysis.txt", "title": "A Mechanistic Interpretability Analysis of Grokking"},
@@ -1281,97 +1419,14 @@ SECTION_PAPERS = {
 }
 
 
-def _arxiv_to_pdf_url(arxiv_id: str) -> str:
-    """Convert arXiv ID to PDF download URL."""
-    return f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+def _chapter_json(chapter_id: str, chapter: dict) -> str:
+    """The chapter for the page's scripts, with the files of each section's papers: their names in the ZIP, and where they are."""
 
+    def file(paper: dict) -> dict:
+        name = re.sub(r'[<>:"/\\|?*]', "", paper["title"])[:50]
+        if "arxiv" in paper:
+            return {"name": f"{name} [{paper['arxiv']}].pdf", "url": f"https://arxiv.org/pdf/{paper['arxiv']}"}
+        return {"name": f"{name}.txt", "url": static(f"papers/{paper['local']}")}
 
-def _fetch_arxiv_pdf(arxiv_id: str) -> bytes:
-    """Fetch PDF content from arXiv."""
-    pdf_url = _arxiv_to_pdf_url(arxiv_id)
-    response = requests.get(pdf_url, timeout=60)
-    response.raise_for_status()
-    return response.content
-
-
-def _read_local_paper(filename: str) -> str:
-    """Read a local paper text file."""
-    filepath = PAPERS_DIR / filename
-    if not filepath.exists():
-        raise Http404(f"Paper file not found: {filename}")
-    return filepath.read_text(encoding="utf-8")
-
-
-@csrf_exempt
-@require_POST
-def download_papers_api(request):
-    """
-    API endpoint to download papers for selected sections.
-    Returns a ZIP file containing PDFs (from arXiv) and text files (local).
-
-    Accepts JSON body with:
-    - section_ids: list of section IDs to get papers for
-    """
-    try:
-        data = _json_object(request.body)
-        section_ids = data.get("section_ids", [])
-
-        if not section_ids:
-            return JsonResponse({"error": "No sections provided"}, status=400)
-        if not isinstance(section_ids, list) or not all(isinstance(s, str) for s in section_ids):
-            return JsonResponse({"error": "'section_ids' must be a list of strings"}, status=400)
-
-        # Collect unique papers across all sections
-        papers_to_fetch = {}  # Use dict to deduplicate by arxiv ID or filename
-
-        for section_id in section_ids:
-            papers = SECTION_PAPERS.get(section_id, [])
-            for paper in papers:
-                if "arxiv" in paper:
-                    key = f"arxiv:{paper['arxiv']}"
-                    papers_to_fetch[key] = paper
-                elif "local" in paper:
-                    key = f"local:{paper['local']}"
-                    papers_to_fetch[key] = paper
-
-        if not papers_to_fetch:
-            return JsonResponse({"error": "No papers found for selected sections"}, status=404)
-
-        # Create ZIP file in memory
-        zip_buffer = io.BytesIO()
-
-        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-            for key, paper in papers_to_fetch.items():
-                title = paper.get("title", "Unknown")
-                # Sanitize title for filename
-                safe_title = re.sub(r'[<>:"/\\|?*]', "", title)[:50]
-
-                try:
-                    if "arxiv" in paper:
-                        # Fetch PDF from arXiv
-                        arxiv_id = paper["arxiv"]
-                        pdf_content = _fetch_arxiv_pdf(arxiv_id)
-                        filename = f"{safe_title} [{arxiv_id}].pdf"
-                        zip_file.writestr(filename, pdf_content)
-                    elif "local" in paper:
-                        # Read local text file
-                        local_filename = paper["local"]
-                        text_content = _read_local_paper(local_filename)
-                        filename = f"{safe_title}.txt"
-                        zip_file.writestr(filename, text_content.encode("utf-8"))
-                except Exception as e:
-                    # Log error but continue with other papers
-                    logger.warning("Error fetching paper %s: %s", key, e)
-                    continue
-
-        zip_buffer.seek(0)
-
-        # Return ZIP file
-        response = HttpResponse(zip_buffer.getvalue(), content_type="application/zip")
-        response["Content-Disposition"] = 'attachment; filename="arena_papers.zip"'
-        return response
-
-    except json.JSONDecodeError:
-        return JsonResponse({"error": "Invalid JSON"}, status=400)
-    except Exception as e:
-        return JsonResponse({"error": str(e)}, status=500)
+    sections = [{**section, "papers": [file(paper) for paper in SECTION_PAPERS.get(section["id"], [])]} for section in chapter["sections"]]
+    return _json_for_script({"id": chapter_id, **chapter, "sections": sections})

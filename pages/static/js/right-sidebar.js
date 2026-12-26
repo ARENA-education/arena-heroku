@@ -38,13 +38,14 @@
     // Chat history
     let chatHistory = [];
     let isStreaming = false;
+    let chatRequest = null; // aborted by "Clear chat history"
     let loadingInterval = null;
 
     /**
      * Remove solution blocks from markdown content
      */
     function removeSolutions(content) {
-        const pattern = /<details>\s*<summary>[^<]*[Ss]olution[^<]*<\/summary>[\s\S]*?<\/details>/g;
+        const pattern = /<details>\s*<summary>.*?[Ss]olution.*?<\/summary>[\s\S]*?<\/details>/g;
         return content.replace(pattern, '');
     }
 
@@ -114,14 +115,13 @@
             messageEl.textContent = msg.content;
             chatMessages.appendChild(messageEl);
         }
-
-        chatMessages.scrollTop = chatMessages.scrollHeight;
     }
 
     /**
      * Clear chat history
      */
     function clearChatHistory() {
+        chatRequest?.abort();
         chatHistory = [];
         const key = getChatStorageKey();
         if (key) {
@@ -174,14 +174,6 @@
             rightSidebar.style.width = savedWidth + 'px';
             document.documentElement.style.setProperty('--right-sidebar-width', savedWidth + 'px');
         }
-
-        // Stay collapsed across pages until expanded again. `resizing` turns
-        // the slide transition off, so the page does not load with it animating.
-        if (localStorage.getItem('rightSidebarCollapsed') === 'true') {
-            rightSidebar.classList.add('resizing');
-            collapseRightSidebar();
-            requestAnimationFrame(() => requestAnimationFrame(() => rightSidebar.classList.remove('resizing')));
-        }
     }
 
     /**
@@ -209,7 +201,7 @@
             if (savedWidth) {
                 rightSidebar.style.width = savedWidth + 'px';
             } else {
-                rightSidebar.style.width = '300px';
+                rightSidebar.style.width = '18.75rem';
             }
             document.documentElement.style.setProperty('--right-sidebar-width', rightSidebar.style.width);
         });
@@ -328,11 +320,11 @@
                 currentSectionId = parts[1];
             }
 
+            // The choice "Paper(s)" is only for chapters that have some
+            if (!currentChapter.sections.some(section => section.papers.length)) document.querySelector('input[name="download-format"][value="papers"]').closest('label').remove();
+
             // Populate section checkboxes
             populateSectionCheckboxes();
-
-            // Start preloading files in background
-            preloadFiles();
 
             // Load chat history for this chapter
             loadChatHistory();
@@ -394,20 +386,19 @@
     }
 
     /**
-     * Preload files for all sections in background
+     * Load the ticked sections' files, for the token count
      */
     async function preloadFiles() {
         if (!currentChapter) return;
 
         for (const section of currentChapter.sections) {
-            // Skip group overview sections (they use local content, not GitHub files)
-            if (section.is_group) continue;
+            if (!getSelectedSections().includes(section.id)) continue;
 
             // Skip if already cached
             if (fileCache[section.id]) continue;
 
             fileCache[section.id] = {
-                python: { content: null, tokens: null },
+                python: { content: null, tokens: section.python_path ? null : 0 },
                 markdown: { content: null, tokens: null },
                 markdown_no_solutions: { content: null, tokens: null }
             };
@@ -429,8 +420,11 @@
         }
     }
 
+    // 3-4% off the tokenizer's count for a typical file of the course, 18% at most
+    const estimateTokens = text => Math.round(text.length / 4);
+
     /**
-     * Fetch a file and cache its content, then get token count from API
+     * Fetch a file and cache its content and token estimate
      */
     async function fetchAndCache(sectionId, type, filePath) {
         try {
@@ -453,47 +447,12 @@
                 };
             }
 
-            fileCache[sectionId][type].content = content;
+            fileCache[sectionId][type] = { content, tokens: estimateTokens(content) };
 
-            // Get token count from API
-            try {
-                const tokenResponse = await fetch('/api/token-count/', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({ text: content })
-                });
-
-                if (tokenResponse.ok) {
-                    const tokenData = await tokenResponse.json();
-                    fileCache[sectionId][type].tokens = tokenData.tokens;
-                }
-            } catch (tokenError) {
-                console.warn('Token count API failed, will show loading...', tokenError);
-            }
-
-            // For markdown, also compute and cache the no-solutions version
+            // For markdown, also cache the no-solutions version
             if (type === 'markdown') {
-                const noSolutionsContent = removeSolutions(content);
-                fileCache[sectionId].markdown_no_solutions.content = noSolutionsContent;
-
-                try {
-                    const noSolnResponse = await fetch('/api/token-count/', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                        },
-                        body: JSON.stringify({ text: noSolutionsContent })
-                    });
-
-                    if (noSolnResponse.ok) {
-                        const noSolnData = await noSolnResponse.json();
-                        fileCache[sectionId].markdown_no_solutions.tokens = noSolnData.tokens;
-                    }
-                } catch (tokenError) {
-                    console.warn('Token count API failed for no-solutions version', tokenError);
-                }
+                const noSolutions = removeSolutions(content);
+                fileCache[sectionId].markdown_no_solutions = { content: noSolutions, tokens: estimateTokens(noSolutions) };
             }
 
             // Update token estimate after caching
@@ -547,6 +506,7 @@
 
             if (!allLoaded) {
                 downloadBtnTokens.textContent = '(loading...)';
+                preloadFiles();
                 return;
             }
 
@@ -597,7 +557,7 @@
                 const btnText = downloadBtn.querySelector('.download-btn-text');
                 if (btnText) btnText.textContent = 'Downloading...';
 
-                // Handle papers download separately (uses backend API)
+                // The papers come as a ZIP, everything else as one text
                 if (format === 'papers') {
                     await downloadPapers(selectedSections);
                 } else {
@@ -609,7 +569,7 @@
 
             } catch (e) {
                 console.error('Download failed:', e);
-                alert('Failed to download content. Please try again.');
+                alert(`Failed to download content: ${e.message}`);
             } finally {
                 downloadBtn.disabled = false;
                 const btnText = downloadBtn.querySelector('.download-btn-text');
@@ -660,7 +620,7 @@
 
             } catch (e) {
                 console.error('Copy failed:', e);
-                alert('Failed to copy content. Please try again.');
+                alert(`Failed to copy content: ${e.message}`);
             } finally {
                 copyContextBtn.disabled = false;
             }
@@ -668,33 +628,53 @@
     }
 
     /**
-     * Download papers for selected sections via backend API
+     * Download the selected sections' papers as one ZIP. The browser fetches them itself: the PDFs from arXiv, the texts from this site
      */
     async function downloadPapers(selectedSectionIds) {
-        const response = await fetch('/api/download-papers/', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ section_ids: selectedSectionIds })
-        });
-
-        if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
-            throw new Error(errorData.error || `Failed to download papers: ${response.status}`);
+        const papers = new Map(); // address -> name, because sections share papers
+        for (const section of currentChapter.sections) {
+            if (selectedSectionIds.includes(section.id)) section.papers.forEach(paper => papers.set(paper.url, paper.name));
         }
+        if (!papers.size) throw new Error('there are no papers for the selected sections');
 
-        // Get the ZIP file as a blob and trigger download
-        const blob = await response.blob();
-        const url = URL.createObjectURL(blob);
+        const files = [];
+        for (const [url, name] of papers) {
+            try {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                files.push({ name, data: new Uint8Array(await response.arrayBuffer()) });
+            } catch (e) {
+                console.warn(`Could not fetch ${url}:`, e);
+                files.push({ name: `NOT INCLUDED - ${name.replace(/\.\w+$/, '')}.txt`, data: new TextEncoder().encode(`This paper could not be fetched just now: ${url}\n`) });
+            }
+        }
+        saveFile(makeZip(files), `arena_${currentChapter.id}_papers.zip`);
+    }
 
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'arena_papers.zip';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+    /**
+     * Pack files [{ name, data: Uint8Array }] into a ZIP, uncompressed (PDFs don't get smaller)
+     */
+    function makeZip(files) {
+        const crcTable = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n; });
+        const crc32 = data => { let crc = ~0; for (const byte of data) crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8); return ~crc >>> 0; };
+        const parts = [], directory = [];
+        let offset = 0;
+        for (const { name, data } of files) {
+            const encodedName = new TextEncoder().encode(name);
+            // These 26 bytes stand before the file, and again in the directory at the end: version, UTF-8 name, no compression, 1 January 1980
+            const info = new DataView(new ArrayBuffer(26));
+            [[0, 20], [2, 0x0800], [8, 0x21], [22, encodedName.length]].forEach(([at, value]) => info.setUint16(at, value, true));
+            [[10, crc32(data)], [14, data.length], [18, data.length]].forEach(([at, value]) => info.setUint32(at, value, true));
+            const position = new DataView(new ArrayBuffer(14)); // ten bytes of attributes that stay 0, then where the file starts
+            position.setUint32(10, offset, true);
+            parts.push(new Uint8Array([0x50, 0x4b, 3, 4]), info, encodedName, data);
+            directory.push(new Uint8Array([0x50, 0x4b, 1, 2, 20, 0]), info, position, encodedName);
+            offset += 30 + encodedName.length + data.length;
+        }
+        const end = new DataView(new ArrayBuffer(22));
+        [[8, files.length], [10, files.length]].forEach(([at, value]) => end.setUint16(at, value, true));
+        [[0, 0x06054b50], [12, directory.reduce((size, part) => size + part.byteLength, 0)], [16, offset]].forEach(([at, value]) => end.setUint32(at, value, true));
+        return new Blob([...parts, ...directory, end], { type: 'application/zip' });
     }
 
     /**
@@ -778,30 +758,9 @@
                 text = cached.content;
             } else {
                 // Fetch if not cached
-                try {
-                    const url = CONTENT_BASE + filePath;
-                    const response = await fetch(url);
-
-                    if (!response.ok) {
-                        console.warn(`Failed to fetch ${filePath}: ${response.status}`);
-                        continue;
-                    }
-
-                    text = await response.text();
-
-                    // Cache for future use
-                    if (!fileCache[sectionId]) {
-                        fileCache[sectionId] = {
-                            python: { content: null, tokens: null },
-                            markdown: { content: null, tokens: null }
-                        };
-                    }
-                    fileCache[sectionId][cacheFormat].content = text;
-
-                } catch (e) {
-                    console.warn(`Error fetching ${filePath}:`, e);
-                    continue;
-                }
+                const response = await fetch(CONTENT_BASE + filePath).catch(() => null);
+                if (!response?.ok) throw new Error(`could not fetch "${section.title}". Please try again.`);
+                text = await response.text();
             }
 
             // Remove solutions if needed
@@ -813,9 +772,7 @@
             fileContents.push({ path: filePath, content: text });
         }
 
-        if (fileContents.length === 0) {
-            return null;
-        }
+        if (fileContents.length === 0) throw new Error('the selected section has no Python file.');
 
         // Build the formatted output
         const fileType = isPython ? 'Python' : 'Markdown';
@@ -869,7 +826,13 @@ ${file.content}
             filename = `arena_${selectedSectionIds.length}_sections.${ext}`;
         }
 
-        const blob = new Blob([content], { type: 'text/plain' });
+        saveFile(new Blob([content], { type: 'text/plain' }), filename);
+    }
+
+    /**
+     * Let the browser save a file
+     */
+    function saveFile(blob, filename) {
         const url = URL.createObjectURL(blob);
 
         const a = document.createElement('a');
@@ -958,6 +921,8 @@ ${file.content}
         const message = chatInput.value.trim();
         if (!message) return;
 
+        loadChatHistory(); // another tab of this chapter may have added to the saved conversation
+
         // Remove placeholder if present
         const placeholder = chatMessages.querySelector('.chat-placeholder');
         if (placeholder) {
@@ -977,17 +942,24 @@ ${file.content}
         chatInput.value = '';
         chatInput.style.height = 'auto';
 
-        // Scroll to bottom
-        chatMessages.scrollTop = chatMessages.scrollHeight;
-
         // Create assistant message element for streaming
         const assistantMessageEl = document.createElement('div');
         assistantMessageEl.className = 'chat-message assistant';
         assistantMessageEl.textContent = '';
         chatMessages.appendChild(assistantMessageEl);
 
+        // Keep it in view as it grows, unless the reader scrolls up
+        let scrolledTo = 0;
+        new ResizeObserver(() => {
+            if (rightSidebar.scrollTop < scrolledTo) return;
+            assistantMessageEl.scrollIntoView({ block: 'nearest' });
+            scrolledTo = rightSidebar.scrollTop;
+        }).observe(assistantMessageEl);
+
         // Show loading indicator
         isStreaming = true;
+        chatRequest = new AbortController();
+        let fullResponse = '';
         let dots = 0;
         loadingInterval = setInterval(() => {
             dots = (dots + 1) % 4;
@@ -1016,6 +988,7 @@ ${file.content}
             // Call chat API
             const response = await fetch('/api/chat/', {
                 method: 'POST',
+                signal: chatRequest.signal,
                 headers: {
                     'Content-Type': 'application/json',
                 },
@@ -1038,7 +1011,6 @@ ${file.content}
             // Handle streaming response
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
-            let fullResponse = '';
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -1047,7 +1019,6 @@ ${file.content}
                 const chunk = decoder.decode(value, { stream: true });
                 fullResponse += chunk;
                 assistantMessageEl.textContent = fullResponse;
-                chatMessages.scrollTop = chatMessages.scrollHeight;
             }
 
             // Save assistant response to history
@@ -1063,9 +1034,18 @@ ${file.content}
                 loadingInterval = null;
             }
 
+            if (error.name === 'AbortError') return;
+
             // Show error message
             assistantMessageEl.className = 'chat-message assistant error';
-            assistantMessageEl.textContent = `Error: ${error.message}`;
+            assistantMessageEl.textContent = `${fullResponse}\n\nError: ${error.message}`.trim();
+            if (fullResponse) {
+                chatHistory.push({ role: 'assistant', content: fullResponse });
+            } else {
+                chatHistory.pop(); // no answer: take the question back, so that it can be sent again
+                chatInput.value ||= message;
+            }
+            saveChatHistory();
         } finally {
             isStreaming = false;
         }
@@ -1127,8 +1107,10 @@ ${file.content}
                 const pre = block.querySelector('pre');
                 if (!pre) return;
 
-                // Get text content (strips HTML tags from syntax highlighting)
-                const code = pre.textContent;
+                // Get text content (strips HTML tags from syntax highlighting, and what a preview's one-column diff struck out)
+                const shown = pre.cloneNode(true);
+                shown.querySelectorAll('.diff-gone').forEach(e => e.remove());
+                const code = shown.textContent;
 
                 try {
                     await navigator.clipboard.writeText(code);

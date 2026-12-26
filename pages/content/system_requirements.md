@@ -1,6 +1,6 @@
 # System Requirements
 
-What each day needs: GPU, runtime, which Colab runtime it needs, downloads, RAM, API keys and API spend. Click a row for the details, which also appear at the start of each day. Runtimes leave out downloads and API calls; GPU times measured on a 16 GB RTX A4000 (FP32 19.2 TFLOPs, BF16 77 TFLOPs).
+What each day needs: earlier days, GPU, runtime, which Colab runtime it needs, downloads, RAM, API keys and API spend. Click a row for the details, which also appear at the start of each day. Runtimes leave out downloads and API calls; GPU times measured on a 16 GB RTX A4000 (FP32 19.2 TFLOPs, BF16 77 TFLOPs).
 
 **We recommend for most days renting something comparable to the A4000**.
 Any modern-ish gaming GPU you have locally (3000/4000/5000 series) will probably also suffice, but you might find it tight on memory constrained days.
@@ -10,7 +10,8 @@ See [here](https://slop.sus.cat/infrastructure/gpu-availability/#) to get a glan
 
 **Colab Pro (L4):** an L4 GPU with 24 GB of GPU memory (22.5 GiB as Colab reports it), about 53 GB of RAM and about 235 GB of disk. FP32 30.3 TFLOPs, BF16 121 TFLOPs.
 
-- **GPU:**
+- **📚 Do first:** the earlier days that this one builds on. In brackets: days that help, but that you can skip. Click the row to see what for.
+- **GPU:** peak VRAM; in brackets, with `LOW_GPU_MEM` (switches itself on for smaller cards). `*`: one section needs more than that; click the row to see which.
     - <span class="sysreq-swatch sysreq-l0">not needed</span> : The material doesn't use a GPU (e.g. an API heavy day), or the model is small enough that training it on CPU suffices.
     - <span class="sysreq-swatch sysreq-l1">optional</span> : The day runs faster on a GPU, but if you don't mind things running a bit slower or feedback loops being more sluggish, you can make do with CPU.
     - <span class="sysreq-swatch sysreq-l2">recommended</span> : *Technically* one could complete this day on CPU, but it would be frustrating, and you might be waiting hours for training runs to complete or skip some sections.

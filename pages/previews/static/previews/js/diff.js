@@ -20,7 +20,8 @@
  *      paragraphs, headings, list items, display equations, code blocks,
  *      tables — by descending through containers (div, details, ul...) until
  *      an element has no block children. A display equation is keyed by its
- *      TeX source, everything else by its normalised text.
+ *      TeX source, everything else by its normalised text and where its links,
+ *      pictures and embedded plots point.
  *   3. Sequence-diff the two block lists (common prefix/suffix stripped, then
  *      LCS). Unmatched blocks are removed (red, left) or added (green, right);
  *      a removed+added pair that share enough words is a MODIFIED pair, and
@@ -168,7 +169,7 @@
   }
   function leaves(el, out) {
     for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
-      if (c.classList.contains("diff-spacer")) continue;
+      if (c.matches(".diff-spacer, .code-copy-button")) continue;  // chrome, not content
       if (isAtomic(c) || !hasBlockChildren(c)) out.push(c);
       else { wrapInlineRuns(c); leaves(c, out); }
     }
@@ -181,7 +182,17 @@
   }
   function blockKey(el) {
     if (el.classList.contains("katex-display")) return "M" + tex(el);
-    return el.tagName + ":" + (el.textContent || "").replace(/\s+/g, " ").trim();
+    return el.tagName + ":" + (el.textContent || "").replace(/\s+/g, " ").trim() + targets(el);
+  }
+  // Where its links, pictures and embedded plots point: elsewhere is a change, though the text is the same. (Not
+  // Colab links, which the preview rewrites, nor #links, which build() renames in main's copy; and a link to a page
+  // of the course is the same link in the preview and on the site.)
+  function targets(el) {
+    return [el].concat(Array.prototype.slice.call(el.querySelectorAll("[src], [href]"))).map(function (e) {
+      var to = (e.getAttribute("src") || e.getAttribute("href") || "")
+        .replace(/^(https:\/\/learn\.arena\.education|\/pr-preview\/pr-\d+)(?=\/chapter)/, "");
+      return /^(#|https:\/\/colab\.)/.test(to) ? "" : " " + to;
+    }).join("");
   }
 
   // ------------------------------------------------------------ sequence diff
@@ -270,17 +281,18 @@
   // ------------------------------------------------------------ word diff
   function tokens(el) {
     var out = [];
-    (function walk(n) {
+    (function walk(n, to) {
       if (n.nodeType === 3) {
         var re = /\s+|\S+/g, m, t = n.nodeValue;
         while ((m = re.exec(t))) {
-          out.push({ node: n, start: m.index, end: m.index + m[0].length, key: /^\s+$/.test(m[0]) ? " " : m[0] });
+          out.push({ node: n, start: m.index, end: m.index + m[0].length, key: /^\s+$/.test(m[0]) ? " " : m[0] + to });
         }
       } else if (n.nodeType === 1) {
         if (n.classList.contains("katex")) { out.push({ el: n, key: "M" + tex(n) }); return; }
-        for (var c = n.firstChild; c; c = c.nextSibling) walk(c);
+        if (n.tagName === "A") to = targets(n);  // (a link that goes elsewhere is another word)
+        for (var c = n.firstChild; c; c = c.nextSibling) walk(c, to);
       }
-    })(el);
+    })(el, "");
     return out;
   }
   function applyMarks(toks, idxs, cls) {
@@ -334,17 +346,18 @@
     // only true-up margins around a spacer stay invisible.
     s.classList.toggle("diff-gap", h >= 20);
   }
-  function visible(r) { return r.width > 0 || r.height > 0; }
   // One pass: measure every matched pair (no DOM writes), then pad whichever
   // side of each pair sits higher. Column shifts accumulate downwards, so the
   // predicted position of a pair is its measured top plus the padding already
   // added above it in its column.
   function settle(pairs, rootL, rootR) {
-    var rects = pairs.map(function (p) { return [p[0].getBoundingClientRect(), p[1].getBoundingClientRect()]; });
-    var accL = 0, accR = 0, moved = 0;
+    // (not what is folded, or in a closed <details>, which has a size all the same)
+    var rects = pairs.map(function (p) { return p[0].checkVisibility() && p[1].checkVisibility() && [p[0].getBoundingClientRect(), p[1].getBoundingClientRect()]; });
+    // (from the top of each column: with "sync scroll" off they are scrolled apart)
+    var accL = -rootL.getBoundingClientRect().top, accR = -rootR.getBoundingClientRect().top, moved = 0;
     pairs.forEach(function (p, k) {
+      if (!rects[k]) return;
       var ra = rects[k][0], rb = rects[k][1];
-      if (!visible(ra) || !visible(rb)) return;
       var d = (ra.top + accL) - (rb.top + accR);
       if (Math.abs(d) < 0.5) return;
       if (d > 0) { pad(p[1], rootR, d); accR += d; } else { pad(p[0], rootL, -d); accL += -d; }
@@ -666,6 +679,8 @@
     fill(article, prHtml);
 
     var prOnly = !toggle.checked;
+    // (until you choose: one column where two would be a few words wide each, as on a phone)
+    if (oneBox && load(ONE_KEY) === null) oneBox.checked = contentArea.clientWidth < 600;
     var oneColumn = !prOnly && !!(oneBox && oneBox.checked);
     view = document.createElement("div");
     view.className = "diff-view";
@@ -698,28 +713,28 @@
     });
     if (oneColumn) unify(ops, A, B, base, article, olds);
     var built = view;
-    var align = function (reset) {
+    var align = function () {
       if (view !== built || prOnly || oneColumn) return;
-      // Spacers only ever grow, so after a fold is toggled they are re-derived
-      // from a clean slate rather than left over-padded around it.
-      if (reset) Array.prototype.forEach.call(view.querySelectorAll(".diff-spacer"), function (s) { s.remove(); });
+      // Spacers only ever grow, so they are re-derived from a clean slate each time.
+      Array.prototype.forEach.call(view.querySelectorAll(".diff-spacer"), function (s) { s.remove(); });
       // settle() accumulates shifts down the column, so the pairs must be in
       // column order — the folds were appended after the matched pairs.
       pairs.sort(function (x, y) { return x[0].getBoundingClientRect().top - y[0].getBoundingClientRect().top; });
-      settle(pairs, base, article);
-      settle(pairs, base, article); // margins that stopped collapsing around new spacers
+      // (again while margins stop collapsing around new spacers)
+      for (var n = 0; n < 6 && settle(pairs, base, article); n++);
     };
     var hidden = hideBox && hideBox.checked
-      ? foldUnchanged(ops, A, B, pairs, function () { align(true); }, base, article)
+      ? foldUnchanged(ops, A, B, pairs, align, base, article)
       : 0;
     say((removed + added + modified
       ? "−" + removed + " +" + added + " ~" + modified + " blocks"
       : "no differences in this subsection") + (hidden ? " · " + hidden + " unchanged hidden" : ""));
 
-    var alignGrow = function () { align(false); };
-    (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(alignGrow);
-    // Images and lazy layout can land later; one more pass a moment on.
-    setTimeout(alignGrow, 1500);
+    // Now, and again whenever a column's height changes: fonts, images, diagrams, a dropdown, the window's width.
+    align();
+    var soon, watch = new ResizeObserver(function () { clearTimeout(soon); soon = setTimeout(align, 100); });
+    watch.observe(base);
+    watch.observe(article);
   }
 
   // Put the article back where it was, rendered afresh. If chapter-nav has
@@ -776,6 +791,15 @@
 
   // Client-side navigation rendered a new subsection.
   document.addEventListener("arena:content-rendered", refresh);
+
+  // A link of the table of contents to a heading that is folded away: open its fold, and go there at once
+  // (levelling the columns again stops a smooth scroll in Safari)
+  document.addEventListener("click", function (ev) {
+    var link = ev.target.closest(".toc-link"), to = link && document.getElementById(link.getAttribute("href").slice(1));
+    var at = to && to.closest(".diff-hidden");
+    while (at && !at.classList.contains("diff-fold")) at = at.previousElementSibling;
+    if (at) { at.click(); to.scrollIntoView({ behavior: "instant" }); }
+  }, true);
 
   if (syncBox) {
     var applySync = function () {

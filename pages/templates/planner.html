@@ -309,6 +309,7 @@
 
     .compressed-table {
         width: 100%;
+        min-width: 620px;
         border-collapse: collapse;
         border: 1px solid var(--color-border);
         border-radius: var(--radius-lg);
@@ -581,7 +582,7 @@
         display: flex;
         align-items: center;
         gap: var(--spacing-sm);
-        padding: var(--spacing-sm) var(--spacing-md);
+        padding: var(--spacing-sm) 32px var(--spacing-sm) var(--spacing-md); /* keeps the arrow clear of the X button */
         background: var(--color-bg-secondary);
         border: 1px solid var(--color-border);
         border-radius: var(--radius-md);
@@ -634,10 +635,9 @@
         padding-top: var(--spacing-xs);
     }
 
-    /* Collapsed: opaque cards stacked, each peeking slightly behind the one above */
+    /* Collapsed: opaque cards stacked, each lying on the end of the one above */
     .pick-group[data-expanded="false"] .pick-option:not(:first-child) {
-        margin-top: -48px;
-        pointer-events: none;
+        margin-top: -40px;
     }
 
     /* Expanded: cards spread out */
@@ -982,10 +982,16 @@
         z-index: 10;
     }
 
+    .cell-remove-btn:focus-visible,
     .day-card:hover .cell-remove-btn,
     .compressed-cell:hover .cell-remove-btn,
     .pick-group:hover > .cell-remove-btn {
         opacity: 1;
+    }
+
+    /* A touch screen has no hover: show the button there, or a tap on the picture hits it unseen */
+    @media (hover: none), (pointer: coarse) {
+        .cell-remove-btn { opacity: 1; }
     }
 
     .cell-remove-btn:hover {
@@ -1036,6 +1042,7 @@
         background: var(--color-surface);
         border: 1px solid var(--color-border);
         border-radius: var(--radius-md);
+        font: inherit;
         font-size: 0.8125rem;
         color: var(--color-text-secondary);
         cursor: pointer;
@@ -1166,7 +1173,7 @@
     }
 
     /* ===== Responsive ===== */
-    @media (max-width: 768px) {
+    @media (max-width: 48em) {
         .planner-container {
             padding: var(--spacing-lg) var(--spacing-md);
         }
@@ -1210,7 +1217,7 @@
             <h4>Study modes</h4>
             <p><strong>Full-time</strong> assumes ~8 hours/day across a 5-day week. Choose how many weeks you have (2&ndash;5) and the planner fits the material accordingly, folding or dropping chapters as needed. <strong>Part-time</strong> lets you set your own hours per week and which days you study. The planner works out how many sessions each section needs and spreads them across your chosen days.</p>
             <h4>Customising your plan</h4>
-            <p>Use the chapter toggles to include or exclude Chapter 0, the Capstone project, or entire chapters (Interp, RL, Evals). You can also remove individual sections by hovering over them in the schedule and clicking the <code>&times;</code> button &mdash; removed sections appear in a list at the bottom of the page where you can restore them. Some days are labelled "Pick any from &hellip;" and offer a choice between several exercises with no hidden dependencies, so just pick whatever interests you.</p>
+            <p>Use the checkboxes to include or exclude Chapter 0 and the Capstone project. With only 2 or 3 weeks full-time, the planner may also ask which chapters to drop. You can also remove individual sections with the <code>&times;</code> in their corner &mdash; removed sections appear in a list at the bottom of the page where you can restore them. Some days are labelled "Pick any from &hellip;" and offer a choice between several exercises with no hidden dependencies, so just pick whatever interests you.</p>
             <h4>Sharing &amp; bookmarking</h4>
             <p>Every setting you change is automatically saved in the page URL. Copy it from your browser's address bar to share your exact plan with someone else, or bookmark it to come back later.</p>
             <h4>Tips</h4>
@@ -1673,6 +1680,7 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
             state.removedSections.forEach(function(s) { removedSet[s] = true; });
             sessions = sessions.filter(function(sess) {
                 if (sess.type === 'fixed' && removedSet[sess.section]) return false;
+                if (sess.type === 'pick' && removedSet[sess.options.join('|')]) return false;
                 if (sess.type === 'fixed_double') {
                     // Remove if all sub-sections are removed
                     var allRemoved = true;
@@ -1972,17 +1980,13 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
         var stats = result.stats;
         var parts = [];
 
-        // Count included sections
+        // Count the sections in the plan (removed ones aren't in it)
         var totalSections = 0;
-        var chapterOrder = [];
-        if (state.includeCh0) chapterOrder.push('ch0');
-        if (!state.droppedChapters.has('interp')) chapterOrder.push('ch1');
-        if (!state.droppedChapters.has('rl')) chapterOrder.push('ch2');
-        if (!state.droppedChapters.has('evals')) chapterOrder.push('ch3');
-        chapterOrder.push('ch4');
-        for (var i = 0; i < chapterOrder.length; i++) {
-            totalSections += PT_CHAPTER_TEMPLATES[chapterOrder[i]].days.length;
-        }
+        result.weeks.forEach(function(week) {
+            week.sessions.forEach(function(sess) {
+                if (!sess.continued && sess.type !== 'capstone') totalSections++;
+            });
+        });
         var totalHours = totalSections * HOURS_PER_SECTION;
 
         parts.push('The selected ARENA material has ' + totalSections + ' sections (~' + totalHours + ' hours of content).');
@@ -2005,7 +2009,7 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
         }
 
         if (state.includeCapstone) {
-            parts.push('The final week is reserved for your capstone project.');
+            parts.push('The last ' + (stats.sessionsPerWeek === 1 ? 'session is' : stats.sessionsPerWeek + ' sessions are') + ' reserved for your capstone project.');
         }
 
         var mainText = parts.join(' ');
@@ -2080,6 +2084,7 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
                 if (week.isCapstone) return week;
                 var filteredDays = week.days.filter(function(day) {
                     if (day.type === 'fixed' && removedSet[day.section]) return false;
+                    if (day.type === 'pick' && removedSet[day.options.join('|')]) return false;
                     if (day.type === 'fixed_double') {
                         var allRemoved = true;
                         day.sections.forEach(function(s) { if (!removedSet[s]) allRemoved = false; });
@@ -2200,7 +2205,7 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
                         } else if (day.type === 'fixed_double' && day.sections) {
                             td.appendChild(createRemoveBtn(day.sections[0]));
                         } else if (day.type === 'pick' && day.options) {
-                            td.appendChild(createRemoveBtnMulti(day.options));
+                            td.appendChild(createRemoveBtn(day.options.join('|')));
                         }
                     }
                     tr.appendChild(td);
@@ -2462,7 +2467,7 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
                 break;
             case 'pick':
                 var pickGroup = renderPickGroup(day.options, day.groupLabel);
-                pickGroup.appendChild(createRemoveBtnMulti(day.options));
+                pickGroup.appendChild(createRemoveBtn(day.options.join('|')));
                 content.appendChild(pickGroup);
                 break;
             case 'bonus':
@@ -2567,15 +2572,13 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
         var fanInner = document.createElement('div');
         fanInner.className = 'pick-fan-inner';
 
-        var totalOpts = uniqueOptions.length;
-        uniqueOptions.forEach(function(sectionNum, idx) {
+        uniqueOptions.forEach(function(sectionNum) {
             var sec = SECTION_INDEX[sectionNum];
             if (!sec) return;
 
             var optEl = document.createElement('a');
             optEl.className = 'pick-option';
             optEl.style.position = 'relative';
-            optEl.style.zIndex = totalOpts - idx;
             optEl.href = '/' + sec.chapterId + '/' + sec.id + '/';
 
             var imgHtml = sec.header_image
@@ -2706,7 +2709,7 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
                         pickBadge.textContent = "cont'd";
                         pickEl.appendChild(pickBadge);
                     }
-                    pickEl.appendChild(createRemoveBtnMulti(sess.options));
+                    pickEl.appendChild(createRemoveBtn(sess.options.join('|')));
                     content.appendChild(pickEl);
                 } else if (sess.type === 'bonus') {
                     var bonusCard = document.createElement('div');
@@ -2798,7 +2801,7 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
                             pickCell.appendChild(ptBadge);
                         }
                         td.appendChild(pickCell);
-                        td.appendChild(createRemoveBtnMulti(sess.options));
+                        td.appendChild(createRemoveBtn(sess.options.join('|')));
                     } else if (sess.type === 'bonus') {
                         td.innerHTML = '<div class="compressed-cell-bonus">' + escapeHtml(sess.label) + '</div>';
                     }
@@ -2836,11 +2839,11 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
 
         state.removedSections.forEach(function(sectionNum) {
             var sec = SECTION_INDEX[sectionNum];
-            var item = document.createElement('div');
+            var item = document.createElement('button');
             item.className = 'reject-pile-item';
             item.innerHTML = '<span class="reject-pile-item-plus">+</span>' +
-                '<span class="reject-pile-item-num">' + escapeHtml(sectionNum) + '</span>' +
-                '<span>' + escapeHtml(sec ? sec.title : sectionNum) + '</span>';
+                '<span class="reject-pile-item-num">' + escapeHtml(sectionNum.split('|').join(', ')) + '</span>' +
+                '<span>' + escapeHtml(sec ? sec.title : 'Pick one') + '</span>';
             item.addEventListener('click', function() {
                 restoreSection(sectionNum);
             });
@@ -2848,7 +2851,7 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
         });
     }
 
-    // Creates an X button for removing a section from the plan
+    // Creates an X button for removing a day from the plan: a section, or the options of a pick day (joined by |)
     function createRemoveBtn(sectionNum) {
         var btn = document.createElement('button');
         btn.className = 'cell-remove-btn';
@@ -2858,25 +2861,6 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
             e.preventDefault();
             e.stopPropagation();
             removeSection(sectionNum);
-        });
-        return btn;
-    }
-
-    // Creates an X button that removes multiple sections at once (for pick slots)
-    function createRemoveBtnMulti(sectionNums) {
-        var btn = document.createElement('button');
-        btn.className = 'cell-remove-btn';
-        btn.innerHTML = '&times;';
-        btn.title = 'Remove from plan';
-        btn.addEventListener('click', function(e) {
-            e.preventDefault();
-            e.stopPropagation();
-            sectionNums.forEach(function(num) {
-                if (state.removedSections.indexOf(num) === -1) {
-                    state.removedSections.push(num);
-                }
-            });
-            updateUI();
         });
         return btn;
     }
@@ -3004,7 +2988,7 @@ const CHAPTERS_DATA = {{ chapters_json|safe }};
         // Removed sections
         if (params.has('removed')) {
             state.removedSections = params.get('removed').split(',').filter(function(s) {
-                return s && SECTION_INDEX[s];
+                return s && SECTION_INDEX[s.split('|')[0]];
             });
         }
     }

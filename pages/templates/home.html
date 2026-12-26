@@ -8,11 +8,16 @@
     /* Modal chapter cards */
     .modal-chapters-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.25rem), 1fr));
         gap: var(--spacing-lg);
         max-width: 1050px;
         margin-left: auto;
         margin-right: auto;
+    }
+
+    /* Six chapters: at most three in a row, so that the sixth doesn't stand alone */
+    .modal-chapters-grid:has(> :nth-child(6):last-child) {
+        grid-template-columns: repeat(auto-fit, minmax(max(min(100%, 11.25rem), 30%), 1fr));
     }
 
     .card-icon-emoji {
@@ -58,35 +63,25 @@
         opacity: 1;
     }
 
-    /* Modal overlay */
-    .chapter-modal-overlay {
-        display: none;
-        position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        background: rgba(0, 0, 0, 0.5);
-        z-index: 1000;
-        align-items: center;
-        justify-content: center;
-        padding: var(--spacing-xl);
-    }
-
-    .chapter-modal-overlay.active {
-        display: flex;
-    }
-
     .chapter-modal {
+        margin: auto;
+        border: none;
+        color: inherit;
         background: var(--color-surface);
         border-radius: var(--radius-lg);
         max-width: 600px;
-        width: 100%;
+        width: calc(100% - 2 * var(--spacing-xl));
         max-height: 80vh;
         overflow: hidden;
-        display: flex;
         flex-direction: column;
-        box-shadow: var(--shadow-xl);
+    }
+
+    .chapter-modal[open] {
+        display: flex;
+    }
+
+    .chapter-modal::backdrop {
+        background: rgba(0, 0, 0, 0.5);
     }
 
     .chapter-modal-header {
@@ -183,6 +178,17 @@
     .chapter-modal-footer a:hover {
         opacity: 0.9;
     }
+
+    .home-appendix {
+        margin-top: var(--spacing-xl);
+        text-align: center;
+        color: var(--color-text-secondary);
+    }
+
+    .home-appendix a {
+        color: var(--color-primary);
+        text-decoration: underline;
+    }
 </style>
 {% endblock %}
 
@@ -198,7 +204,7 @@
     </header>
 
     <section class="modal-chapters-grid">
-        {% for chapter in chapters %}
+        {% for chapter in chapters %}{% if not chapter.is_appendix %}
         <div class="modal-chapter-card"
              role="button"
              tabindex="0"
@@ -239,6 +245,11 @@
                         <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
                         <path d="M9 14l2 2 4-4"></path>
                     </svg>
+                    {% elif chapter.icon == 'shield-check' %}
+                    <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                        <path d="M9 12l2 2 4-4"></path>
+                    </svg>
                     {% elif chapter.icon == 'compass' %}
                     <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <circle cx="12" cy="12" r="10"></circle>
@@ -250,7 +261,7 @@
             <h2 class="card-title">{{ chapter.short_title }}</h2>
             <p class="card-description">{{ chapter.short_description }}</p>
             <div class="card-footer">
-                <span class="section-count">{{ chapter.section_count }} sections</span>
+                <span class="section-count">{{ chapter.section_count }} section{{ chapter.section_count|pluralize }}</span>
                 <span class="card-arrow">
                     <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -259,8 +270,11 @@
                 </span>
             </div>
         </div>
-        {% endfor %}
+        {% endif %}{% endfor %}
     </section>
+    {% for chapter in chapters %}{% if chapter.is_appendix %}
+    <p class="home-appendix"><a href="/{{ chapter.id }}/">{{ chapter.title }}</a>: {{ chapter.short_description }}</p>
+    {% endif %}{% endfor %}
 
     <!-- NOTE: Please do not remove this section in future edits -->
     <!-- <section class="quality-section">
@@ -274,27 +288,24 @@
     </section> -->
 </div>
 
-<!-- Modal overlay -->
-<div class="chapter-modal-overlay" id="chapter-modal-overlay">
-    <div class="chapter-modal">
-        <div class="chapter-modal-header">
-            <h3 id="modal-title">Chapter Title</h3>
-            <button class="chapter-modal-close" id="modal-close">&times;</button>
-        </div>
-        <div class="chapter-modal-content" id="modal-content">
-            <!-- Sections will be populated here -->
-        </div>
-        <div class="chapter-modal-footer">
-            <a href="#" id="modal-go-to-chapter">
-                Go to Chapter
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <line x1="5" y1="12" x2="19" y2="12"></line>
-                    <polyline points="12 5 19 12 12 19"></polyline>
-                </svg>
-            </a>
-        </div>
+<dialog class="chapter-modal" id="chapter-modal" aria-labelledby="modal-title">
+    <div class="chapter-modal-header">
+        <h3 id="modal-title">Chapter Title</h3>
+        <button class="chapter-modal-close" id="modal-close" aria-label="Close">&times;</button>
     </div>
-</div>
+    <div class="chapter-modal-content" id="modal-content">
+        <!-- Sections will be populated here -->
+    </div>
+    <div class="chapter-modal-footer">
+        <a href="#" id="modal-go-to-chapter">
+            Go to Chapter
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+                <polyline points="12 5 19 12 12 19"></polyline>
+            </svg>
+        </a>
+    </div>
+</dialog>
 
 <!-- Hidden section data for modal -->
 {% for chapter in chapters %}
@@ -316,7 +327,7 @@
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const modalCards = document.querySelectorAll('.modal-chapter-card');
-    const modalOverlay = document.getElementById('chapter-modal-overlay');
+    const modal = document.getElementById('chapter-modal');
     const modalTitle = document.getElementById('modal-title');
     const modalContent = document.getElementById('modal-content');
     const modalClose = document.getElementById('modal-close');
@@ -340,7 +351,7 @@ document.addEventListener('DOMContentLoaded', function() {
             }
 
             // Show modal
-            modalOverlay.classList.add('active');
+            modal.showModal();
             document.body.style.overflow = 'hidden';
         });
         // The cards are divs, so open them from the keyboard too
@@ -352,23 +363,10 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
 
-    // Close modal
-    function closeModal() {
-        modalOverlay.classList.remove('active');
-        document.body.style.overflow = '';
-    }
-
-    modalClose.addEventListener('click', closeModal);
-    modalOverlay.addEventListener('click', function(e) {
-        if (e.target === modalOverlay) {
-            closeModal();
-        }
-    });
-    document.addEventListener('keydown', function(e) {
-        if (e.key === 'Escape') {
-            closeModal();
-        }
-    });
+    // Close with the button, or by a click beside the dialog; the browser does Escape
+    modalClose.addEventListener('click', () => modal.close());
+    modal.addEventListener('click', e => { if (e.target === modal) modal.close(); });
+    modal.addEventListener('close', () => { document.body.style.overflow = ''; });
 });
 </script>
  

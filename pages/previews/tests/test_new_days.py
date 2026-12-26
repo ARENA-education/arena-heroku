@@ -99,6 +99,13 @@ class NewDayTests(SimpleTestCase):
         self.assertEqual(self.client.get("/pr-preview/pr-7/ch0/01_rays/").status_code, 200)
         self.assertFalse([u for u in self.fetched if u.endswith("config.yaml")], "its config.yaml isn't asked for")
 
+    def test_a_page_no_day_leads_to_is_named_on_the_index(self):
+        self.assertNotContains(self.client.get("/pr-preview/pr-7/"), "nothing leads there")
+        self.manifest = {**MANIFEST, "config": False}  # main's list of days, which has none of the new ones
+        index = self.client.get("/pr-preview/pr-7/")
+        self.assertContains(index, "<code>09.md</code>")
+        self.assertNotContains(index, "does not change any page")
+
     def test_a_config_that_cannot_be_used_falls_back_to_mains_list(self):
         for bad in ("{{{ not yaml", "- a list", "chapters: 7", "chapters: {ch0: {sections: [no-id]}}",
                     "chapters: {ch0: {sections: [{title: no id}]}}", "x" * 1_000_001, ""):

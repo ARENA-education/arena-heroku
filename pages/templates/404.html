@@ -11,7 +11,7 @@
         The page you're looking for doesn't exist or may have been moved. If you followed a link to get here, it may be outdated.
     </p>
     <div style="display: flex; gap: 1rem; justify-content: center; flex-wrap: wrap;">
-        <a href="/" style="display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.75rem 1.5rem; background: var(--color-primary); color: white; border-radius: var(--radius-md); text-decoration: none; font-weight: 500; transition: opacity var(--transition-fast);">
+        <a href="/" style="display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.75rem 1.5rem; background: var(--color-primary); color: var(--color-bg); border-radius: var(--radius-md); text-decoration: none; font-weight: 500; transition: opacity var(--transition-fast);">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
                 <polyline points="9 22 9 12 15 12 15 22"></polyline>
@@ -22,6 +22,23 @@
             Open the Course Planner
         </a>
     </div>
+    <div id="kept-review" hidden style="text-align: left; margin-top: 3rem;">
+        <p><strong>This browser still has comments or edits you made on this pull request.</strong> If its preview is gone (the pull request was merged or closed, or conflicts with main), this is their text:</p>
+        <pre style="white-space: pre-wrap; overflow-wrap: anywhere;"></pre>
+    </div>
 </div>
 
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  // (the draft of pages/previews/static/previews/js/review.js: no other page can show it once the preview is gone)
+  (function () {
+    var pr = /^\/pr-preview\/(pr-\d+)\//.exec(location.pathname), kept = null, box = document.getElementById("kept-review");
+    try { kept = pr && JSON.parse(localStorage.getItem("arena-review-draft:" + pr[1])); } catch (e) { /* none */ }
+    if (!kept || !((kept.items || []).length || kept.summary)) return;
+    box.querySelector("pre").textContent = JSON.stringify(kept, null, 1);
+    box.hidden = false;
+  })();
+</script>
 {% endblock %}

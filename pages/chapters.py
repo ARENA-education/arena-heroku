@@ -11,13 +11,12 @@ from pathlib import Path
 import yaml
 
 from .github_cache import fetch_github_text
-from .github_cache import invalidate_cache as github_invalidate_cache
 
 logger = logging.getLogger(__name__)
 
 # GitHub raw URL for the config file (used in production)
 CONFIG_URL = (
-    "https://raw.githubusercontent.com/ARENA-education/ARENA_materials/main/infrastructure/core/config.yaml"
+    "https://raw.githubusercontent.com/ARENA-education/ARENA_materials/refs/heads/main/infrastructure/core/config.yaml"
 )
 
 # Local config path (for development). ARENA_MATERIALS_DIR (if set) points at an
@@ -122,6 +121,8 @@ def _transform_chapter(chapter_id: str, chapter_data: dict) -> dict:
         "color": chapter_data.get("color", "#000000"),
         "icon": chapter_data.get("icon", "book"),
         "header_image": chapter_data.get("header_image", ""),
+        # Days without a section or an order: the last entry of the menu, and one line under the home page's cards
+        "is_appendix": bool(chapter_data.get("is_appendix")),
     }
 
     # Transform sections
@@ -158,7 +159,8 @@ def chapters_from_config(config: dict) -> dict:
         if "sections" not in chapter_data:
             continue
         result[chapter_id] = _transform_chapter(chapter_id, chapter_data)
-    return result
+    # The appendix comes last, wherever it is in config.yaml (sorting keeps the order of the other chapters)
+    return dict(sorted(result.items(), key=lambda item: item[1]["is_appendix"]))
 
 
 def chapter_list(chapters: dict) -> list[dict]:
@@ -169,15 +171,6 @@ def chapter_list(chapters: dict) -> list[dict]:
         section_count = sum(1 for s in chapter["sections"] if not s.get("is_group"))
         result.append({"id": chapter_id, "section_count": section_count, **chapter})
     return result
-
-
-def invalidate_cache():
-    """Invalidate all caches. Useful for testing or forcing a refresh."""
-    global _config_cache, _cache_timestamp, _chapters_cache
-    _config_cache = None
-    _chapters_cache = None
-    _cache_timestamp = 0
-    github_invalidate_cache(CONFIG_URL)
 
 
 def get_chapter(chapter_id: str) -> dict | None:
@@ -207,11 +200,3 @@ def get_section(chapter_id: str, section_id: str) -> dict | None:
 def get_all_chapters() -> list[dict]:
     """Get all chapters as a list with their IDs included."""
     return chapter_list(_get_chapters_dict())
-
-
-def count_sections(chapter_id: str) -> int:
-    """Count the number of actual sections (excluding group headers)."""
-    chapter = get_chapter(chapter_id)
-    if not chapter:
-        return 0
-    return sum(1 for s in chapter["sections"] if not s.get("is_group"))

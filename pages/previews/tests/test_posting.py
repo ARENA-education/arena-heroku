@@ -81,7 +81,7 @@ class GitHub:
 
     def keep(self, sent: dict, comments: list, state="COMMENTED") -> int:
         review_id = 9000 + len(self.reviews)
-        self.reviews[review_id] = {"id": review_id, "state": state, "body": sent.get("body", ""),
+        self.reviews[review_id] = {"id": review_id, "state": state, "body": sent.get("body", ""), "commit_id": sent["commit_id"],
                                    "html_url": f"https://github.com/ARENA-education/ARENA_materials/pull/7#pullrequestreview-{review_id}"}
         for c in comments:
             whole = c.get("subject_type") == "file"
@@ -89,7 +89,7 @@ class GitHub:
                 "id": 100 + len(self.comments), "path": c["path"], "body": c["body"], "pull_request_review_id": review_id,
                 "original_commit_id": sent["commit_id"], "commit_id": sent["commit_id"],
                 "subject_type": "file" if whole else "line",
-                "line": None if whole else c["line"], "original_line": None if whole else c["line"],
+                "line": 1 if whole else c["line"], "original_line": 1 if whole else c["line"],
                 "start_line": c.get("start_line"), "original_start_line": c.get("start_line"),
                 "html_url": f"https://github.com/ARENA-education/ARENA_materials/pull/7#discussion_r{100 + len(self.comments)}",
                 "created_at": real_time.strftime("%Y-%m-%dT%H:%M:%SZ", real_time.gmtime(self.clock.now)),
@@ -123,6 +123,8 @@ class GitHub:
     def get(self, url, params=None, **kwargs):
         if (m := re.search(r"/reviews/(\d+)$", url)):
             return self.answer(200, self.reviews[int(m.group(1))])
+        if url == f"{PR}/reviews":
+            return self.answer(200, list(self.reviews.values()))
         assert url == f"{PR}/comments", url
         if self.unreadable:
             raise requests.ConnectionError("down")
@@ -253,6 +255,14 @@ class TwiceTests(Posting):
         self.assertEqual(len(github.comments), 3)
         self.assertEqual(again["url"], "https://github.com/ARENA-education/ARENA_materials/pull/7#pullrequestreview-9000")
 
+    def test_the_overall_comment_once_and_a_new_one_too(self):
+        github = self.github()
+        github.keep({"body": "Fine", "commit_id": HEAD_SHA}, [])  # (somebody else's, in the same words)
+        for summary in ("Fine", "Fine", "On second thoughts"):
+            self.send(pending(whole_file("Split this file"), summary=summary))
+        self.assertEqual([r["body"] for r in github.reviews.values() if r["body"] != "Split this file"], ["Fine", "Fine", "On second thoughts"])
+        self.assertEqual(len(github.comments), 1)
+
     def test_only_what_changed_is_posted(self):
         github = self.github()
         self.send(pending(line(6), line(9), line(12)))
@@ -273,7 +283,15 @@ class TwiceTests(Posting):
         same = pending({"mode": "line", "comment": {**line(9, body="typo\r\n", first=7)["comment"]}})
         self.assertEqual(self.send(same)["already"], 1, "(GitHub's line ends and outer space aren't a difference)")
 
-    def test_a_comment_from_days_ago_isnt_this_review(self):
+    def test_what_is_there_already_is_known_after_a_push(self):
+        github = self.github()
+        self.send(pending(line(6, "why?"), whole_file("**Line 90**\n\nb")))
+        github.comments[0].update(commit_id="b" * 40, line=9)  # (GitHub moves a line comment along; not one on the whole file)
+        result = self.send(pending(line(9, "why?"), whole_file("**Line 90**\n\nb"), head="b" * 40))
+        self.assertEqual((result["posted"], result["already"]), (0, 2))
+        self.assertEqual(self.send(pending(line(6, "why?"), head="b" * 40))["posted"], 1, "the line it was on is another now")
+
+    def test_a_comment_from_long_ago_isnt_this_review(self):
         github = self.github()
         self.send(pending(line(6)))
         self.clock.now += review.LOOKED_BACK + 60
@@ -318,9 +336,9 @@ class ResultPageTests(Posting):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def submit(self, github: GitHub):
-        draft = {"summary": "", "items": [{"kind": "suggestion", "path": MASTER, "start": 5, "end": 9,
-                                           "replacement": "# Rays\n\nLight travels in straight lines."}]}
+    def submit(self, github: GitHub, summary="", edits=1, start=5, end=9):
+        draft = {"summary": summary, "items": edits * [{"kind": "suggestion", "path": MASTER, "start": start, "end": end,
+                                                        "replacement": "# Rays\n\nLight travels in straight lines."}]}
         resp = self.client.post("/review/pr-7/start/", {"draft": json.dumps(draft), "back": "/pr-preview/pr-7/x/"})
         resp = self.client.post(f"/review/{resp.context['review_id']}/authorize/")
         state = parse_qs(urlsplit(resp["Location"]).query)["state"][0]
@@ -351,6 +369,26 @@ class ResultPageTests(Posting):
         self.assertContains(page, "nothing was posted a second time")
         self.assertContains(page, "#pullrequestreview-9000")
         self.assertEqual(len(github.comments), 1)
+
+    def test_submitted_again_with_an_overall_comment(self):
+        github = GitHub(self.clock)
+        self.submit(github)
+        page = self.submit(github, summary="One more thing")
+        self.assertContains(page, "Posted your overall comment to pull request #7")
+        self.assertContains(page, "were there already")
+        self.assertEqual(([r["body"] for r in github.reviews.values()], len(github.comments)), (["", "One more thing"], 1))
+
+    def test_only_an_overall_comment(self):
+        page = self.client.post("/review/pr-7/start/", {"draft": json.dumps({"summary": "Looks good", "items": []})})
+        self.assertContains(page, "Post your overall comment to")
+        page = self.submit(GitHub(self.clock), summary="Looks good", edits=0)
+        self.assertContains(page, "Posted your overall comment to pull request #7")
+
+    def test_the_overall_comment_got_through_and_nothing_else(self):
+        """(An edit outside the pull request's diff is a comment on the whole file, posted by itself after the review.)"""
+        page = self.submit(GitHub(self.clock, "ok", "refused"), summary="Looks good", start=14, end=16)
+        self.assertContains(page, "Posted your overall comment and 0 of 1 comment to pull request #7")
+        self.assertNotContains(page, "Nothing was posted")
 
     def test_not_confirmed_says_to_look_first_and_that_submitting_again_is_safe(self):
         github = GitHub(self.clock, "lost")
