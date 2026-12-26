@@ -1908,21 +1908,15 @@
       });
       actions.appendChild(discard);
     }
-    var submit = el("button", "rv-btn" + (nEdits ? "" : " rv-btn-primary"), nEdits ? "Submit as review…" : "Submit review…");
+    var canCommit = nEdits > nApplied && config.commitUrl;  // (the page it leads to asks: suggestions, or a commit)
+    var submit = el("button", "rv-btn" + (nEdits && !canCommit ? "" : " rv-btn-primary"),
+      canCommit ? "Submit or commit…" : nEdits ? "Submit as review…" : "Submit review…");
     submit.type = "button";
     submit.disabled = !n && !(draft.summary || "").trim();
-    submit.title = "Post your comments, and your edits as suggestions, as one GitHub review. You see exactly what will be posted first.";
+    submit.title = canCommit ? "Post your edits as suggestions, or commit them to the pull request's branch: you choose on the next page. You see exactly what will happen first."
+      : "Post your comments, and your edits as suggestions, as one GitHub review. You see exactly what will be posted first.";
     submit.addEventListener("click", submitReview);
     actions.appendChild(submit);
-    if (nEdits && config.commitUrl) {
-      var commit = el("button", "rv-btn rv-btn-primary", "Commit " + nEdits + " edit" + (nEdits === 1 ? "" : "s") + "…");
-      commit.type = "button";
-      commit.disabled = nConflicts > 0;
-      commit.title = nConflicts ? "Resolve the conflicts (in red) first"
-        : "Commit your edits to the pull request's branch, as you. You see the diff first; needs push access.";
-      commit.addEventListener("click", commitEdits);
-      actions.appendChild(commit);
-    }
     panel.appendChild(actions);
 
     if (threads && threads.outdated) {
@@ -1973,17 +1967,6 @@
     });
     document.body.appendChild(form);
     form.submit();
-  }
-
-  function commitEdits() {
-    if (boxHasText()) return;
-    postForm(config.commitUrl, {
-      items: draft.items.filter(function (i) { return i.kind === "suggestion" && !i.applied; }).map(function (i) {
-        var o = { id: i.id, kind: "suggestion", path: i.path, start: i.start, end: i.end, replacement: i.replacement };
-        ["under", "hash", "original"].forEach(function (k) { if (i[k] != null && i[k] !== "") o[k] = i[k]; });
-        return o;
-      }),
-    });
   }
 
   function toast(text) {
@@ -2064,22 +2047,20 @@
     setTimeout(function () { card.classList.remove("rv-flash"); }, 1600);
   }
 
-  // The result page sends you back with #rv-committed=<ids>-<sha>: those edits are in the PR now. Or with
-  // #rv-posted=<ids>: those comments are on it, and the overall comment
+  // The result page sends you back with #rv-posted=<ids>: those comments are on the pull request, and the overall
+  // comment. Or with #rv-committed=<ids>-<sha>: those edits are in it now, and those comments ("summary": the overall one)
   function takeCommitted() {
     var m = /^#rv-(?:posted|committed)=([a-z0-9.]*)(?:-([0-9a-f]{7}))?$/.exec(location.hash);
     if (!m) return;
     var ids = m[1].split(".");
     // (what you changed after you submitted it, in another tab, isn't what was posted: that stays)
-    if (!m[2] && draft.summary === draft.sent) draft.summary = "";
-    if (!m[2]) draft.submittedAt = null;
-    var before = draft.items.length;
-    draft.items = draft.items.filter(function (i) { return ids.indexOf(i.id) < 0 || (!m[2] && !i.sent); });
-    var n = before - draft.items.length;
+    if ((!m[2] || ids.indexOf("summary") >= 0) && draft.summary === draft.sent) draft.summary = "";
+    draft.submittedAt = null;
+    draft.items = draft.items.filter(function (i) { return ids.indexOf(i.id) < 0 || !i.sent; });
     saveDraft();
     history.replaceState(null, "", location.pathname + location.search);
     var toast = el("div", "rv-toast", !m[2] ? "Your review is on the pull request, so it is out of your draft." :
-      "Committed " + n + " edit" + (n === 1 ? "" : "s") + " as " + m[2] + ". This preview shows them once it has rebuilt from the new commit, in a few minutes.");
+      "Committed as " + m[2] + ". This preview shows it once it has rebuilt from the new commit, in a few minutes.");
     document.body.appendChild(toast);
     setTimeout(function () { toast.remove(); }, 12000);
   }

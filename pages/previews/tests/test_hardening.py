@@ -17,7 +17,7 @@ from .test_review import BOX, HEAD, HEAD_SHA, MASTER, MERGED, PLAIN_STATIC, TWIN
 
 LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 ENV = {"GITHUB_APP_CLIENT_ID": "Iv1.test", "GITHUB_APP_CLIENT_SECRET": "s3cret", "MAIN_SITE_URL": "",
-       "PREVIEW_SITE_URL": "", "REVIEW_COMMITS": "1"}
+       "PREVIEW_SITE_URL": ""}
 COMMENT = {"kind": "comment", "path": MASTER, "start": 5, "end": 9, "body": "A comment"}
 EDIT = {"id": "e1", "kind": "suggestion", "path": MASTER, "start": 5, "end": 9,
         "replacement": "# Rays\n\nLight travels in straight lines."}
@@ -31,9 +31,7 @@ class Flow(SimpleTestCase):
         review._STARTS._spent.clear()
         review._RENDERING._spent.clear()
         for patcher in (mock.patch.dict(os.environ, ENV),
-                        mock.patch.object(review, "_context_for", side_effect=lambda pr: context()),
-                        mock.patch.object(review, "_github_get", return_value={
-                            "head": {"ref": "fix-rays", "sha": HEAD_SHA, "repo": {"full_name": "o/r"}}})):
+                        mock.patch.object(review, "_context_for", side_effect=lambda pr: context())):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -41,7 +39,7 @@ class Flow(SimpleTestCase):
         draft = json.dumps({"items": list(items), **extra})
         return (client or self.client).post(url, {"draft": draft, "back": "/pr-preview/pr-7/x/"})
 
-    def github(self, grant_status=204, ref="fix-rays"):
+    def github(self, grant_status=204):
         """Mocks of requests' functions, recording each call as (method, url, kwargs)."""
         calls = []
 
@@ -53,29 +51,19 @@ class Flow(SimpleTestCase):
 
         def get(url, **kw):
             calls.append(("GET", url, kw))
-            if "/git/ref/heads/" in url:
-                return answer(body={"object": {"sha": HEAD_SHA}})
-            if "/contents/" in url:
-                return answer(content="\n".join(HEAD).encode())
-            if url.endswith("/comments"):  # the pull request's comments, read before a review is posted: none yet
-                return answer(body=[])
-            return answer(body={"tree": {"sha": "t0"}})
+            return answer(body=[])  # the pull request's comments, read before a review is posted: none yet
 
         def post(url, **kw):
             calls.append(("POST", url, kw))
             if url.endswith("/login/oauth/access_token"):
                 return answer(body={"access_token": "ghu_token", "refresh_token": "ghr_refresh"})
-            return answer(201, {"sha": "c" * 40, "html_url": "https://github.com/o/r/pull/7#r1"})
-
-        def patch(url, **kw):
-            calls.append(("PATCH", url, kw))
-            return answer()
+            return answer(201, {"html_url": "https://github.com/o/r/pull/7#r1"})
 
         def delete(url, **kw):
             calls.append(("DELETE", url, kw))
             return answer(grant_status if url.endswith("/grant") else 204)
 
-        fakes = dict(get=get, post=post, patch=patch, delete=delete)
+        fakes = dict(get=get, post=post, delete=delete)
         return calls, mock.patch.multiple(review.requests, **{k: mock.DEFAULT for k in fakes}), fakes
 
     def finish(self, confirm, client=None, **github):
@@ -376,13 +364,6 @@ class MathsTests(Flow):
         self.assertNotIn("katex.min.js", html)
         self.assertNotIn("review-maths-typed", html)
 
-    def test_the_commit_page_shows_maths_as_typed(self):
-        """It shows whole files' changes, code and prose together, and a $ in code isn't maths."""
-        html = self.start([self.MATHS], url="/review/pr-7/commit/").content.decode()
-        self.assertIn("Light travels $c \\cdot t$ in straight lines.", html)
-        self.assertNotIn("katex.min.js", html)
-        self.assertNotIn("review-maths-typed", html)
-
     def test_a_dollar_in_a_code_cell_is_not_maths(self):
         code = {"kind": "suggestion", "path": MASTER, "start": 15, "end": 16, "replacement": 'def ray(x):\n    return f"${x} and $5"'}
         resp = self.start([code])
@@ -428,7 +409,7 @@ class ReportTests(Flow):
 
     def test_a_preview_that_is_gone_gives_the_work_back(self):
         """Its pull request was merged since the page was opened, say: then the preview, with the draft, is a 404 too."""
-        for url in ("/review/pr-7/start/", "/review/pr-7/patch/", "/review/pr-7/commit/"):
+        for url in ("/review/pr-7/start/", "/review/pr-7/patch/"):
             with mock.patch.object(review, "_context_for", side_effect=review.Http404("gone")):
                 resp = self.start([EDIT], url=url)
             self.assertContains(resp, "This preview is gone", status_code=400)
@@ -466,23 +447,22 @@ class ReportTests(Flow):
     def test_a_review_that_can_be_posted_has_no_such_box(self):
         self.assertNotContains(self.start(), "What you were submitting")
 
-    def test_the_confirmation_pages_have_copy_my_edits(self):
+    def test_the_confirmation_page_has_copy_my_edits(self):
         """The same text as "Copy my edits" on a preview gives, to keep or to paste into "Restore…" elsewhere: what
         the preview sent, with all a draft needs (each edit's id and the kind of cell it is in go along for this)."""
         sent = {"kind": "suggestion", "path": MASTER, "start": 5, "end": 9, "id": "e1", "cellType": "markdown",
                 "original": "# Rays\n\nLight travels in **straight** lines.", "replacement": "# Rays\n\nLight <b>bends</b>."}
-        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
-            page = self.start([sent], url=url)
-            html = page.content.decode()
-            self.assertEqual(page.status_code, 200, url)
-            self.assertIn('data-copy="review-draft-text"', html, url)
-            self.assertIn("<span>Copy my edits</span>", html, url)
-            self.assertIn('<script src="/static/previews/js/copy.js"></script>', html, url)
-            held = re.search(r'<pre id="review-draft-text" hidden>(.*?)</pre>', html, re.S)
-            self.assertIsNotNone(held, url)
-            self.assertNotIn("<b>bends</b>", held.group(1))
-            self.assertEqual(json.loads(page.context["report"]), {"items": [sent]})
-        # ...and on the review's page each card can be copied by itself (copy.js takes it out of the same text)
+        page = self.start([sent])
+        html = page.content.decode()
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('data-copy="review-draft-text"', html)
+        self.assertIn("<span>Copy my edits</span>", html)
+        self.assertIn('<script src="/static/previews/js/copy.js"></script>', html)
+        held = re.search(r'<pre id="review-draft-text" hidden>(.*?)</pre>', html, re.S)
+        self.assertIsNotNone(held)
+        self.assertNotIn("<b>bends</b>", held.group(1))
+        self.assertEqual(json.loads(page.context["report"]), {"items": [sent]})
+        # ...and each card can be copied by itself (copy.js takes it out of the same text)
         two = self.start([sent, COMMENT]).content.decode()
         self.assertEqual(re.findall(r'class="review-copy review-copy-one" data-copy="review-draft-text" data-copy-item="(\d+)"', two), ["0", "1"])
 
@@ -589,11 +569,10 @@ class MovedBlockTests(Flow):
     def test_nothing_is_posted_when_the_block_is_gone(self):
         gone = {"kind": "suggestion", "path": MASTER, "start": 8, "end": 8, "hash": review.block_hash(["Light bends."]),
                 "original": "Light bends.", "replacement": "Light never bends."}
-        for url in ("/review/pr-7/start/", "/review/pr-7/commit/"):
-            resp = self.start([COMMENT, gone], url=url)
-            self.assertContains(resp, "has changed the text under one of your comments", status_code=409)
-            self.assertContains(resp, "master_0_1.py near line 8", status_code=409)
-            self.assertNotIn("review_id", resp.context)
+        resp = self.start([COMMENT, gone])
+        self.assertContains(resp, "has changed the text under one of your comments", status_code=409)
+        self.assertContains(resp, "master_0_1.py near line 8", status_code=409)
+        self.assertNotIn("review_id", resp.context)
 
     def test_two_copies_of_a_block_are_not_guessed_between(self):
         twice = ["x", self.TEXT, "y", self.TEXT, "z"]
@@ -643,6 +622,8 @@ class InvisibleCharacterTests(Flow):
         self.assertEqual(review.reveal("a\u202eb"), "a⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧b")
         self.assertEqual(review.reveal("zero\u200bwidth"), "zero⟦U+200B ZERO WIDTH SPACE⟧width")
         self.assertIn("⟦U+0000", review.reveal("nul\u0000"))
+        for blank in "\u034f\u115f\u1160\u17b4\u180b\u2028\u2029\u2065\u206a\u2800\u3164\ufe00\uffa0\ufff0\ufffc\U0001d159\U0001d173\U000e0100":
+            self.assertIn(f"ok⟦U+{ord(blank):04X}", review.reveal(f"ok{blank}"), "a browser draws nothing for it")
         for kept in ("1\ufe0f\u20e3 First", "👨\u200d💻", "tab\tand\nnewline", "naïve café — “quotes”", "数学 𝛼"):
             self.assertEqual(review.reveal(kept), kept)
 
@@ -653,11 +634,6 @@ class InvisibleCharacterTests(Flow):
         self.assertContains(resp, "invisible characters")
         self.assertNotContains(resp, "\u202e")
         self.assertNotContains(self.start(), "invisible characters")
-
-    def test_the_commit_page_shows_them(self):
-        resp = self.start([{**EDIT, "replacement": "# Rays\n\nLight \u2066travels."}], url="/review/pr-7/commit/")
-        self.assertContains(resp, "⟦U+2066 LEFT-TO-RIGHT ISOLATE⟧")
-        self.assertContains(resp, "invisible characters")
 
 
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
@@ -696,8 +672,7 @@ class SignInTests(Flow):
         confirm = self.start()
         self.assertEqual(confirm["X-Frame-Options"], "DENY")
         self.assertIn("no-store", confirm["Cache-Control"])
-        for page in (confirm, self.start([EDIT], url="/review/pr-7/commit/"),
-                     self.client.get("/review/github/callback/", {"state": "x"})):
+        for page in (confirm, self.client.get("/review/github/callback/", {"state": "x"})):
             html = page.content.decode()
             for outside in ("statcounter", "mermaid", "autofocus"):
                 self.assertNotIn(outside, html)
@@ -739,6 +714,13 @@ class SignInTests(Flow):
             self.assertNotIn(secret, stored)
             self.assertNotIn(secret, "\n".join(logs.output))
             self.assertNotIn(secret, self.client.get(landed["Location"]).content.decode())
+
+    def test_the_cookie_lasts_as_long_as_the_review_can(self):
+        """The site keeps it for REVIEW_TTL from "Submit", anew from "Sign in", and anew for the page that says how it went.
+        Without the cookie GitHub's answer is refused, and the person's authorization of the App is left standing."""
+        confirm = self.start()
+        cookie = confirm.cookies[f"arena-review-{confirm.context['review_id']}"]
+        self.assertGreaterEqual(cookie["max-age"], 3 * review.REVIEW_TTL)
 
     def test_https_behind_herokus_router(self):
         """As on Heroku: the app is reached over http, and the router's header says the visitor used https."""
@@ -788,23 +770,6 @@ class SignInTests(Flow):
 
 
 @override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
-class CommitBranchTests(Flow):
-    def commit_to(self, ref):
-        review._github_get.return_value = {"head": {"ref": ref, "sha": HEAD_SHA, "repo": {"full_name": "o/r"}}}
-        confirm = self.start([EDIT], url="/review/pr-7/commit/")
-        return self.finish(confirm, ref=ref)[1]
-
-    def test_a_branch_name_cannot_point_the_commit_at_another_branch(self):
-        """git allows # and % in a branch's name; in a URL, "main#x" unquoted is the branch main."""
-        for ref, quoted in [("main#x", "main%23x"), ("a%2Fb", "a%252Fb"), ("fix/rays", "fix/rays"), ("x?ref=main", "x%3Fref%3Dmain")]:
-            calls = self.commit_to(ref)
-            touched = [c[1] for c in calls if "/git/ref" in c[1]]
-            self.assertEqual(len(touched), 2, ref)
-            for url in touched:
-                self.assertTrue(url.endswith("/heads/" + quoted), (ref, url))
-
-
-@override_settings(CACHES=LOCMEM, STORAGES=PLAIN_STATIC)
 class LimitTests(Flow):
     def test_budget(self):
         budget = review._Budget(3, 60)
@@ -821,7 +786,6 @@ class LimitTests(Flow):
         for _ in range(int(review._STARTS.limit) - 1):
             self.assertEqual(self.start().status_code, 200)
         self.assertEqual(self.start().status_code, 429)
-        self.assertEqual(self.start(url="/review/pr-7/commit/").status_code, 429)
         self.assertEqual(self.client.post("/review/pr-7/start/", {"draft": "{"}, REMOTE_ADDR="10.9.9.9").status_code, 400,
                          "another address is not held up")
         self.assertIsNotNone(cache.get(review._pending_key(first.context["review_id"])), "the first review is still there")

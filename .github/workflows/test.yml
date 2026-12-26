@@ -36,5 +36,6 @@ jobs:
       - name: Install requirements
         run: pip install -r requirements.txt
 
-      - name: Run the tests
-        run: python manage.py test pages
+      # (DYNO tells the site that it is on Heroku: a test can pass without it and still stop the deploy)
+      - name: Run the tests as Heroku does
+        run: DYNO=release.1 SECRET_KEY=tests python manage.py test pages
