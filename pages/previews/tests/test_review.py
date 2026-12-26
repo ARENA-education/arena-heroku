@@ -776,6 +776,14 @@ class CommitPlanningTests(SimpleTestCase):
         self.assertEqual((new, len(problems)), (renamed, 1), "which of the two it was can't be known now: not placed")
         self.assertIn("has changed since", problems[0])
 
+    def test_a_line_like_the_one_below_it_can_be_added_once(self):
+        """(Enter at the end of a heading: a blank line more, where one follows)"""
+        item = {"replacement": TWINS[5] + "\n"}
+        edit = review.plan_edit(item, twins().locate(MASTER, 6, 6), twins().sources(MASTER))
+        new, problems = review.apply_edits("\n".join(TWINS), [edit])
+        self.assertEqual((new.split("\n"), problems), (TWINS[:6] + [""] + TWINS[6:], []))
+        self.assertEqual(len(review.apply_edits(new, [edit])[1]), 1, "and not a second time")
+
     def test_lines_to_tell_an_edit_apart(self):
         told = review._told_apart
         lines = ["a", "x", "b", "c", "x", "b", "d"]
@@ -804,120 +812,6 @@ class CommitPlanningTests(SimpleTestCase):
         self.assertIn(("+", "B"), rows)
 
 
-@override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}},
-                   STORAGES=PLAIN_STATIC)
-class CommitFlowTests(SimpleTestCase):
-    ENV = {**PostingFlowTests.ENV, "REVIEW_COMMITS": "1"}
-
-    def setUp(self):
-        cache.clear()
-        review._STARTS._spent.clear()
-        for patcher in (mock.patch.dict(os.environ, self.ENV),
-                        mock.patch.object(review, "_context_for", return_value=context()),
-                        mock.patch.object(review, "_github_get", return_value={
-                            "head": {"ref": "fix-rays", "sha": HEAD_SHA, "repo": {"full_name": "o/r"}}})):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def start(self):
-        draft = {"items": [{"id": "e1", "kind": "suggestion", "path": MASTER, "start": 5, "end": 9,
-                            "replacement": "# Rays\n\nLight travels in straight lines."}]}
-        return self.client.post("/review/pr-7/commit/", {"draft": json.dumps(draft), "back": "/pr-preview/pr-7/x/"})
-
-    def test_off_unless_turned_on(self):
-        with mock.patch.dict(os.environ, {"REVIEW_COMMITS": ""}):
-            resp = self.start()
-        self.assertEqual(resp.status_code, 403)
-        self.assertContains(resp, "submit your edits as a review", status_code=403)
-
-    test_a_commit_kept_open_too_long_leads_back_too = PostingFlowTests.test_a_review_kept_open_too_long_leads_back_to_the_preview
-
-    def test_confirm_page_shows_the_diff(self):
-        resp = self.start()
-        self.assertContains(resp, "Commit 1 edit to")
-        self.assertContains(resp, "Light travels in straight lines.")
-        self.assertContains(resp, "fix-rays")
-        self.assertContains(resp, 'name="message"')
-
-    def github(self, current=HEAD_SHA, patch_status=200, ref_status=200):
-        calls = []
-        head_text = "\n".join(HEAD)
-
-        def resp(status=200, body=None, content=b""):
-            r = mock.Mock(ok=status < 400, status_code=status, content=content)
-            r.json.return_value = body or {}
-            r.raise_for_status = mock.Mock(side_effect=None if status < 400 else review.requests.HTTPError(str(status)))
-            return r
-
-        def get(url, **kw):
-            calls.append(("GET", url, kw))
-            if "/git/ref/heads/" in url:
-                return resp(ref_status, {"object": {"sha": current}})
-            if "/contents/" in url:
-                return resp(content=head_text.encode())
-            if "/git/commits/" in url:
-                return resp(body={"tree": {"sha": "t0"}})
-            raise AssertionError(url)
-
-        def post(url, **kw):
-            calls.append(("POST", url, kw))
-            if url.endswith("/login/oauth/access_token"):
-                return resp(body={"access_token": "ghu_token"})
-            if url.endswith("/git/trees"):
-                return resp(201, {"sha": "t1"})
-            if url.endswith("/git/commits"):
-                return resp(201, {"sha": "c" * 40})
-            raise AssertionError(url)
-
-        def patch(url, **kw):
-            calls.append(("PATCH", url, kw))
-            return resp(patch_status)
-
-        def delete(url, **kw):
-            calls.append(("DELETE", url, kw))
-            return resp(204)
-
-        mocks = mock.patch.multiple(review.requests, get=mock.DEFAULT, post=mock.DEFAULT, patch=mock.DEFAULT,
-                                    delete=mock.DEFAULT)
-        return calls, mocks, dict(get=get, post=post, patch=patch, delete=delete)
-
-    def commit(self, **github):
-        resp = self.start()
-        auth = self.client.post(f"/review/{resp.context['review_id']}/authorize/", {"message": "Fix rays"})
-        state = parse_qs(urlsplit(auth["Location"]).query)["state"][0]
-        calls, mocks, fakes = self.github(**github)
-        with mocks as m:
-            for name, fn in fakes.items():
-                m[name].side_effect = fn
-            result = self.client.get("/review/github/callback/", {"code": "c0de", "state": state}, follow=True)
-        return result, calls
-
-    def test_commits_once_on_the_branch_and_revokes(self):
-        result, calls = self.commit()
-        self.assertContains(result, "Committed 1 edit to pull request #7")
-        self.assertContains(result, "#rv-committed=e1-ccccccc")
-        tree = next(c for c in calls if c[1].endswith("/git/trees"))[2]["json"]
-        self.assertEqual(tree["base_tree"], "t0")
-        self.assertIn("Light travels in straight lines.", tree["tree"][0]["content"])
-        commit = next(c for c in calls if c[1].endswith("/git/commits"))[2]["json"]
-        self.assertEqual((commit["message"], commit["parents"]), ("Fix rays", [HEAD_SHA]))
-        update = next(c for c in calls if c[0] == "PATCH")
-        self.assertTrue(update[1].endswith("/repos/o/r/git/refs/heads/fix-rays"))
-        self.assertEqual(update[2]["json"], {"sha": "c" * 40, "force": False})
-        self.assertEqual(calls[-1][0], "DELETE")
-
-    def test_no_push_access(self):
-        result, calls = self.commit(ref_status=404)
-        self.assertContains(result, "permission to push")
-        self.assertFalse(any(c[1].endswith("/git/commits") for c in calls))
-        self.assertEqual(calls[-1][0], "DELETE")
-
-    def test_branch_moved_while_committing(self):
-        result, calls = self.commit(patch_status=422)
-        self.assertContains(result, "Someone pushed to the branch")
-        self.assertEqual(calls[-1][0], "DELETE")
-
-
 class RenderApiTests(SimpleTestCase):
     def test_renders_markdown(self):
         resp = self.client.post("/pr-preview/pr-7/api/review/render/", json.dumps({"text": "Some **bold** text"}),
@@ -939,7 +833,7 @@ class StructureTests(SimpleTestCase):
 
 
 class ReviewConfigTests(SimpleTestCase):
-    """What the preview page tells review.js: the Commit button's URL only when commits are on."""
+    """What the preview page tells review.js: that edits can be committed only when they can be."""
 
     PREVIEW = {"pr": 7, "masters": [MASTER], "pr_url": "https://github.com/o/r/pull/7", "base_path": "/pr-preview/pr-7"}
 
@@ -948,13 +842,15 @@ class ReviewConfigTests(SimpleTestCase):
         with mock.patch.dict(os.environ, env), mock.patch.object(views, "get_all_chapters", return_value=[]):
             return json.loads(views._get_context_base(self.PREVIEW, request)["review_config"])
 
-    def test_no_commit_button_by_default(self):
-        config = self.config({"REVIEW_COMMITS": ""})
-        self.assertEqual(config["commitUrl"], "")
-        self.assertTrue(config["startUrl"].endswith("/review/pr-7/start/"))
+    def test_no_commits_by_default_nor_where_previews_share_the_sites_address(self):
+        for env in ({}, {"REVIEW_COMMITS": "1"}, {"MAIN_SITE_URL": "https://learn.example", "PREVIEW_SITE_URL": "https://previews.example"}):
+            config = self.config(env)
+            self.assertEqual(config["commitUrl"], "", env)
+            self.assertTrue(config["startUrl"].endswith("/review/pr-7/start/"))
 
-    def test_commit_button_when_turned_on(self):
-        self.assertTrue(self.config({"REVIEW_COMMITS": "1"})["commitUrl"].endswith("/review/pr-7/commit/"))
+    def test_commits_when_turned_on(self):
+        config = self.config({"REVIEW_COMMITS": "1", "MAIN_SITE_URL": "https://learn.example", "PREVIEW_SITE_URL": "https://previews.example"})
+        self.assertEqual(config["commitUrl"], config["startUrl"], "the same page: the choice is made there")
 
 
 class ReviewScriptTests(SimpleTestCase):
@@ -976,7 +872,15 @@ class ReviewScriptTests(SimpleTestCase):
         ):
             self.assertIn(line, script)
         self.assertEqual(script.count('"quote", "line", "under", '), 2)  # what a draft can have, and what is submitted
-        self.assertIn('["under", "hash", "original"].forEach(', script)  # ...or committed
+
+    def test_only_what_was_posted_or_committed_leaves_the_draft(self):
+        script = (self.STATIC / "js" / "review.js").read_text()
+        for line in (
+            "draft.items.forEach(function (i) { i.sent = true; });",  # what was in the draft when it was submitted
+            "var gone = ids.indexOf(i.id) >= 0 && i.sent;",  # what the result page names, if it is still what was submitted
+            'if ((!m[2] || ids.indexOf("summary") >= 0) && draft.summary === draft.sent) draft.summary = "";',
+        ):
+            self.assertIn(line, script)
 
     def test_the_page_shows_what_the_draft_has(self):
         script = (self.STATIC / "js" / "review.js").read_text()

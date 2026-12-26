@@ -116,4 +116,4 @@ read -r SELECTION PERMISSIONS <<< "$INSTALL"
 echo "   Installed: repositories '$SELECTION', permissions $PERMISSIONS."
 [ "$SELECTION" = selected ] || echo "   Warning: it's on all of $ORG's repositories. Change that to $REPO only, in the App's installation settings." >&2
 echo
-echo "Done. Leave REVIEW_COMMITS unset: Commit stays off, so the App needs no other permission."
+echo "Done. Reviewers can post comments and suggestions. To let them commit too: \"Suggestions, or a commit\" in the README."

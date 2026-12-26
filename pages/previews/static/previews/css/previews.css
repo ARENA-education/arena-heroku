@@ -1014,11 +1014,11 @@ html.diff-unsync .diff-col-head {
     resize: vertical;
 }
 
-.review-errors {
+.review-errors, .review-not-posted {
     margin: var(--spacing-md) 0;
     padding-left: 1.2em;
-    color: #dc2626;
 }
+.review-errors { color: #dc2626; }
 
 
 .rv-banner-hint {
@@ -1046,9 +1046,35 @@ html.diff-unsync .diff-col-head {
 
 
 
+/* The choice between suggestions and a commit, and what goes with each. It follows the radio button itself, not a
+   script, so the page always shows what is chosen: also when the browser puts the choice back (Back, a reload). */
+.review-page:has(#how-commit:checked) :is(.if-suggest, .review-toggle),
+.review-page:not(:has(#how-commit:checked)) .if-commit { display: none; }
+.review-choice {
+    margin: var(--spacing-md) 0;
+    padding: 6px 16px 12px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+}
+.review-choice legend { padding: 0 6px; font-weight: 600; }
+.review-choice label { display: flex; gap: 10px; padding: 8px 0; cursor: pointer; }
+.review-choice input { flex: none; width: 18px; height: 18px; margin: 3px 0 0; }
+.review-choice strong { display: block; }
+.review-choice span { color: var(--color-text-secondary); font-size: 0.9375rem; }
+.review-choice strong { color: var(--color-text); font-size: 1rem; }
+.review-choice :disabled + span strong { color: var(--color-text-muted); }
+.review-choice .review-note { margin-top: 6px; }
+.review-warning {
+    margin-bottom: var(--spacing-lg);
+    padding: 10px 14px;
+    border-left: 3px solid var(--rv-warn);
+    background: var(--rv-warn-soft);
+}
+
 .review-diff-hunk { color: var(--color-text-muted); background: var(--color-bg-tertiary); font-size: 0.75rem; }
-.review-commit-form { margin-top: var(--spacing-lg); }
 .review-label { display: block; margin-bottom: 6px; font-weight: 600; font-size: 0.875rem; }
+.review-textarea + .review-label { margin-top: var(--spacing-md); }
 .review-textarea {
     width: 100%;
     padding: 8px 10px;

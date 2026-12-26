@@ -11,15 +11,7 @@
 
 {% block content %}
 <div class="review-page">
-    {% if commit and commit.sha %}
-    <p class="review-eyebrow">Committed</p>
-    <h1>Committed {{ n_edits }} edit{{ n_edits|pluralize }} to pull request #{{ pr }}</h1>
-    <p class="review-lede">The commit is <code>{{ commit.sha|slice:":7" }}</code>, under your name. The preview rebuilds from it in a few minutes.</p>
-    {% elif commit %}
-    <p class="review-eyebrow">Nothing was committed</p>
-    <h1>{{ errors.0 }}</h1>
-    {% if errors|length > 1 %}<ul class="review-errors">{% for e in errors|slice:"1:" %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-    {% elif done and not errors and summary and not posted %}
+    {% if done and not errors and summary and not posted %}
     <p class="review-eyebrow">Done</p>
     <h1>Posted your overall comment to pull request #{{ pr }}</h1>
     {% if already %}<p class="review-lede">The comments on lines were there already, from an earlier submit, and weren't posted again.</p>{% endif %}
@@ -66,15 +58,15 @@
             </button>
         </div>
         <pre id="review-report-text" class="review-report-text" tabindex="0">{{ report }}</pre>
-        <p class="review-note">{% if not back_url %}Copy this before you leave the page. {% elif not done or not posted and not commit and not unfinished and not unsure %}Your comments and edits are still in your browser, on the preview: nothing is lost. {% endif %}If this looks like a fault in the site, copy this and send it with the message above, in the <code>#errata</code> channel on Slack or as an issue on GitHub.</p>
+        <p class="review-note">{% if not back_url %}Copy this before you leave the page. {% elif not done or not posted and not unfinished and not unsure %}Your comments and edits are still in your browser, on the preview: nothing is lost. {% endif %}If this looks like a fault in the site, copy this and send it with the message above, in the <code>#errata</code> channel on Slack or as an issue on GitHub.</p>
     </section>
     {% endif %}
     <div class="review-actions">
-        {% if commit.url %}<a class="review-button review-button-primary" href="{{ commit.url }}">See the commit on GitHub&nbsp;↗</a>{% endif %}
+        {# (how a commit went is on a page of its own: review_commit_result.html) #}
         {% if unfinished %}<a class="review-button review-button-primary" href="{{ pr_url }}/files">Finish your review on GitHub&nbsp;↗</a>{% endif %}
         {% if unsure %}<a class="review-button review-button-primary" href="{{ pr_url }}/files">Open the pull request&nbsp;↗</a>{% endif %}
-        {% if back_url %}<a class="review-button{% if not commit.url and not unfinished and not unsure %} review-button-primary{% endif %}" href="{{ back_url }}">Back to the preview</a>{% endif %}
-        {% if commit or unfinished or unsure %}{% elif review_url %}<a class="review-button review-button-primary" href="{{ review_url }}">See it on GitHub&nbsp;↗</a>
+        {% if back_url %}<a class="review-button{% if not unfinished and not unsure %} review-button-primary{% endif %}" href="{{ back_url }}">Back to the preview</a>{% endif %}
+        {% if unfinished or unsure %}{% elif review_url %}<a class="review-button review-button-primary" href="{{ review_url }}">See it on GitHub&nbsp;↗</a>
         {% elif pr_url %}<a class="review-button review-button-primary" href="{{ pr_url }}">Open the pull request&nbsp;↗</a>{% endif %}
     </div>
 </div>

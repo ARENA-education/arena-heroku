@@ -12,9 +12,27 @@
 {% block content %}
 <div class="review-page">
     <p class="review-eyebrow">Review from the website preview</p>
-    <h1>Post {% if planned %}{{ planned|length }} comment{{ planned|length|pluralize }}{% else %}your overall comment{% endif %} to
-        <a href="{{ pr_url }}" target="_blank" rel="noopener noreferrer">pull request #{{ pr }}</a>?</h1>
-    <p class="review-lede">
+    <h1>{% if commit %}Submit your review of{% else %}Post {% if planned %}{{ planned|length }} comment{{ planned|length|pluralize }}{% else %}your overall comment{% endif %} to{% endif %}
+        <a href="{{ pr_url }}" target="_blank" rel="noopener noreferrer">pull request #{{ pr }}</a>?</h1>{% if commit %}
+    {# What belongs to one of the two choices has the class if-suggest or if-commit: the styles show the right one #}
+    <fieldset class="review-choice">
+        <legend>What should happen to your {% if n_edits > 1 %}{{ n_edits }} edits{% else %}edit{% endif %}?</legend>
+        <label>
+            <input type="radio" name="how" value="suggest" form="review-form" checked>
+            <span><strong>Post {{ n_edits|pluralize:"it as a suggestion,them as suggestions" }}</strong>
+                The pull request's author decides on GitHub whether to apply {{ n_edits|pluralize:"it,each one" }}.</span>
+        </label>
+        <label>
+            <input type="radio" name="how" value="commit" form="review-form" id="how-commit"{% if commit.why_not %} disabled{% endif %}>
+            <span><strong>Commit {{ n_edits|pluralize:"it,them" }} directly</strong>
+                {% if commit.why_not %}Not possible: {{ commit.why_not }}{% else %}One commit by you, on the pull request's branch.{% endif %}</span>
+        </label>
+        {% if n_comments or summary %}<p class="review-note">Comments are posted either way.</p>{% endif %}
+    </fieldset>{% endif %}{% if commit.files %}
+    <p class="review-warning if-commit">
+        This goes straight onto the branch <code>{{ branch }}</code> of {{ commit.author }}'s pull request. Nobody reviews it first.
+    </p>{% endif %}
+    <p class="review-lede{% if commit.files %} if-suggest{% endif %}">
         This is exactly what will be posted, as you, on commit <code>{{ head_sha|slice:":7" }}</code>.
         {% if n_suggestions %}The author can apply the {{ n_suggestions }} suggestion{{ n_suggestions|pluralize }} with one click.{% endif %}
     </p>
@@ -26,7 +44,18 @@
         This contains invisible characters, which can make text read differently from what it says. They are
         written out below, like ⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧. If you didn't put them there, go back and remove them.
     </p>
-    {% endif %}
+    {% endif %}{% if commit.files %}
+    <div class="if-commit">
+        {% for f in commit.files %}
+        <section class="review-card">
+            <header class="review-card-head"><span class="review-card-where" title="{{ f.path }}">{{ f.file }}</span></header>
+            <div class="review-diff">{% for sign, line in f.diff %}<div class="review-diff-line review-diff-{% if sign == '+' %}add{% elif sign == '-' %}del{% elif sign == '@' %}hunk{% else %}ctx{% endif %}"><span class="review-diff-sign">{% if sign != '@' %}{{ sign }}{% endif %}</span><span class="review-diff-text">{{ line }}</span></div>{% endfor %}</div>
+        </section>
+        {% endfor %}
+        <label for="commit-message" class="review-label">Commit message</label>
+        <textarea id="commit-message" name="message" form="review-form" rows="5" class="review-textarea">{{ commit.message }}</textarea>
+        {% if n_comments or summary %}<p class="review-label">Posted after the commit</p>{% endif %}
+    </div>{% endif %}
     {% if summary %}
     <section class="review-card">
         <header class="review-card-head"><span class="review-badge review-badge-summary">Review summary</span></header>
@@ -35,7 +64,7 @@
     {% endif %}
 
     {% for item in planned %}
-    <section class="review-card">
+    <section class="review-card{% if commit.files and item.is_suggestion %} if-suggest{% endif %}">
         <header class="review-card-head">
             <span class="review-card-where" title="{{ item.path }}">
                 {{ item.file }} · line{% if item.lines.0 != item.lines.1 %}s {{ item.lines.0 }}–{{ item.lines.1 }}{% else %} {{ item.lines.0 }}{% endif %}
@@ -59,12 +88,12 @@
     </section>
     {% endfor %}
 
-    <form method="post" action="/review/{{ review_id }}/authorize/" class="review-actions">
+    <form method="post" action="/review/{{ review_id }}/authorize/" class="review-actions"{% if commit %} id="review-form"{% endif %}>
         {% csrf_token %}<input type="hidden" name="back" value="{{ back_url }}">
         {% if posting_enabled %}
         <button type="submit" class="review-button review-button-primary">
             <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-            Sign in with GitHub and post
+            {% if commit.files %}<span class="if-commit">Sign in with GitHub{% if n_comments or summary %}, commit and post{% else %} and commit{% endif %}</span><span class="if-suggest">{% endif %}Sign in with GitHub and post{% if commit.files %}</span>{% endif %}
         </button>
         {% else %}
         <button type="submit" class="review-button review-button-primary" disabled>Sign in with GitHub and post</button>
@@ -78,10 +107,15 @@
         <textarea name="draft">{{ report }}</textarea><input type="hidden" name="back" value="{{ back_url }}">
     </form>{% endif %}
     {% if report %}<pre id="review-draft-text" hidden>{{ report }}</pre>{% endif %}
-    <p class="review-note">
+    <p class="review-note{% if commit.files %} if-suggest{% endif %}">
         GitHub will ask you to let “ARENA preview reviews” post pull-request comments for you. That permission is used
         for this one review and removed straight after, so GitHub asks again each time; this site never keeps it.
-    </p>
+    </p>{% if commit.files %}
+    <p class="review-note if-commit">
+        GitHub will ask you to let “ARENA preview reviews” act for you. If you may not push to this branch, nothing is
+        committed and nothing is posted. The permission is used this once and removed straight after, so GitHub asks
+        again each time; this site never keeps it.
+    </p>{% endif %}
 </div>
 {% endblock %}
 

@@ -21,11 +21,15 @@ collects the comments is the preview, which renders a PR author's HTML, so every
 happens on the main site instead (PREVIEW_SITE_URL / MAIN_SITE_URL), behind a confirmation page that shows exactly
 what will be posted.
 
+With REVIEW_COMMITS, that page also has a choice for the edits: suggestions, or one commit on the PR's branch, made with
+the reviewer's token, so only by someone who may push there.
+
 Environment:
   GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET   the GitHub App's OAuth credentials (posting is off without them)
   MAIN_SITE_URL, PREVIEW_SITE_URL                  the two origins (unset: one origin serves both, for development)
-  REVIEW_COMMITS                                   "1" adds "Commit" (push a reviewer's edits to the PR's branch);
-                                                   off by default, which needs only "Pull requests" on the App
+  REVIEW_COMMITS                                   "1" lets reviewers commit their edits to the PR's branch (the App then
+                                                   needs "Contents" too). Only with the two origins set, on different
+                                                   hosts, or in development
   GH_TOKEN                                         (already used) reads the PR's diff and comments
   GITHUB_API_URL, GITHUB_WEB_URL                   only to point at a stand-in GitHub, in development and tests
 """
@@ -44,9 +48,10 @@ import secrets
 import threading
 import time
 import unicodedata
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 import requests
+from django.conf import settings
 from django.core.cache import cache
 from django.http import Http404, HttpResponse, HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.shortcuts import redirect, render
@@ -104,8 +109,11 @@ def posting_enabled() -> bool:
 
 def commits_enabled() -> bool:
     """Whether reviewers can commit their edits from the preview. Off, edits go only into reviews, as suggestions
-    the PR's author applies on GitHub, and the GitHub App needs no "Contents" permission."""
-    return os.environ.get("REVIEW_COMMITS", "") == "1"
+    the PR's author applies on GitHub, and the GitHub App needs no "Contents" permission. It stays off while previews,
+    which are a PR author's HTML, share a host with the page that commits (hosts.py)."""
+    main, preview = (urlsplit(os.environ.get(name, "")).hostname for name in ("MAIN_SITE_URL", "PREVIEW_SITE_URL"))
+    apart = bool(main and preview and main != preview)
+    return os.environ.get("REVIEW_COMMITS", "") == "1" and (apart or settings.DEBUG)
 
 
 def _read_headers() -> dict:
@@ -182,7 +190,7 @@ class _Budget:
             self._spent.setdefault(who, collections.deque()).append((now, amount))
 
 
-_STARTS = _Budget(60, 10 * 60)  # reviews (or commits) one address can bring to the confirmation page in 10 minutes
+_STARTS = _Budget(60, 10 * 60)  # reviews one address can bring to the confirmation page in 10 minutes
 _RENDERING = _Budget(10, 60)  # seconds of markdown rendering for one address in a minute
 
 
@@ -836,7 +844,7 @@ def parse_draft(raw: str) -> dict:
             raise ValueError("bad lines")
         clean = {"kind": item["kind"], "path": path, "start": start, "end": end}
         if isinstance(item.get("id"), str) and re.fullmatch(r"[a-z0-9]{1,24}", item["id"]):
-            clean["id"] = item["id"]  # the preview's own id for it, handed back once it's committed
+            clean["id"] = item["id"]  # the preview's own id for it, handed back once it's posted
         for key in ("body", "quote", "line", "under", "replacement", "original"):
             if item.get(key) is not None:
                 clean[key] = _text(item[key], MAX_EDIT if key in ("replacement", "original") else MAX_TEXT, key)
@@ -882,9 +890,10 @@ def plan_edit(item: dict, where: dict, sources: tuple | None = None) -> dict:
     """A suggested edit as a text replacement that can be found again in a later version of the file: the lines it
     changes, with up to two unchanged lines either side to tell it apart from other copies of the same text. Given
     the file's `sources` (ReviewContext.sources), it takes as many more as that needs: two exercises' difficulty
-    boxes are the same six lines, and an edit to one is told from the other by the heading above. The lines are the
-    pull request's; for an edit of lines that main wrote they are the page's, so it is found nowhere in the pull
-    request's file, rather than on a copy there."""
+    boxes are the same six lines, and an edit to one is told from the other by the heading above. An edit that adds
+    lines takes the two on each side also at the edge of its block: once it is in the file it isn't found there, and
+    so isn't added a second time. The lines are the pull request's; for an edit of lines that main wrote they are the
+    page's, so it is found nowhere in the pull request's file, rather than on a copy there."""
     old = where["lines"]
     new = new_lines(item)
     a, b, c, d = changed_span(old, new)
@@ -894,7 +903,10 @@ def plan_edit(item: dict, where: dict, sources: tuple | None = None) -> dict:
         merged, head, line_map = sources
         there = line_map.head_range(where["merged_start"] + a, where["merged_start"] + b - 1)
         lines, first = (head, there[0] - 1) if there else (merged, where["merged_start"] - 1 + a)
-        before, after = _told_apart(lines, first, first + b - a, len(before), len(after))
+        last, above, below = first + b - a, len(before), len(after)
+        if d - c > b - a:
+            above, below = min(2, first), min(2, len(lines) - last)
+        before, after = _told_apart(lines, first, last, above, below)
     return {
         "id": item.get("id"),
         "path": where["path"],
@@ -936,8 +948,13 @@ def apply_edits(text: str, edits: list[dict]) -> tuple[str, list[str]]:
     lines = text.split("\n")
     spans, problems = [], []
     for edit in edits:
-        hits = [i + len(edit["before"]) for i in _find(lines, edit["before"] + edit["old"] + edit["after"])]
-        if len(hits) == 1:
+        hits, there = ([i + len(edit["before"]) for i in _find(lines, edit["before"] + edit[version] + edit["after"])]
+                       for version in ("old", "new"))
+        added = len(edit["new"]) - len(edit["old"])
+        # Lines added at the end of a file: where they go is still found once they are there
+        if added > 0 and any(0 <= hit - t <= added for hit in hits for t in there):
+            problems.append(f"{edit['path']} line {edit['hint']}: the pull request's file has the lines you added already")
+        elif len(hits) == 1:
             spans.append((hits[0], hits[0] + len(edit["old"]), edit))
         elif not hits:
             problems.append(f"{edit['path']} line {edit['hint']}: the text you edited isn't in the pull request's file "
@@ -1006,7 +1023,8 @@ def page_config(preview: dict, request) -> dict:
         "pr": preview["pr"],
         "enabled": bool(preview["masters"]),
         "startUrl": f"{main}/review/pr-{preview['pr']}/start/" if request else "",
-        "commitUrl": f"{main}/review/pr-{preview['pr']}/commit/" if request and commits_enabled() else "",
+        # Where edits can be committed, if they can be: on the same page
+        "commitUrl": f"{main}/review/pr-{preview['pr']}/start/" if request and commits_enabled() else "",
         "patchUrl": f"{main}/review/pr-{preview['pr']}/patch/" if request else "",
         "prUrl": preview["pr_url"],
         # To show an edit to a code cell as the website will: the converter's files, and the worker that runs them
@@ -1220,6 +1238,13 @@ def _pending_key(review_id: str) -> str:
     return f"arena-review:{review_id}"
 
 
+def _named(item: dict) -> str:
+    """A draft item in a few words."""
+    said = (item.get("body") or item.get("replacement") or "").strip().split("\n")[0][:60]
+    what = "edit" if item["kind"] == "suggestion" else "comment"
+    return f"the {what} on {item['path'].rsplit('/', 1)[-1]} near line {item['start']}" + (f" (“{said}”)" if said else "")
+
+
 def _moved(context: ReviewContext, items: list[dict]) -> list[str]:
     """Put each draft item on the lines its block has now (ReviewContext.anchor), in place. Returns a description
     of each item whose block is gone: nothing should be posted then."""
@@ -1228,9 +1253,7 @@ def _moved(context: ReviewContext, items: list[dict]) -> list[str]:
         try:
             item["start"], item["end"] = context.anchor(item)
         except Moved:
-            said = (item.get("body") or item.get("replacement") or "").strip().split("\n")[0][:60]
-            what = "edit" if item["kind"] == "suggestion" else "comment"
-            gone.append(f"the {what} on {item['path'].rsplit('/', 1)[-1]} near line {item['start']}" + (f" (“{said}”)" if said else ""))
+            gone.append(_named(item))
     return gone
 
 
@@ -1251,6 +1274,50 @@ def _too_many_starts(request, pr: int):
                      "submit yours again from the preview.", "pr": pr}, status=429)
     _STARTS.spend(who)
     return None
+
+
+def _cant_commit(pull: dict) -> str:
+    """Why nothing can be committed to this pull request's branch (`pull`: GitHub's answer about it), or ""."""
+    branch, main = pull["head"]["ref"], pull["base"]["repo"]["default_branch"]
+    if pull["state"] != "open":
+        return "This pull request has been merged or closed."
+    if (pull["head"]["repo"] or {}).get("full_name") != pull["base"]["repo"]["full_name"]:
+        return "This pull request comes from a fork (someone's own copy of the repo), and the site can't commit to one."
+    if branch == main or ".." in branch:  # (git allows no ".." in a name: in an address it would lead to another branch)
+        return f"This pull request's branch is {reveal(branch)}, the repo's own, and nothing is committed straight to that."
+    return ""
+
+
+def _plan_commit(context: ReviewContext, items: list[dict], planned: list[dict]) -> dict:
+    """What committing a review's edits would do to the pull request's branch as it is now: {"edits", "branch",
+    "message"}, for _commit, and for the page the change to each of the "files" and the pull request's "author". Or
+    {"why_not"}, a sentence, if they can't be committed."""
+    try:
+        pull = _github_get(f"/repos/{repo()}/pulls/{context.pr}", keep=0)
+        if (why_not := _cant_commit(pull)):
+            return {"why_not": why_not}
+        edits, files, problems, why = [], [], [], []
+        for item, p in zip(items, planned):
+            if p["is_suggestion"]:
+                edits.append(plan_edit(item, p["where"], context.sources(item["path"])))
+                if item.get("body", "").strip():
+                    why.append(f"{item['path'].rsplit('/', 1)[-1]} line {edits[-1]['hint']}: {item['body'].strip()}")
+        for path in sorted({e["path"] for e in edits}):
+            old = _github_get(f"/repos/{repo()}/contents/{path}?ref={pull['head']['sha']}", accept="application/vnd.github.raw",
+                              keep=3600)
+            new, bad = apply_edits(old, [e for e in edits if e["path"] == path])
+            problems += bad
+            files.append({"path": path, "file": path.rsplit("/", 1)[-1],
+                          "diff": [(sign, reveal(line)) for sign, line in file_diff(path, old, new)]})
+    except (requests.RequestException, KeyError, TypeError, ValueError) as e:
+        logger.warning("commit to PR #%s: %s", context.pr, e)
+        return {"why_not": "The pull request's branch couldn't be read from GitHub just now."}
+    if problems:
+        return {"why_not": "; ".join(p.rsplit("/", 1)[-1] for p in problems) + "."}
+    # (the reasons typed with the edits aren't posted anywhere else)
+    message = f"Edit {', '.join(f['file'] for f in files)} from the website preview" + "".join("\n\n" + w for w in why)
+    return {"edits": edits, "branch": pull["head"]["ref"], "message": reveal(message), "files": files,
+            "author": pull["user"]["login"]}
 
 
 @csrf_exempt  # the preview is another origin, by design; nothing happens here until "Post" on the page it returns
@@ -1296,12 +1363,15 @@ def start(request, pr: int):
         if len(p["comment"]["body"]) > MAX_COMMENT:
             return _refused(request, pr, f"The edit at {where} changes too much to post as one comment. Make it as "
                             "two or more smaller edits.")
+    n_edits = sum(p["is_suggestion"] for p in planned)
+    commit = _plan_commit(context, draft["items"], planned) if n_edits and commits_enabled() else {}
     review_id = secrets.token_urlsafe(16)
     nonce = secrets.token_urlsafe(24)
     cache.set(_pending_key(review_id), {
         "pr": pr, "head_sha": context.head_sha, "summary": draft["summary"],
-        "comments": [{"mode": p["mode"], "comment": p["comment"]} for p in planned], "nonce": nonce,
-        "ids": [i["id"] for i in draft["items"] if i.get("id")],
+        "comments": [{"mode": p["mode"], "comment": p["comment"], "is_edit": p["is_suggestion"], "id": item.get("id", ""),
+                      "named": reveal(_named(item))} for item, p in zip(draft["items"], planned)], "nonce": nonce,
+        "ids": [i["id"] for i in draft["items"] if i.get("id")], "commit": commit,
         "back": _safe_back_url(request, request.POST.get("back", "")), "report": report_of(request.POST.get("draft", "")),
     }, REVIEW_TTL)
     response = render(request, "previews/review_confirm.html", {
@@ -1318,7 +1388,8 @@ def start(request, pr: int):
         # (drawn on the page, by maths.js, which is loaded only if there is some)
         "maths": any("$" in row["text"] for item in shown if item["prose"] for row in item["rows"]),
         "n_suggestions": sum(p["is_suggestion"] and p["mode"] == "line" for p in planned),
-        "n_edits": sum(p["is_suggestion"] for p in planned),  # what "Download as .patch" would hold
+        "n_edits": n_edits,  # what "Download as .patch" would hold
+        "commit": commit, "branch": reveal(commit.get("branch", "")), "n_comments": len(planned) - n_edits,
         "posting_enabled": posting_enabled(),
         "back_url": _safe_back_url(request, request.POST.get("back", "")),
         "report": report_of(request.POST.get("draft", "")),  # for "Copy my edits"
@@ -1377,68 +1448,6 @@ def patch(request, pr: int):
     return response
 
 
-@csrf_exempt  # as start(): nothing is written until "Commit" on the page this returns
-@require_POST
-@never_cache
-def commit_start(request, pr: int):
-    """The preview's "Commit": apply the suggested edits to the PR's files, and show the diff that would be committed."""
-    if not commits_enabled():
-        return render(request, "previews/review_result.html", {
-            "error": "Committing from the preview is off on this site. Go back and submit your edits as a review: "
-                     "they become suggestions the PR's author can commit on GitHub.", "pr": pr}, status=403)
-    if (busy := _too_many_starts(request, pr)) is not None:
-        return busy
-    try:
-        draft = parse_draft(request.POST.get("draft", ""))
-    except (ValueError, json.JSONDecodeError) as e:
-        return _refused(request, pr, f"Those edits couldn't be read: {e}")
-    items = [i for i in draft["items"] if i["kind"] == "suggestion" and i.get("replacement") is not None]
-    if not items:
-        return _refused(request, pr, "There are no edits to commit.")
-    try:
-        context = _context_for(pr)
-        if (moved := _moved(context, items)):
-            return _moved_page(request, pr, moved)
-        head = _github_get(f"/repos/{repo()}/pulls/{pr}")["head"]
-        located = [(i, context.locate(i["path"], i["start"], i["end"])) for i in items]
-        edits = [plan_edit(i, w, context.sources(w["path"])) for i, w in located]
-        broken = [f"{w['path'].rsplit('/', 1)[-1]} line {w['head_start'] or w['merged_start']}: {why} (redo or delete it)"
-                  for i, w in located if (why := structure_problem(w["lines"], new_lines(i)))]
-        files = []
-        for path in sorted({e["path"] for e in edits}):
-            old = "\n".join(context.sources(path)[1])
-            new, problems = apply_edits(old, [e for e in edits if e["path"] == path])
-            files.append({"path": path, "file": path.rsplit("/", 1)[-1], "problems": problems,
-                          "diff": [(sign, reveal(line)) for sign, line in file_diff(path, old, new)]})
-    except Http404:
-        return _refused(request, pr, GONE)
-    except (requests.RequestException, KeyError, TypeError) as e:
-        logger.warning("commit start for PR #%s: %s", pr, e)
-        return _refused(request, pr, "Couldn't read the pull request from GitHub. Try again in a minute.", status=502)
-    problems = broken + [p for f in files for p in f["problems"]]
-    names = sorted({f["file"] for f in files})
-    message = f"Edit {', '.join(names)} from the website preview"
-    review_id = secrets.token_urlsafe(16)
-    nonce = secrets.token_urlsafe(24)
-    back = _safe_back_url(request, request.POST.get("back", ""))
-    if not problems:
-        cache.set(_pending_key(review_id), {
-            "kind": "commit", "pr": pr, "edits": edits, "message": message, "nonce": nonce, "back": back,
-            "head_repo": (head.get("repo") or {}).get("full_name", ""), "head_ref": head.get("ref", ""),
-            "report": report_of(request.POST.get("draft", "")),
-        }, REVIEW_TTL)
-    response = render(request, "previews/review_commit_confirm.html", {
-        "hidden_characters": any(_HIDDEN_RE.search(i["replacement"]) for i in items),
-        "pr": pr, "pr_url": f"{web_url()}/{repo()}/pull/{pr}", "review_id": review_id, "files": files,
-        "problems": problems, "n_edits": len(edits), "message": message, "head_ref": head.get("ref", ""),
-        "posting_enabled": posting_enabled(), "back_url": back,
-        "report": report_of(request.POST.get("draft", "")),
-    })
-    response.set_cookie(_cookie_name(request, review_id), nonce, max_age=REVIEW_TTL, secure=request.is_secure(),
-                        httponly=True, samesite="Lax", path="/")
-    return response
-
-
 def _safe_back_url(request, url: str) -> str:
     """The preview page the review came from, if it is one (the value comes from that page)."""
     preview = os.environ.get("PREVIEW_SITE_URL", "").rstrip("/") or request.build_absolute_uri("/").rstrip("/")
@@ -1466,10 +1475,13 @@ def authorize(request, review_id: str):
     if pending is None:
         return _refused(request, 0, "This review has expired, or was started in another browser. Your comments and "
                         "edits are still in the browser you made them in: submit them again from the preview.")
-    if pending.get("kind") == "commit":
-        message = request.POST.get("message", "").strip()
-        if message:
-            pending["message"] = message[:2000]
+    # Only this page's own form says whether to commit, and what is committed is what start() worked out
+    pending["committing"] = request.POST.get("how") == "commit"
+    if pending["committing"]:
+        if not commits_enabled() or not pending["commit"].get("edits"):
+            return _refused(request, pending["pr"], "These edits can't be committed from here. Submit them again from the preview.")
+        # (a browser sends the ends of a text box's lines as CRLF)
+        pending["message"] = request.POST.get("message", "").replace("\r\n", "\n").strip() or pending["commit"]["message"]
     state = secrets.token_urlsafe(24)
     verifier = secrets.token_urlsafe(48)
     pending.update(state=state, verifier=verifier)
@@ -1487,8 +1499,10 @@ def authorize(request, review_id: str):
     return redirect(f"{web_url()}/login/oauth/authorize?{query}")
 
 
-def _post_review(token: str, pending: dict) -> dict:
-    """Post the review with the reviewer's token. Returns {"url", "posted", "errors"}, and
+def _post_review(token: str, pending: dict, until: float | None = None) -> dict:
+    """Post the review with the reviewer's token, by `until` (on time.monotonic's clock). Returns {"url", "posted",
+    "errors"}, and
+      "there"       those of its comments that are known to be on the pull request now ("summary" for the overall one)
       "already"     how many of its comments the pull request had already, and so were not posted again
       "summary"     the overall comment was posted
       "unsure"      GitHub gave no answer or a server error, and not all of the review is on the pull request
@@ -1500,40 +1514,52 @@ def _post_review(token: str, pending: dict) -> dict:
     line_comments = [c["comment"] for c in pending["comments"] if c["mode"] == "line"]
     file_comments = [c["comment"] for c in pending["comments"] if c["mode"] == "file"]
     head_sha, summary = pending["head_sha"], pending["summary"] or ""
-    started, give_up = time.time(), time.monotonic() + POSTING_FOR
-    result = {"url": None, "posted": 0, "errors": [], "unfinished": False, "already": 0, "unsure": False, "summary": False}
+    started, give_up = time.time(), until or time.monotonic() + POSTING_FOR
+    patience = lambda: max(2, min(GITHUB_GIVES, give_up - 2 - time.monotonic()))  # (two more: to look what came of it)
+    result = {"url": None, "posted": 0, "errors": [], "unfinished": False, "already": 0, "unsure": False, "summary": False,
+              "there": []}
+    if give_up - time.monotonic() < 8:  # (after a slow commit: a review begun now might not be reported in time)
+        result["errors"].append("GitHub took so long that there was no time left to post anything.")
+        return result
+    read_by = min(time.monotonic() + LOOK_FOR, give_up - 6)
 
     # What the pull request already has of this review is not posted again: a second submit (after an error that
     # wasn't one, or a click too many) adds nothing
     try:
-        there = _on_the_pr(headers, base, head_sha, started - LOOKED_BACK, time.monotonic() + LOOK_FOR)
+        there = _on_the_pr(headers, base, head_sha, started - LOOKED_BACK, read_by)
     except (requests.RequestException, ValueError, TypeError, AttributeError) as e:
         logger.warning("review of PR #%s: its comments couldn't be read first (%s)", pending["pr"], type(e).__name__)
         there = {}
     new_lines = [c for c in line_comments if _sent_key(c) not in there]
     new_files = [c for c in file_comments if _sent_key(c) not in there]
-    result["already"] = len(line_comments) + len(file_comments) - len(new_lines) - len(new_files)
+    result["there"] = [c for c in line_comments + file_comments if _sent_key(c) in there]
+    result["already"] = len(result["there"])
     if (earlier := next((there[key] for c in line_comments + file_comments if there.get(key := _sent_key(c))), None)):
         result["url"] = f"{web_url()}/{repo()}/pull/{pending['pr']}#pullrequestreview-{earlier}"
 
     if summary and result["already"]:  # was it posted with them?
-        resp = _answer(lambda: requests.get(f"{base}/reviews", headers=headers, timeout=5, params={"per_page": 100}))
+        resp = _answer(lambda: requests.get(f"{base}/reviews", headers=headers, params={"per_page": 100},
+                                            timeout=max(2, read_by - time.monotonic())))
         if resp is not None and resp.ok and any(
                 r["commit_id"] == head_sha and (r["body"] or "").replace("\r\n", "\n").strip() == summary for r in resp.json()):
             summary = ""
+            result["there"].append("summary")
     if new_lines or summary:
-        resp = _answer(lambda: requests.post(f"{base}/reviews", headers=headers, timeout=GITHUB_GIVES, json={
+        resp = _answer(lambda: requests.post(f"{base}/reviews", headers=headers, timeout=patience(), json={
             "commit_id": head_sha, "event": "COMMENT", "body": summary, "comments": new_lines,
         }))
         if resp is not None and resp.ok:
             result["url"] = resp.json().get("html_url")
             result["posted"] += len(new_lines)
+            result["there"] += new_lines
             result["summary"] = bool(summary)
         elif resp is None or resp.status_code >= 500:
             _see_what_was_posted(result, resp, "the review", headers, base, head_sha, new_lines, started, give_up)
         else:
             result["unfinished"] = _has_one_unfinished(resp)
             result["errors"].append(f"The review was refused by GitHub ({resp.status_code}): {_github_message(resp)}")
+        if not result["errors"]:
+            result["there"].append("summary")
     for n, comment in enumerate(new_files):
         if result["unfinished"]:
             break  # GitHub refuses each of these for the same reason
@@ -1541,10 +1567,11 @@ def _post_review(token: str, pending: dict) -> dict:
             left = len(new_files) - n
             result["errors"].append(f"There was no time left to post {left} comment{'s' if left != 1 else ''} on whole files.")
             break
-        resp = _answer(lambda: requests.post(f"{base}/comments", headers=headers, timeout=GITHUB_GIVES,
+        resp = _answer(lambda: requests.post(f"{base}/comments", headers=headers, timeout=patience(),
                                              json={"commit_id": head_sha, **comment}))
         if resp is not None and resp.ok:
             result["posted"] += 1
+            result["there"].append(comment)
             result["url"] = result["url"] or resp.json().get("html_url")
         elif resp is None or resp.status_code >= 500:
             _see_what_was_posted(result, resp, f"a comment on {comment['path']}", headers, base, head_sha, [comment],
@@ -1556,7 +1583,7 @@ def _post_review(token: str, pending: dict) -> dict:
     return result
 
 
-POSTING_FOR = 22  # seconds a review may take to post and to check: Heroku gives the whole request 30
+POSTING_FOR = 22  # seconds a commit and a review may take, with the sign-in and the checks: Heroku gives the request 30
 GITHUB_GIVES = 15  # seconds to wait for GitHub's answer to one write (it ends its own work on a request after 10)
 CHECKED_EVERY = 2.5  # seconds between two looks at the pull request for what GitHub didn't confirm
 LOOKED_BACK = 30 * 24 * 3600  # seconds back within which the same comment on the same lines is this review, posted before
@@ -1636,7 +1663,7 @@ def _see_what_was_posted(result: dict, resp, what: str, headers: dict, base: str
         time.sleep(CHECKED_EVERY)
     if found and len(found) == len(set(wanted)):
         review_id = next((i for i in found.values() if i), None)
-        state, url = _review_state(headers, base, review_id)
+        state, url = _review_state(headers, base, review_id, give_up)
         if state == "PENDING":  # written, and not published: only the reviewer can finish it, on GitHub
             logger.warning("posting a review: GitHub gave %s, and left the review unpublished", said)
             result["unfinished"] = True
@@ -1644,6 +1671,7 @@ def _see_what_was_posted(result: dict, resp, what: str, headers: dict, base: str
             return
         logger.warning("posting a review: GitHub gave %s, and posted it", said)
         result["posted"] += len(comments)
+        result["there"] += comments
         result["url"] = result["url"] or url
         return
     result["unsure"] = True
@@ -1654,17 +1682,18 @@ def _see_what_was_posted(result: dict, resp, what: str, headers: dict, base: str
     else:
         n = sum(1 for key in wanted if key in found)
         result["posted"] += n
+        result["there"] += [c for c, key in zip(comments, wanted) if key in found]
         waited = max(1, round(time.time() - started))
         result["errors"].append(f"GitHub gave {said} while posting {what}: {waited} seconds on, {n} of its "
                                 f"{len(wanted)} comment{'s are' if len(wanted) != 1 else ' is'} on the pull request.")
 
 
-def _review_state(headers: dict, base: str, review_id) -> tuple[str | None, str | None]:
+def _review_state(headers: dict, base: str, review_id, give_up: float) -> tuple[str | None, str | None]:
     """(state, address) of a review on the pull request, or (None, None) if it can't be read."""
     if not review_id:
         return None, None
     try:
-        resp = requests.get(f"{base}/reviews/{review_id}", headers=headers, timeout=4)
+        resp = requests.get(f"{base}/reviews/{review_id}", headers=headers, timeout=max(2, min(4, give_up + 2 - time.monotonic())))
         resp.raise_for_status()
         data = resp.json()
         return data.get("state"), data.get("html_url")
@@ -1680,63 +1709,102 @@ def _has_one_unfinished(resp) -> bool:
     return resp.status_code == 422 and "pending review" in _github_message(resp).lower()
 
 
-def _commit(token: str, pending: dict) -> dict:
-    """Commit the edits to the PR's branch with the user's token, as one commit on its current head.
-    Returns {"sha", "url", "errors"}; with errors, nothing was committed."""
+def _commit(token: str, pending: dict, until: float) -> dict:
+    """Commit the edits to the PR's branch with the user's token, as one commit on its current head, by `until` (on
+    time.monotonic's clock). Returns {"sha", "url", "errors", "unsure"}. Without a sha nothing was committed; unless it
+    is "unsure": then GitHub didn't say."""
+    plan, api = pending["commit"], f"{api_url()}/repos/{repo()}"
     headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
                "X-GitHub-Api-Version": "2022-11-28"}
-    head_repo, ref = pending["head_repo"], pending["head_ref"]
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", head_repo) or not ref or ".." in ref:
-        return {"sha": None, "url": None, "errors": ["The pull request's branch couldn't be read."]}
-    # The branch's name is the PR author's choice, and git allows "#" and "%" in one: unquoted, "main#x" in a URL
-    # would name the branch "main"
-    ref = quote(ref, safe="/")
-    api = f"{api_url()}/repos/{head_repo}"
-    no_access = ("You don't have permission to push to this pull request's branch, so nothing was committed. "
-                 "Go back to the preview and submit your edits as a review instead.")
 
-    resp = requests.get(f"{api}/git/ref/heads/{ref}", headers=headers, timeout=15)
-    if resp.status_code in (403, 404):
-        return {"sha": None, "url": None, "errors": [no_access]}
-    resp.raise_for_status()
-    parent = resp.json()["object"]["sha"]
+    def refused(*errors: str, unsure: bool = False) -> dict:
+        return {"sha": None, "url": None, "errors": list(errors), "unsure": unsure}
 
-    tree, problems = [], []
-    for path in sorted({e["path"] for e in pending["edits"]}):
-        resp = requests.get(f"{api}/contents/{path}?ref={parent}", timeout=15,
-                            headers={**headers, "Accept": "application/vnd.github.raw"})
+    def patience() -> float:
+        """Seconds to wait for GitHub's next answer. The last five of the time there is are for looking at the branch."""
+        if (left := until - 5 - time.monotonic()) < 1:
+            raise requests.Timeout("no time left")
+        return min(left, 10)
+
+    def get(path: str, accept: str = "application/vnd.github+json", wait: float | None = None):
+        resp = requests.get(api + path, headers={**headers, "Accept": accept}, timeout=wait or patience())
         resp.raise_for_status()
-        old = resp.content.decode("utf-8")
-        new, why = apply_edits(old, [e for e in pending["edits"] if e["path"] == path])
-        problems += why
-        if new != old:
-            tree.append({"path": path, "mode": "100644", "type": "blob", "content": new})
-    if problems:
-        return {"sha": None, "url": None, "errors": ["Nothing was committed: the branch has changed since you opened "
-                                                       "the preview, and some edits no longer fit.", *problems]}
-    if not tree:
-        return {"sha": None, "url": None, "errors": ["Your edits are already in the pull request."]}
+        return resp
 
-    base_tree = requests.get(f"{api}/git/commits/{parent}", headers=headers, timeout=15)
-    base_tree.raise_for_status()
-    resp = requests.post(f"{api}/git/trees", headers=headers, timeout=20,
-                         json={"base_tree": base_tree.json()["tree"]["sha"], "tree": tree})
-    if resp.status_code in (403, 404):
-        return {"sha": None, "url": None, "errors": [no_access]}
-    resp.raise_for_status()
-    resp = requests.post(f"{api}/git/commits", headers=headers, timeout=20,
-                         json={"message": pending["message"], "tree": resp.json()["sha"], "parents": [parent]})
-    resp.raise_for_status()
-    sha = resp.json()["sha"]
-    # Not forced: if someone pushed in the meantime, this fails rather than dropping their commit
-    resp = requests.patch(f"{api}/git/refs/heads/{ref}", headers=headers, timeout=15, json={"sha": sha, "force": False})
-    if resp.status_code in (403, 404):
-        return {"sha": None, "url": None, "errors": [no_access]}
-    if resp.status_code == 422:
-        return {"sha": None, "url": None, "errors": ["Someone pushed to the branch while you were committing. "
-                                                       "Nothing was committed: try again."]}
-    resp.raise_for_status()
-    return {"sha": sha, "url": f"{web_url()}/{repo()}/pull/{pending['pr']}/commits/{sha}", "errors": []}
+    def post(path: str, body: dict) -> str:
+        resp = requests.post(api + path, headers=headers, timeout=patience(), json=body)
+        resp.raise_for_status()
+        return resp.json()["sha"]
+
+    def look(sha: str, parent: str, unknown: bool) -> str:
+        """Where the branch is, when GitHub's answer to the last step was a no, or ("unknown") an error or none at all:
+        "there" (this commit is on it), "moved" (this one isn't, somebody else's is), "still" where it was, or "" if
+        that can't be read."""
+        seen = ""
+        while True:
+            try:
+                at = get(f"/git/ref/{ref}", wait=2).json()["object"]["sha"]
+                # (somebody can have pushed on top of it by now)
+                if at == sha or unknown and at != parent and \
+                        get(f"/compare/{sha}...{at}?per_page=1", wait=2).json()["status"] == "ahead":
+                    return "there"
+                if at != parent:
+                    return "moved"
+                seen = "still"
+            except (requests.RequestException, KeyError, TypeError, ValueError) as e:
+                logger.warning("committing: the branch couldn't be read (%s)", type(e).__name__)
+            if not unknown or time.monotonic() + CHECKED_EVERY > until - 2:
+                return seen
+            time.sleep(CHECKED_EVERY)
+
+    try:
+        if (get("").json().get("permissions") or {}).get("push") is False:
+            return refused("You don't have permission to push to this pull request's branch.")
+        pull = get(f"/pulls/{pending['pr']}").json()
+        if (why_not := _cant_commit(pull)):
+            return refused(why_not)
+        if pull["head"]["ref"] != plan["branch"]:
+            return refused("This pull request has another branch now.")
+        # The branch's name is the PR author's choice, and git allows "#" and "%" in one: unquoted, "main#x" in a URL
+        # would name the branch "main"
+        ref = f"heads/{quote(plan['branch'], safe='/')}"
+        for again in (True, False):
+            parent = get(f"/git/ref/{ref}").json()["object"]["sha"]
+            files, problems = [], []
+            for path in sorted({e["path"] for e in plan["edits"]}):
+                old = get(f"/contents/{path}?ref={parent}", accept="application/vnd.github.raw").content.decode("utf-8")
+                new, why = apply_edits(old, [e for e in plan["edits"] if e["path"] == path])
+                problems += why
+                files.append({"path": path, "mode": "100644", "type": "blob", "content": new})
+            if problems:
+                return refused("The branch has changed since you opened the page, and some of your edits don't fit any more.",
+                               *(p.rsplit("/", 1)[-1] for p in problems))
+            tree = post("/git/trees", {"base_tree": get(f"/git/commits/{parent}").json()["tree"]["sha"], "tree": files})
+            sha = post("/git/commits", {"message": pending["message"], "tree": tree, "parents": [parent]})
+            # Only this makes it part of the branch. Not forced: if someone pushed in the meantime, it fails rather than
+            # dropping their commit
+            wait = patience()
+            resp = _answer(lambda: requests.patch(f"{api}/git/refs/{ref}", headers=headers, timeout=wait,
+                                                  json={"sha": sha, "force": False}))
+            unknown = resp is None or resp.status_code >= 500
+            seen = "there" if not unknown and resp.ok else look(sha, parent, unknown)
+            if seen == "there":
+                return {"sha": sha, "url": f"{web_url()}/{repo()}/pull/{pending['pr']}/commits/{sha}", "errors": [], "unsure": False}
+            if seen == "moved":
+                if again:
+                    continue
+                return refused("Others are pushing to this branch right now. Wait until they're done, then submit again.")
+            if unknown:
+                said = "no answer" if resp is None else f"a server error ({resp.status_code})"
+                logger.warning("committing to PR #%s: GitHub gave %s to the last step", pending["pr"], said)
+                return refused(f"GitHub gave {said} to the last step of the commit, and after that " + (
+                    "the commit wasn't on the branch yet." if seen else "the branch couldn't be read."), unsure=True)
+            return refused(f"GitHub didn't take the commit ({resp.status_code}): {_github_message(resp)}")
+    except requests.HTTPError as e:
+        return refused(f"GitHub didn't take the commit ({e.response.status_code}): {_github_message(e.response)}")
+    except (requests.RequestException, KeyError, TypeError, ValueError) as e:
+        logger.warning("committing to PR #%s: %s", pending["pr"], type(e).__name__)
+        return refused("GitHub didn't answer. Try again in a minute.")
 
 
 def _github_message(resp) -> str:
@@ -1754,18 +1822,20 @@ def _forget_comments(pr: int) -> None:
             del _api_cache[key]
 
 
-def _revoke(token: str) -> None:
+def _revoke(token: str, until: float) -> None:
     """Take back what the reviewer gave for this one review: their authorization of the App, which revokes this
     token and any other the App holds for them. GitHub then asks them again for the next review, so a review can
     never be posted in their name by a page that sends their browser here without their seeing GitHub's own
-    screen. If the authorization can't be removed, the token alone is revoked."""
+    screen. If the authorization can't be removed, the token alone is revoked. `until`: when the review had to be
+    posted by, on time.monotonic's clock. These two tries end within eight seconds of that."""
     client_id = os.environ["GITHUB_APP_CLIENT_ID"]
     for what in ("grant", "token"):
         try:
             resp = requests.delete(
                 f"{api_url()}/applications/{client_id}/{what}",
                 auth=(client_id, os.environ["GITHUB_APP_CLIENT_SECRET"]),
-                headers={"Accept": "application/vnd.github+json"}, json={"access_token": token}, timeout=10,
+                headers={"Accept": "application/vnd.github+json"}, json={"access_token": token},
+                timeout=max(1, min(10, (until + 6 - time.monotonic()) / 2)),
             )
             if resp.status_code == 204:
                 return
@@ -1778,7 +1848,9 @@ def _revoke(token: str) -> None:
 @require_GET
 @never_cache
 def github_callback(request):
-    """GitHub's redirect after consent: exchange the code, post the review, revoke the token, say how it went."""
+    """GitHub's redirect after consent: exchange the code, commit the edits if that was chosen, post the review, revoke
+    the token, say how it went."""
+    until = time.monotonic() + POSTING_FOR
     state = request.GET.get("state", "")
     review_id = cache.get(f"arena-review-state:{state}") if state else None
     pending = _pending(request, review_id) if review_id else None
@@ -1791,9 +1863,11 @@ def github_callback(request):
     cache.delete(f"arena-review-state:{state}")
     cache.delete(_pending_key(review_id))
     pr_url = f"{web_url()}/{repo()}/pull/{pending['pr']}"
+    committing = pending.get("committing")
+    nothing = "nothing was committed or posted" if committing else "nothing was posted"
     if request.GET.get("error") or not request.GET.get("code"):
         return render(request, "previews/review_result.html",
-                      {"error": "GitHub sign-in was cancelled, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url,
+                      {"error": f"GitHub sign-in was cancelled, so {nothing}.", "pr": pending["pr"], "pr_url": pr_url,
                        "back_url": pending.get("back", ""), "report": pending.get("report", "")})
     try:
         resp = requests.post(f"{web_url()}/login/oauth/access_token", headers={"Accept": "application/json"}, timeout=10,
@@ -1809,44 +1883,43 @@ def github_callback(request):
         token = None
     if not token:
         return render(request, "previews/review_result.html",
-                      {"error": "GitHub didn't accept the sign-in, so nothing was posted.", "pr": pending["pr"], "pr_url": pr_url,
+                      {"error": f"GitHub didn't accept the sign-in, so {nothing}.", "pr": pending["pr"], "pr_url": pr_url,
                        "back_url": pending.get("back", ""), "report": pending.get("report", "")})
-    if pending.get("kind") == "commit":
-        try:
-            result = _commit(token, pending)
-        except (requests.RequestException, KeyError, ValueError):
-            result = {"sha": None, "url": None, "errors": ["Couldn't reach GitHub, so nothing was committed."]}
-        finally:
-            _revoke(token)
-            del token
-        back = pending.get("back", "")
-        ids = [e["id"] for e in pending["edits"] if e.get("id")]
-        if back and result["sha"]:
-            # The preview drops the committed edits from its draft when it sees this
-            back = back.split("#", 1)[0] + "#rv-committed=" + ".".join(ids) + "-" + result["sha"][:7]
-        return _show_result(pending, {
-            "pr": pending["pr"], "pr_url": pr_url, "commit": result, "n_edits": len(pending["edits"]),
-            "errors": result["errors"], "back_url": back, "done": True,
-            "report": pending.get("report", "") if result["errors"] else "",
-        })
+    commit, result = None, {"url": None, "posted": 0, "errors": [], "there": []}
     try:
-        result = _post_review(token, pending)
+        if committing:
+            commit = _commit(token, pending, until)
+            # The edits are in the commit: only the comments are left to post. Nothing is, if it was refused
+            pending["comments"] = [c for c in pending["comments"] if not c["is_edit"]]
+        if not commit or commit["sha"] and (pending["comments"] or pending["summary"]):
+            result = _post_review(token, pending, until)
     except requests.RequestException:
-        result = {"url": None, "posted": 0, "errors": ["Couldn't reach GitHub to post the review."]}
+        result["errors"] = ["Couldn't reach GitHub to post the review."]
     finally:
-        _revoke(token)
+        _revoke(token, until)
         del token
     _forget_comments(pending["pr"])
-    back = pending.get("back", "")
-    if back and not result["errors"]:
-        # The preview drops what was posted from its draft when it sees this
+    back, errors, not_posted = pending.get("back", ""), result["errors"], []
+    # The preview drops what was posted, or committed, from its draft when it sees this
+    if commit and commit["sha"]:
+        comments = pending["comments"]
+        if pending["summary"]:
+            comments.append({"comment": "summary", "id": "summary", "named": "your overall comment"})
+        posted = [c for c in comments if not errors or c["comment"] in result["there"]]
+        not_posted = [c["named"] for c in comments if c not in posted]
+        ids = [i["id"] for i in pending["commit"]["edits"] + posted if i["id"]]
+        back = back and back.split("#", 1)[0] + "#rv-committed=" + ".".join(ids) + "-" + commit["sha"][:7]
+    elif back and not commit and not errors:
         back = back.split("#", 1)[0] + "#rv-posted=" + ".".join(pending.get("ids", []))
+    if commit:
+        errors = commit["errors"] + errors
     return _show_result(pending, {
         "pr": pending["pr"], "pr_url": pr_url, "review_url": result["url"], "posted": result["posted"],
-        "errors": result["errors"], "total": len(pending["comments"]), "done": True,
+        "errors": errors, "total": len(pending["comments"]), "done": True,
         "unfinished": result.get("unfinished", False), "already": result.get("already", 0),
         "unsure": result.get("unsure", False), "summary": result.get("summary", False),
-        "back_url": back, "report": pending.get("report", "") if result["errors"] else "",
+        "commit": commit, "n_edits": len(pending["commit"]["edits"]) if commit else 0, "not_posted": not_posted,
+        "back_url": back, "report": pending.get("report", "") if errors else "",
     })
 
 
@@ -1866,4 +1939,5 @@ def result(request, result_id: str):
         return render(request, "previews/review_result.html",
                       {"check": True, "error": "This page has expired. Your review is on the pull request if it was posted."},
                       status=404)
-    return render(request, "previews/review_result.html", stored["context"])
+    page = "review_commit_result.html" if stored["context"].get("commit") else "review_result.html"
+    return render(request, f"previews/{page}", stored["context"])

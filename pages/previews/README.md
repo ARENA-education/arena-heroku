@@ -268,8 +268,8 @@ On a preview page (`static/previews/js/review.js`):
   lines of their own) has no `$` on the changed line, so `review.display` gives
   the page the whole formula as it was and as it will be, and those are drawn in
   place of its lines. Only changes to prose are drawn (a `$` in a code cell
-  isn't maths, and the commit page, which shows whole files, draws none); the
-  rest of the page stays text. The renderer is KaTeX 0.16.9, the version the site's other
+  isn't maths, and the diff of a commit, which is of whole files, has none
+  drawn); the rest of the page stays text. The renderer is KaTeX 0.16.9, the version the site's other
   pages load from a CDN, kept in `static/previews/vendor/katex-0.16.9/` so that
   the pages which sign in to GitHub run nothing from another site. Its two
   files are the ones in the npm package (checked against the registry's hash),
@@ -317,7 +317,8 @@ On a preview page (`static/previews/js/review.js`):
   fault), and a link back to the preview (unless the preview itself is gone).
   The draft is still in the browser. Once all of a review is posted, the link
   back takes it out of the draft (`#rv-posted=…`), except what you changed
-  after you submitted it.
+  after you submitted it. After a commit it takes out what was committed or
+  posted (`#rv-committed=…`), and the rest stays.
 
 How a block finds its lines: next to each preview page the content repo
 publishes the same page with a marker before every block (a paragraph, a list,
@@ -356,7 +357,7 @@ change as a diff, for a suggestion).
 |---|---|
 | Source-map markers, master files in the preview | content repo: `master_file.py`, `check-master.yml`, `publish-pr-preview.sh` |
 | `…/api/review/master/`, `…/source/`, `…/comments/` (preview origin, read-only, the site's `GH_TOKEN`) | `review.py` |
-| `/review/pr-<N>/start/` → confirm page; `/review/<id>/authorize/` → GitHub; `/review/github/callback/` → post | `review.py`, `templates/previews/review_confirm.html`, `review_result.html` |
+| `/review/pr-<N>/start/` → confirm page; `/review/<id>/authorize/` → GitHub; `/review/github/callback/` → post, or commit and post | `review.py`, `templates/previews/review_confirm.html`, `review_result.html`, `review_commit_result.html` |
 | Markers left out when comparing with main | `strip_source_markers()` in `preview.py` |
 | Split preview origin | `hosts.py` |
 
@@ -444,6 +445,62 @@ above them; if that was renamed, the edit goes to the nearer one as a conflict,
 to confirm. Nothing a page works out about an edit this way is written to the
 draft until the reviewer acts on it.
 
+### Suggestions, or a commit
+
+Off by default. Switched on (below), the confirmation page of a review with
+edits asks what should happen to them:
+
+- **Post them as suggestions**, as above. This is always what is chosen when
+  the page opens.
+- **Commit them directly**: one commit, by the reviewer, on the pull request's
+  branch. Nobody reviews it first, and the page says so, with the branch and
+  the pull request's author, the diff of each file against the branch *as it is
+  now*, and the commit's message to change. What was typed under an edit ("Why
+  (optional)") is in the message, since it isn't posted anywhere else.
+
+Comments and the overall comment are posted either way.
+
+A commit isn't possible, and the page says why, if the pull request comes from
+a fork (the App is private, so it can only be installed on ARENA-education's own
+repos), isn't open, or has the repo's default branch as its branch, and if the
+text of an edit isn't in the branch's file (main wrote it, or it has changed).
+Only `master_*.py` files under `infrastructure/chapters` are ever written.
+
+After the sign-in, with the reviewer's token (`_commit` in `review.py`): may
+they push to the repo; is the pull request still open and on the same branch;
+the edits are put in the branch's files as they are at that moment; the commit;
+and then the comments. If the commit is refused, nothing is posted either, and
+the page that says so can post the edits as suggestions instead. The branch is
+only ever moved forward, never forced: if somebody pushed in between, it is
+tried once more on top of their push. If GitHub doesn't answer the last step,
+the site looks at the branch and says what is there. The same edits are never
+committed twice.
+
+**Switching it on**, all three:
+
+1. Previews at an address of their own: `MAIN_SITE_URL` and `PREVIEW_SITE_URL`
+   both set, on different hosts ([below](#the-preview-gets-its-own-origin)).
+   Without that `REVIEW_COMMITS` does nothing, except in development (`DEBUG`).
+2. The App's permission *Contents: Read and write*: ARENA-education → Settings
+   → Developer settings → GitHub Apps → Edit → Permissions & events →
+   Repository permissions. It counts once an owner of the organisation has
+   accepted it: GitHub sends them an email. *Pull requests: Read and write*
+   stays.
+3. `REVIEW_COMMITS=1` in the config vars. To switch it off again, unset it, and
+   take the permission away.
+
+**What it changes for safety.** A token with *Contents* can do more, for the
+moment it exists (it is revoked straight after, as below): push to any branch of
+the content repo, merge a pull request, make or delete branches and releases,
+each only where that reviewer may do it themselves. The site uses it for the one
+commit alone. The choice is read only from the main site's own form, never from
+what a preview sends, and what is committed is the plan the server made and
+showed: of the browser's form, only the commit's message is used.
+
+Whoever commits this way is the last to have pushed to the pull request: where
+a branch's rules ask that the last push be approved by somebody else ("Require
+approval of the most recent reviewable push"), their own approval doesn't count.
+
 ### Credentials: a GitHub App, used once per review
 
 Posting is done **as the reviewer**, with a GitHub App's user-to-server token,
@@ -475,7 +532,9 @@ can still only comment. The most a token could ever do, if this site were
 taken over while a reviewer signed in, is what that permission covers on that
 one repo in that reviewer's name (comment, review, open or edit a pull
 request) until it expires in 8 hours: not push or merge, and nothing in any
-other repo.
+other repo. With [commits](#suggestions-or-a-commit) switched on the App has
+*Contents* too, and a token could then also push and merge there, where that
+reviewer may.
 
 ### The preview gets its own origin
 
@@ -512,15 +571,13 @@ permissions. By hand, it is:
      during installation* off; *Enable Device Flow* off;
    - **Webhook**: untick *Active*;
    - **Repository permissions**: *Pull requests: Read and write*, to post
-     reviews; nothing else (Metadata: read is automatic). Only if you also turn
-     on **Commit** (`REVIEW_COMMITS=1`, which pushes a reviewer's edits to the
-     PR's branch) does it need *Contents: Read and write* too. Either way, a
+     reviews; nothing else (Metadata: read is automatic), unless you also
+     switch on commits ([above](#suggestions-or-a-commit)). Either way, a
      user's token can only do what that user could do themselves;
    - *Only on this account*. Create it, then **Generate a new client secret**.
      Don't generate a private key: nothing uses one.
    - **Install** it on ARENA-education, *Only select repositories*:
-     `ARENA_materials`. With commits on, committing to a PR opened from a fork
-     also needs the App installed on that fork (by its owner).
+     `ARENA_materials`.
 2. **Heroku config vars**: `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`,
    `MAIN_SITE_URL=https://learn.arena.education`,
    `PREVIEW_SITE_URL=https://<app>-<12 characters>.herokuapp.com` (the
@@ -666,7 +723,7 @@ Comments need the GitHub App, above.
 | `ARENA_AUDIT` | *(unset)* | the audit being served on this machine (a JSON file written by `tools/audit-preview`); ignored on Heroku |
 | `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | *(unset)* | the review GitHub App; posting is off without them |
 | `MAIN_SITE_URL`, `PREVIEW_SITE_URL` | *(unset)* | the two origins; unset, one origin serves both (development only) |
-| `REVIEW_COMMITS` | *(unset)* | `1` adds **Commit** to the review panel (needs the App's *Contents* permission); off, edits go only into reviews, as suggestions |
+| `REVIEW_COMMITS` | *(unset)* | `1` lets reviewers commit their edits to the PR's branch ([what it needs](#suggestions-or-a-commit)); off, edits go only into reviews, as suggestions |
 | `REVIEW_CACHE_DIR` | `/tmp/arena-review-cache` | where reviews wait between "Submit" and GitHub's redirect back |
 | `GITHUB_API_URL`, `GITHUB_WEB_URL` | GitHub's | only to point at a stand-in GitHub in development |
 
@@ -720,7 +777,8 @@ shut):
 | An edit with invisible or text-reordering characters | Written out on the confirm page (`⟦U+202E RIGHT-TO-LEFT OVERRIDE⟧`), with a warning |
 | A draft from before the PR's last push | Placed by its block's hash and text, or refused (above) |
 | A path like `infrastructure/chapters/../../…` | A master's path can't contain `.` or `..` folders, and must be one the preview lists |
-| A PR branch named `main#x` (with **Commit** on) | The branch's name is quoted in every URL |
+| A PR branch named `main#x` (with commits on) | The branch's name is quoted in every URL |
+| A preview that asks for a commit, or changes what is committed (with commits on) | The choice, like the sign-in, is in the main site's own form, and always starts at suggestions; the files, the edits and the branch come from what the server stored when it showed them |
 | Flooding "Submit", or slow markdown to the render API | Each address gets 60 submits in 10 minutes and 10 seconds of rendering a minute (in each worker) |
 | A GitHub comment whose code block the site would draw as a diagram and run | Comments' code blocks are never given to the diagram renderer |
 | Scripts from other sites on the sign-in pages | The confirm and result pages load none: no analytics, no diagram renderer, and the maths in a change is drawn by a copy of KaTeX that is part of the site (below). A test checks that every script there is the site's own |

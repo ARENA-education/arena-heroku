@@ -1,0 +1,41 @@
+{% extends 'previews/review_result.html' %}
+{# How a commit went, and the comments that were to be posted after it (review.github_callback) #}
+
+{% block content %}
+<div class="review-page">
+    {% if commit.sha %}
+    <p class="review-eyebrow">{% if not_posted %}Committed, not everything posted{% elif total %}Committed and posted{% else %}Committed{% endif %}</p>
+    <h1>Committed {{ n_edits }} edit{{ n_edits|pluralize }} to pull request #{{ pr }}</h1>
+    <p class="review-lede">The commit is <code>{{ commit.sha|slice:":7" }}</code>, under your name. The preview rebuilds from it in a few minutes.{% if total and not not_posted %} Your comment{{ total|pluralize:" is,s are" }} on the pull request too.{% endif %}</p>
+    {% if not_posted %}
+    <p>{% if unsure %}GitHub didn't confirm{% else %}Not posted{% endif %}{% if total > 1 %} ({{ not_posted|length }} of {{ total }}){% endif %}:</p>
+    <ul class="review-not-posted">{% for c in not_posted %}<li>{{ c|capfirst }}</li>{% endfor %}</ul>
+    <p>Why:</p>
+    <ul class="review-errors">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+    <p class="review-lede">{% if unfinished %}You started a review on GitHub itself: submit or delete that one first. {% elif unsure %}GitHub may have posted {{ not_posted|pluralize:"it,them" }} all the same, so look at the pull request first. {% endif %}What isn't on the pull request is still in your draft: go back to the preview and submit again. Nothing is posted twice.</p>
+    {% endif %}
+    {% elif commit.unsure %}
+    <p class="review-eyebrow">Check the pull request</p>
+    <h1>GitHub didn't confirm your commit to pull request #{{ pr }}</h1>
+    <p class="review-lede">{{ errors.0 }} Nothing else was posted.</p>
+    <p class="review-lede">Look at the pull request first. If the commit isn't there in a minute or two, go back to the preview and submit again: the same edits are never committed twice.</p>
+    {% else %}
+    <p class="review-eyebrow">Nothing was committed or posted</p>
+    <h1>{{ errors.0 }}</h1>
+    {% if errors|length > 1 %}<ul class="review-errors">{% for e in errors|slice:"1:" %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+    <p class="review-lede">Your comments and edits are still in your browser, on the preview: nothing is lost.</p>
+    {% endif %}
+    <div class="review-actions">
+        {% if unfinished %}<a class="review-button review-button-primary" href="{{ pr_url }}/files">Finish your review on GitHub&nbsp;↗</a>
+        {% elif unsure or commit.unsure %}<a class="review-button review-button-primary" href="{{ pr_url }}">Open the pull request&nbsp;↗</a>
+        {% elif commit.sha %}<a class="review-button review-button-primary" href="{{ commit.url }}">See the commit on GitHub&nbsp;↗</a>
+        {% else %}<form method="post" action="/review/pr-{{ pr }}/start/">
+            <input type="hidden" name="draft" value="{{ report }}"><input type="hidden" name="back" value="{{ back_url }}">
+            <button type="submit" class="review-button review-button-primary">Post them as suggestions instead</button>
+        </form>{% endif %}
+        {% if back_url %}<a class="review-button" href="{{ back_url }}">Back to the preview</a>{% endif %}
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}{% endblock %}
