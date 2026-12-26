@@ -38,13 +38,14 @@
     // Chat history
     let chatHistory = [];
     let isStreaming = false;
+    let chatRequest = null; // aborted by "Clear chat history"
     let loadingInterval = null;
 
     /**
      * Remove solution blocks from markdown content
      */
     function removeSolutions(content) {
-        const pattern = /<details>\s*<summary>[^<]*[Ss]olution[^<]*<\/summary>[\s\S]*?<\/details>/g;
+        const pattern = /<details>\s*<summary>.*?[Ss]olution.*?<\/summary>[\s\S]*?<\/details>/g;
         return content.replace(pattern, '');
     }
 
@@ -114,14 +115,13 @@
             messageEl.textContent = msg.content;
             chatMessages.appendChild(messageEl);
         }
-
-        chatMessages.scrollTop = chatMessages.scrollHeight;
     }
 
     /**
      * Clear chat history
      */
     function clearChatHistory() {
+        chatRequest?.abort();
         chatHistory = [];
         const key = getChatStorageKey();
         if (key) {
@@ -331,9 +331,6 @@
             // Populate section checkboxes
             populateSectionCheckboxes();
 
-            // Start preloading files in background
-            preloadFiles();
-
             // Load chat history for this chapter
             loadChatHistory();
 
@@ -394,20 +391,19 @@
     }
 
     /**
-     * Preload files for all sections in background
+     * Load the ticked sections' files, for the token count
      */
     async function preloadFiles() {
         if (!currentChapter) return;
 
         for (const section of currentChapter.sections) {
-            // Skip group overview sections (they use local content, not GitHub files)
-            if (section.is_group) continue;
+            if (!getSelectedSections().includes(section.id)) continue;
 
             // Skip if already cached
             if (fileCache[section.id]) continue;
 
             fileCache[section.id] = {
-                python: { content: null, tokens: null },
+                python: { content: null, tokens: section.python_path ? null : 0 },
                 markdown: { content: null, tokens: null },
                 markdown_no_solutions: { content: null, tokens: null }
             };
@@ -429,8 +425,11 @@
         }
     }
 
+    // 3-4% off the tokenizer's count for a typical file of the course, 18% at most
+    const estimateTokens = text => Math.round(text.length / 4);
+
     /**
-     * Fetch a file and cache its content, then get token count from API
+     * Fetch a file and cache its content and token estimate
      */
     async function fetchAndCache(sectionId, type, filePath) {
         try {
@@ -453,47 +452,12 @@
                 };
             }
 
-            fileCache[sectionId][type].content = content;
+            fileCache[sectionId][type] = { content, tokens: estimateTokens(content) };
 
-            // Get token count from API
-            try {
-                const tokenResponse = await fetch('/api/token-count/', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({ text: content })
-                });
-
-                if (tokenResponse.ok) {
-                    const tokenData = await tokenResponse.json();
-                    fileCache[sectionId][type].tokens = tokenData.tokens;
-                }
-            } catch (tokenError) {
-                console.warn('Token count API failed, will show loading...', tokenError);
-            }
-
-            // For markdown, also compute and cache the no-solutions version
+            // For markdown, also cache the no-solutions version
             if (type === 'markdown') {
-                const noSolutionsContent = removeSolutions(content);
-                fileCache[sectionId].markdown_no_solutions.content = noSolutionsContent;
-
-                try {
-                    const noSolnResponse = await fetch('/api/token-count/', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                        },
-                        body: JSON.stringify({ text: noSolutionsContent })
-                    });
-
-                    if (noSolnResponse.ok) {
-                        const noSolnData = await noSolnResponse.json();
-                        fileCache[sectionId].markdown_no_solutions.tokens = noSolnData.tokens;
-                    }
-                } catch (tokenError) {
-                    console.warn('Token count API failed for no-solutions version', tokenError);
-                }
+                const noSolutions = removeSolutions(content);
+                fileCache[sectionId].markdown_no_solutions = { content: noSolutions, tokens: estimateTokens(noSolutions) };
             }
 
             // Update token estimate after caching
@@ -547,6 +511,7 @@
 
             if (!allLoaded) {
                 downloadBtnTokens.textContent = '(loading...)';
+                preloadFiles();
                 return;
             }
 
@@ -609,7 +574,7 @@
 
             } catch (e) {
                 console.error('Download failed:', e);
-                alert('Failed to download content. Please try again.');
+                alert(`Failed to download content: ${e.message}`);
             } finally {
                 downloadBtn.disabled = false;
                 const btnText = downloadBtn.querySelector('.download-btn-text');
@@ -660,7 +625,7 @@
 
             } catch (e) {
                 console.error('Copy failed:', e);
-                alert('Failed to copy content. Please try again.');
+                alert(`Failed to copy content: ${e.message}`);
             } finally {
                 copyContextBtn.disabled = false;
             }
@@ -778,30 +743,9 @@
                 text = cached.content;
             } else {
                 // Fetch if not cached
-                try {
-                    const url = CONTENT_BASE + filePath;
-                    const response = await fetch(url);
-
-                    if (!response.ok) {
-                        console.warn(`Failed to fetch ${filePath}: ${response.status}`);
-                        continue;
-                    }
-
-                    text = await response.text();
-
-                    // Cache for future use
-                    if (!fileCache[sectionId]) {
-                        fileCache[sectionId] = {
-                            python: { content: null, tokens: null },
-                            markdown: { content: null, tokens: null }
-                        };
-                    }
-                    fileCache[sectionId][cacheFormat].content = text;
-
-                } catch (e) {
-                    console.warn(`Error fetching ${filePath}:`, e);
-                    continue;
-                }
+                const response = await fetch(CONTENT_BASE + filePath).catch(() => null);
+                if (!response?.ok) throw new Error(`could not fetch "${section.title}". Please try again.`);
+                text = await response.text();
             }
 
             // Remove solutions if needed
@@ -813,9 +757,7 @@
             fileContents.push({ path: filePath, content: text });
         }
 
-        if (fileContents.length === 0) {
-            return null;
-        }
+        if (fileContents.length === 0) throw new Error('the selected section has no Python file.');
 
         // Build the formatted output
         const fileType = isPython ? 'Python' : 'Markdown';
@@ -958,6 +900,8 @@ ${file.content}
         const message = chatInput.value.trim();
         if (!message) return;
 
+        loadChatHistory(); // another tab of this chapter may have added to the saved conversation
+
         // Remove placeholder if present
         const placeholder = chatMessages.querySelector('.chat-placeholder');
         if (placeholder) {
@@ -977,17 +921,24 @@ ${file.content}
         chatInput.value = '';
         chatInput.style.height = 'auto';
 
-        // Scroll to bottom
-        chatMessages.scrollTop = chatMessages.scrollHeight;
-
         // Create assistant message element for streaming
         const assistantMessageEl = document.createElement('div');
         assistantMessageEl.className = 'chat-message assistant';
         assistantMessageEl.textContent = '';
         chatMessages.appendChild(assistantMessageEl);
 
+        // Keep it in view as it grows, unless the reader scrolls up
+        let scrolledTo = 0;
+        new ResizeObserver(() => {
+            if (rightSidebar.scrollTop < scrolledTo) return;
+            assistantMessageEl.scrollIntoView({ block: 'nearest' });
+            scrolledTo = rightSidebar.scrollTop;
+        }).observe(assistantMessageEl);
+
         // Show loading indicator
         isStreaming = true;
+        chatRequest = new AbortController();
+        let fullResponse = '';
         let dots = 0;
         loadingInterval = setInterval(() => {
             dots = (dots + 1) % 4;
@@ -1016,6 +967,7 @@ ${file.content}
             // Call chat API
             const response = await fetch('/api/chat/', {
                 method: 'POST',
+                signal: chatRequest.signal,
                 headers: {
                     'Content-Type': 'application/json',
                 },
@@ -1038,7 +990,6 @@ ${file.content}
             // Handle streaming response
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
-            let fullResponse = '';
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -1047,7 +998,6 @@ ${file.content}
                 const chunk = decoder.decode(value, { stream: true });
                 fullResponse += chunk;
                 assistantMessageEl.textContent = fullResponse;
-                chatMessages.scrollTop = chatMessages.scrollHeight;
             }
 
             // Save assistant response to history
@@ -1063,9 +1013,15 @@ ${file.content}
                 loadingInterval = null;
             }
 
+            if (error.name === 'AbortError') return;
+
             // Show error message
             assistantMessageEl.className = 'chat-message assistant error';
-            assistantMessageEl.textContent = `Error: ${error.message}`;
+            assistantMessageEl.textContent = `${fullResponse}\n\nError: ${error.message}`.trim();
+            if (fullResponse) {
+                chatHistory.push({ role: 'assistant', content: fullResponse });
+                saveChatHistory();
+            }
         } finally {
             isStreaming = false;
         }

@@ -17,7 +17,6 @@ from .views import (
     split_section_redirect,
     static_context_api,
     system_requirements,
-    token_count_api,
     version_view,
 )
 
@@ -41,8 +40,6 @@ urlpatterns = [
     path("system-requirements/", system_requirements, name="system_requirements"),
     # API endpoint for fetching section content (used by JavaScript)
     path("api/<str:chapter_id>/<str:section_id>/", section_api, name="section_api"),
-    # API endpoint for token counting
-    path("api/token-count/", token_count_api, name="token_count_api"),
     # API endpoint for chat
     path("api/chat/", chat_api, name="chat_api"),
     # API endpoint for static page context (for chat on non-chapter pages)

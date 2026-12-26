@@ -126,7 +126,7 @@ If a notebook stops with *"its Python environment isn't set up"*, it's running i
 
 We recommend **VastAI** (cheapest, most flexible) or **Lambda Labs** (easiest setup). See the comparison table and provider-specific instructions below.
 
-<table style="border-collapse: collapse; padding: 5px;">
+<table>
     <tr>
         <th>Feature</th>
         <th><a href="https://cloud.vast.ai/create/"><strong>VastAI</strong></a></th>

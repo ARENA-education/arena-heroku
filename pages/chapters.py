@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 # GitHub raw URL for the config file (used in production)
 CONFIG_URL = (
-    "https://raw.githubusercontent.com/ARENA-education/ARENA_materials/main/infrastructure/core/config.yaml"
+    "https://raw.githubusercontent.com/ARENA-education/ARENA_materials/refs/heads/main/infrastructure/core/config.yaml"
 )
 
 # Local config path (for development). ARENA_MATERIALS_DIR (if set) points at an

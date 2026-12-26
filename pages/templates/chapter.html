@@ -3,6 +3,8 @@
 
 {% block title %}{{ chapter.title }} - ARENA{% endblock %}
 
+{% block text_id %}content-area{% endblock %}
+
 {% block content %}
 <div class="chapter-layout" style="--chapter-color: {{ chapter.color }}">
     <!-- Sidebar toggle button -->
@@ -143,7 +145,7 @@
         <div class="status-banner" id="status-banner" style="display: none;"></div> 
         {% endif %}-->
         
-        <div id="content-area">
+        <div id="content-area" tabindex="-1">
             {% if current_subsection_data %}
             <article class="markdown-content">
                 {{ current_subsection_data.html|safe }}

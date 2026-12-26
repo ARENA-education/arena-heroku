@@ -21,7 +21,7 @@ import yaml
 from django.http import Http404
 from django.shortcuts import render
 from django.views.decorators.cache import cache_control
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_safe
 
 logger = logging.getLogger(__name__)
 
@@ -355,7 +355,7 @@ def page_of(preview: dict, master: str, line: int) -> dict | None:
     return {**where, "exact": start <= line <= end}
 
 
-@require_GET
+@require_safe
 @cache_control(public=True, max_age=300)
 def preview_index(request, pr: int):
     """Landing page of a PR preview: links to the pages the PR changes."""

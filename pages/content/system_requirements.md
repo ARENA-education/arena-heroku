@@ -10,7 +10,7 @@ See [here](https://slop.sus.cat/infrastructure/gpu-availability/#) to get a glan
 
 **Colab Pro (L4):** an L4 GPU with 24 GB of GPU memory (22.5 GiB as Colab reports it), about 53 GB of RAM and about 235 GB of disk. FP32 30.3 TFLOPs, BF16 121 TFLOPs.
 
-- **GPU:**
+- **GPU:** peak VRAM; in brackets, with `LOW_GPU_MEM` (switches itself on for smaller cards). `*`: one section needs more than that; click the row to see which.
     - <span class="sysreq-swatch sysreq-l0">not needed</span> : The material doesn't use a GPU (e.g. an API heavy day), or the model is small enough that training it on CPU suffices.
     - <span class="sysreq-swatch sysreq-l1">optional</span> : The day runs faster on a GPU, but if you don't mind things running a bit slower or feedback loops being more sluggish, you can make do with CPU.
     - <span class="sysreq-swatch sysreq-l2">recommended</span> : *Technically* one could complete this day on CPU, but it would be frustrating, and you might be waiting hours for training runs to complete or skip some sections.
