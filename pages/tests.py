@@ -787,6 +787,11 @@ class DevPagesTests(SimpleTestCase):
         self.assertContains(resp, 'class="nav-link nav-link-contribute"')
         self.assertContains(resp, 'href="/dev/"')
 
+    def test_home_page_links_to_the_planner_below_the_nav(self, _):
+        # (phones hide the nav's links)
+        html = self.client.get("/").content.decode()
+        self.assertIn('href="/planner/"', html.split("</nav>", 1)[1])
+
 
 class TestEnvironmentTests(SimpleTestCase):
     """The tests also run on Heroku, with the app's config vars set, so they must not see them: with MAIN_SITE_URL
