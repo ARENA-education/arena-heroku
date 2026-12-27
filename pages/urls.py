@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .previews.urls import urlpatterns as preview_urlpatterns
+from .search import search_api
 from .views import (
     SPLIT_SECTION_REDIRECTS,
     chapter_view,
@@ -39,6 +40,8 @@ urlpatterns = [
     path("system-requirements/", system_requirements, name="system_requirements"),
     # API endpoint for fetching section content (used by JavaScript)
     path("api/<str:chapter_id>/<str:section_id>/", section_api, name="section_api"),
+    # Site search
+    path("api/search/", search_api, name="search_api"),
     # API endpoint for chat
     path("api/chat/", chat_api, name="chat_api"),
     # API endpoint for static page context (for chat on non-chapter pages)
