@@ -74,7 +74,7 @@ Solutions appear in dropdowns below exercises. **Use hints liberally** - they're
 
 The [system requirements](/system-requirements/) page lists, for each day, whether it needs a GPU, how much memory, how much it downloads, and which API keys.
 
-<details>
+<details id="gpu-comparison">
 <summary>GPU comparison table (VastAI pricing)</summary>
 
 | GPU Model        | VRAM | Performance (FP32 TFLOPS) | Cost (USD/hour) |
@@ -114,7 +114,7 @@ If a notebook stops with *"its Python environment isn't set up"*, it's running i
 
 **API keys**: put them in a `.env` file at the top of the repo (`ARENA_materials/.env`), one per line, e.g. `OPENROUTER_API_KEY=...`. The first notebook that needs a key creates this file from `.env.example` with every key commented out: uncomment the ones you need. The [system requirements](/system-requirements/) page lists which keys each day needs.
 
-<details>
+<details id="macos">
 <summary>Tips for MacOS</summary>
 
 - The install script leaves out `liger-kernel`, which needs CUDA. GPU-heavy sections are slower or need a cloud GPU.
@@ -155,7 +155,7 @@ We recommend **VastAI** (cheapest, most flexible) or **Lambda Labs** (easiest se
     </tr>
 </table>
 
-<details>
+<details id="lambda-labs">
 <summary>Setup instructions for Lambda Labs</summary>
 
 #### Instructions for signing up
@@ -235,7 +235,7 @@ And there you go - you're all set!
 
 </details>
 
-<details>
+<details id="runpod">
 <summary>Setup instructions for RunPod</summary>
 
 #### Instructions for signing up
@@ -325,7 +325,7 @@ And there you go - you're all set!
 
 </details>
 
-<details>
+<details id="vastai">
 <summary>Setup instructions for VastAI</summary>
 
 #### Instructions for signing up
@@ -423,7 +423,7 @@ And there you go - you're all set!
 
 </details>
 
-<details>
+<details id="workspace-setup">
 <summary>Workspace setup (all providers)</summary>
 
 After connecting to your VM, open the VS Code terminal (`Ctrl+Backtick` / `Cmd+Backtick`) and run:

@@ -809,8 +809,10 @@ def custom_404(request, exception):
 @require_safe
 @cache_control(no_store=True)
 def version_view(request):
-    """Debug endpoint: returns current render version with no caching."""
-    return JsonResponse({"render_version": _RENDER_VERSION})
+    """Debug endpoint: returns the render version and the search index's state, with no caching."""
+    from . import search  # imports this module
+
+    return JsonResponse({"render_version": _RENDER_VERSION, "search": search.status()})
 
 
 @require_safe

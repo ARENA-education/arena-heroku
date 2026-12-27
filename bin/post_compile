@@ -8,3 +8,5 @@ printf '{"commit": "%s", "built_at": "%s"}\n' "${SOURCE_VERSION:-}" "$(date -u +
 mkdir -p course_at_build
 curl -fsSL -m 60 https://github.com/ARENA-education/ARENA_materials/archive/refs/heads/main.tar.gz | tar xz -C course_at_build \
   --strip-components=1 --wildcards '*/instructions/pages/*' '*/exercises/*/solutions.py' '*/core/config.yaml' '*/core/system_requirements.json' || true
+# A search index to use until a new dyno has built its own (pages/search.py). Optional, so it can't fail the build
+timeout 300 python manage.py shell -c "from pages import search; search.save_starter()" || rm -f search_index.db
