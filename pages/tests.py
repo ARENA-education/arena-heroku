@@ -766,6 +766,12 @@ class SystemRequirementsPageTests(SimpleTestCase):
 @override_settings(STORAGES=PLAIN_STATIC)
 @mock.patch.object(views, "get_all_chapters", return_value=[])
 class DevPagesTests(SimpleTestCase):
+    def test_planner_offers_every_rl_and_evals_day(self, _):
+        # (the chapter list is faked as empty, so a day's number can only come from the planner's own schedules)
+        html = self.client.get("/planner/").content.decode()
+        for day in ("2.3.2", "2.4.2", "2.4.3", "2.4.4", "2.5", "3.5"):
+            self.assertIn(f'"{day}"', html)
+
     def test_contribute_page(self, _):
         resp = self.client.get("/dev/")
         self.assertContains(resp, "<h1", count=1)
