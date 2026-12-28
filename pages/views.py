@@ -737,8 +737,10 @@ def system_requirements(request):
     system_requirements.json its build workflow regenerates."""
     context = _get_context_base()
     days = _system_requirements()
+    chapters = get_all_chapters()
+    urls = {str(s.get("number")): f"/{c['id']}/{s['id']}/" for c in chapters for s in c.get("sections", [])}
     groups = []
-    for chapter in get_all_chapters():
+    for chapter in chapters:
         rows = []
         for section in chapter.get("sections", []):
             number = str(section.get("number") or "")
@@ -746,12 +748,16 @@ def system_requirements(request):
                 continue
             day = days[number]
             req = day.get("requirements") or {}
+            prereqs = [{**p, "url": urls.get(p["day"], "")} for p in req.get("prereqs", [])]
             rows.append(
                 {
                     "number": number,
                     "url": f"/{chapter['id']}/{section['id']}/",
                     "title": section.get("title", ""),
                     "cells": day["cells"],
+                    "prereqs_known": "prereqs" in req,
+                    "needed": [p for p in prereqs if p["needed"]],
+                    "helpful": [p for p in prereqs if not p["needed"]],
                     "details": _render_markdown(_requirements_list_md(day)) if day.get("details_md") else "<p>Not measured yet.</p>",
                     "gpu_level": req.get("gpu", ""),
                     "colab": req.get("colab", {}).get("status", "untested"),
